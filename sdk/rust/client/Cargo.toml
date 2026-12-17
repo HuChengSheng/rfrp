@@ -1,6 +1,9 @@
 [package]
 name = "rfrp-client"
 description = "Embed an rfrp client in a Tokio application"
+repository = "https://github.com/HuChengSheng/rfrp"
+documentation = "https://docs.rs/rfrp-client"
+readme = "README.md"
 version = "0.1.0"
 edition = "2021"
 license.workspace = true
@@ -12,4 +15,4 @@ rfrpc.workspace = true
 [dev-dependencies]
 anyhow = "1"
 serde_json = "1"
-tokio = { version = "1", features = ["macros", "rt", "time"] }
+tokio = { version = "1", features = ["macros", "rt", "signal", "time"] }

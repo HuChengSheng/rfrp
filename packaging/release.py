@@ -203,10 +203,17 @@ def package(name):
     print(path)
 
 
+def linux_packages(v, fmt):
+    suffix = f"_{v}-1_amd64.deb" if fmt == "deb" else f"-{v}-1.el9.x86_64.rpm"
+    return {role: role + suffix for role in ("rfrpc", "rfrps")}
+
+
 def verify():
     expected = {archive_name(name) for name in PLATFORMS}
     if "-" not in version():
         expected.add(f"rfrp_{version()}_obs.tar.gz")
+        for fmt in ("deb", "rpm"):
+            expected.update(linux_packages(version(), fmt).values())
     found = {p.name for p in OUT.iterdir()}
     required(found == expected, f"Unexpected or missing assets {found ^ expected}")
     for name in PLATFORMS:
@@ -221,6 +228,11 @@ def verify():
     sums = []
     for asset in sorted(expected):
         with (OUT / asset).open("rb") as f:
+            if asset.endswith(".deb"):
+                required(f.read(8) == b"!<arch>\n", f"Invalid DEB file {asset}")
+            if asset.endswith(".rpm"):
+                required(f.read(4) == b"\xed\xab\xee\xdb", f"Invalid RPM file {asset}")
+            f.seek(0)
             digest = hashlib.file_digest(f, "sha256").hexdigest()
         sums.append(f"{digest}  {asset}\n")
     (OUT / "rfrp_sha256_checksums.txt").write_text("".join(sums), encoding="ascii")

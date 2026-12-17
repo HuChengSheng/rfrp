@@ -22,6 +22,8 @@ __pycache__/
 *.local.toml
 *.pem
 *.key
+/frp.token
+/gateway.crt
 *.p12
 *.pfx
 *.log

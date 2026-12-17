@@ -1,0 +1,15 @@
+# The two package managers compile the same source inside their target distribution.
+ARG RUST_VERSION=1.97.1
+FROM rust:${RUST_VERSION}-bookworm AS deb
+RUN apt-get update && apt-get install -y --no-install-recommends debhelper cmake && rm -rf /var/lib/apt/lists/*
+WORKDIR /work
+ENTRYPOINT ["python3", "-B", "packaging/linux_packages.py", "deb"]
+
+FROM rockylinux:9 AS rpm
+ARG RUST_VERSION
+RUN dnf -y --setopt=install_weak_deps=False install rpm-build gcc-c++ cmake make perl-core pkgconf-pkg-config tar xz gzip python3.11 && dnf clean all
+COPY --from=deb /usr/local/rustup/toolchains/${RUST_VERSION}-x86_64-unknown-linux-gnu/bin/ /usr/local/bin/
+COPY --from=deb /usr/local/rustup/toolchains/${RUST_VERSION}-x86_64-unknown-linux-gnu/lib/ /usr/local/lib/
+COPY --from=deb /usr/local/rustup/toolchains/${RUST_VERSION}-x86_64-unknown-linux-gnu/libexec/ /usr/local/libexec/
+WORKDIR /work
+ENTRYPOINT ["python3.11", "-B", "packaging/linux_packages.py", "rpm"]

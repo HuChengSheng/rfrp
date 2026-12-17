@@ -1,5 +1,8 @@
 //! Run an rfrp gateway on the host application's Tokio runtime.
 //!
+//! See the [gateway guide](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/server)
+//! for a runnable example and a loopback configuration.
+//!
 //! Load a trusted frp configuration with [`Gateway::load_frp`]. Obtain an
 //! [`Observer`] before starting [`Gateway::serve_network`], [`Gateway::serve`]
 //! or [`Gateway::serve_pool`]. The caller owns the serving future and can

@@ -1,8 +1,12 @@
 //! Embed an rfrp client using the host application's Tokio runtime.
 //!
+//! See the [client guide](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/client)
+//! for a runnable example and a loopback configuration.
+//!
 //! Use [`Client::start_frp`] with a trusted frp configuration or
 //! [`Client::start_virtual`] with an in-process gateway. Wait for
-//! [`Client::wait_applied`] before relying on a route update.
+//! [`Client::wait_applied`] to observe local application of a route update.
+//! Check [`Client::status`] for remote registration failures.
 //! Finish with [`Client::drain`] or [`Client::close`].
 //!
 //! The configuration must enable TLS with a trusted gateway CA and use a

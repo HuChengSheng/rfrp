@@ -1,3 +1,6 @@
+# Cargo release builds contain no DWARF sources for an RPM debugsource subpackage.
+%global debug_package %{nil}
+
 Name:           rfrp
 Version:        @VERSION@
 Release:        1%{?dist}

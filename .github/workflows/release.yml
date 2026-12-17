@@ -116,7 +116,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Build offline source for stable releases
+      - name: Build shared offline source for DEB, RPM and optional OBS submission
         if: needs.plan.outputs.stable == 'true'
         env:
           RUST_VERSION: ${{ needs.plan.outputs.rust }}
@@ -124,11 +124,25 @@ jobs:
           docker run --rm -v "$PWD:/work" -w /work \
             -e SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
             "rust:${RUST_VERSION}-bookworm" python3 -B packaging/obs_source.py
+      - name: Build Debian 12 and Rocky Linux 9 packages without OBS credentials
+        if: needs.plan.outputs.stable == 'true'
+        env:
+          RUST_VERSION: ${{ needs.plan.outputs.rust }}
+        run: |
+          for fmt in deb rpm; do
+            docker build -f packaging/Dockerfile.packages --target "$fmt" \
+              --build-arg RUST_VERSION="$RUST_VERSION" -t "local/rfrp-$fmt:build" .
+            docker run --rm --network none -v "$PWD:/work:ro" -v "$PWD/dist:/out" \
+              -e RFRP_DIST=/out "local/rfrp-$fmt:build"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: needs.plan.outputs.stable == 'true'
         with:
-          name: package-obs
-          path: dist/*_obs.tar.gz
+          name: package-distributions
+          path: |
+            dist/*_obs.tar.gz
+            dist/*.deb
+            dist/*.rpm
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -213,6 +227,15 @@ jobs:
         run: |
           set -euo pipefail
           python3 -B packaging/publish.py
+
+  sdk:
+    needs: [plan, publish]
+    if: needs.plan.outputs.stable == 'true' && vars.SDK_PUBLISH_ENABLED == 'true'
+    uses: ./.github/workflows/sdk.yml
+    with:
+      publish: true
+    secrets:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
   obs:
     needs: [plan, publish]

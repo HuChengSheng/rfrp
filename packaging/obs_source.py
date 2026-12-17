@@ -16,7 +16,7 @@ RULES = ROOT / "packaging/obs"
 
 def bundle():
     v = version()
-    required("-" not in v, "Only stable tags are sent to OBS")
+    required("-" not in v, "Linux distribution packages require a stable version")
     epoch = int(os.environ.get("SOURCE_DATE_EPOCH") or
                 subprocess.check_output(["git", "log", "-1", "--format=%ct"], text=True))
     os.environ["SOURCE_DATE_EPOCH"] = str(epoch)
