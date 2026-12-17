@@ -41,6 +41,15 @@ def downloads(repo, v):
     return "\n".join(["## Downloads", "", "| Platform | Packages |", "| --- | --- |", *rows, "", extra])
 
 
+def image_notes(owner, v):
+    commands = "\n".join(f"docker pull {owner}/{role}:{v}" for role in ("rfrps", "rfrpc"))
+    return (f"## Container images\n\n[Docker Hub gateway](https://hub.docker.com/r/{owner}/rfrps) · "
+            f"[Docker Hub client](https://hub.docker.com/r/{owner}/rfrpc)\n\n"
+            f"```sh\n{commands}\n```\n\n"
+            f"GitHub Container Registry also provides `ghcr.io/{owner}/rfrps:{v}` and "
+            f"`ghcr.io/{owner}/rfrpc:{v}`.")
+
+
 def gh_json(*args):
     return json.loads(subprocess.check_output(["gh", *args], text=True))
 
@@ -68,7 +77,7 @@ def main():
         for r in releases if not r["isDraft"] and not r["isPrerelease"]
         and re.fullmatch(r"v\d+\.\d+\.\d+", r["tagName"]))
     if existing is None:
-        notes = downloads(repo, v) + "\n\n## Container images\n\n" + "\n".join(f"- {img}:{v}" for img in images)
+        notes = downloads(repo, v) + "\n\n" + image_notes(meta["owner"], v)
         notes += f"\n\n[Installation guide](https://github.com/{repo}/blob/{tag}/docs/usage.md#installation)"
         run("gh", "release", "create", tag, "--draft", "--verify-tag", "--title", f"rfrp {tag}",
             "--generate-notes", "--notes", notes, *([] if stable else ["--prerelease"]))

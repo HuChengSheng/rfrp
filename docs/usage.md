@@ -4,7 +4,7 @@
 
 ## Installation
 
-Install the client (`rfrpc`) on the private host and the gateway (`rfrps`) on the public host. Choose an archive for your OS and CPU from [GitHub Releases](https://github.com/HuChengSheng/rfrp/releases). Before extracting, compare its SHA-256 digest with the entry in that release's `rfrp_sha256_checksums.txt`. Linux users can also use the [signed repositories](#signed-linux-repositories). Before the first stable release, build from source.
+Install the client (`rfrpc`) on the private host and the gateway (`rfrps`) on the public host. Choose an archive for your OS and CPU from [GitHub Releases](https://github.com/HuChengSheng/rfrp/releases). Before extracting, compare its SHA-256 digest with the entry in that release's `rfrp_sha256_checksums.txt`. Linux users can also use the [signed repositories](#signed-linux-repositories).
 
 | Operating system | Architecture suffixes |
 |---|---|
@@ -27,15 +27,15 @@ Find the two binaries in `target/release/`. Copy `rfrps` to the gateway, `rfrpc`
 
 ### Docker
 
-Once a stable version is available, replace the local images below with `ghcr.io/huchengsheng/rfrps:<version>` or `ghcr.io/huchengsheng/rfrpc:<version>`. Omit the leading `v` from the version.
+Pull the [gateway](https://hub.docker.com/r/huchengsheng/rfrps) and [client](https://hub.docker.com/r/huchengsheng/rfrpc) from Docker Hub. To pull the same images from GHCR, prefix each image name with `ghcr.io/`. Both images include `rfrp-backup` and support AMD64, ARM64, ARMv7 and RISC-V 64.
 
-Build locally. The server example publishes TCP 7443 for the tunnel and 6000 for the application. Limit host bindings and incoming traffic to the intended network before starting.
+The server example publishes TCP 7443 for the tunnel and 6000 for the application. Limit host bindings and incoming traffic to the intended network before starting.
 
 ```sh
-docker build --target server -t rfrp-server .
-docker build --target client -t rfrp-client .
+docker pull huchengsheng/rfrps:0.1.0
+docker pull huchengsheng/rfrpc:0.1.0
 docker run -d --name rfrps -v rfrps-config:/etc/rfrp \
-  -p 7443:7443 -p 6000:6000 rfrp-server
+  -p 7443:7443 -p 6000:6000 huchengsheng/rfrps:0.1.0
 ```
 
 The images run as UID 65532 in `/etc/rfrp`. Use a persistent, writable volume per role. The first gateway process writes a private `.rfrps-bootstrap` file. From a trusted terminal, run `docker exec rfrps cat /etc/rfrp/.rfrps-bootstrap`. Keep it out of logs, store the credentials securely, then remove the bootstrap copy from the volume. Preserve `rfrps.toml` across restarts.
@@ -43,14 +43,21 @@ The images run as UID 65532 in `/etc/rfrp`. Use a persistent, writable volume pe
 For a client in Docker, put a prepared [client configuration](configuration.md#client) and its private key file in a separate volume named `rfrpc-config`. Set `server` to an address reachable from the container. Set `target` to the service name on a shared Docker network, or another reachable host. Inside the container, `127.0.0.1` refers to that container. When using a named application network, pass `--network` with its name.
 
 ```sh
-docker run -d --name rfrpc -v rfrpc-config:/etc/rfrp rfrp-client
+docker run -d --name rfrpc -v rfrpc-config:/etc/rfrp huchengsheng/rfrpc:0.1.0
 ```
 
 Use `docker exec rfrps rfrps status` to check the gateway. The dashboard listens on container loopback by default. Publishing port 7500 alone will not expose it. For remote access configure [dashboard HTTPS](configuration.md#dashboard-and-credentials) first.
 
+To build locally, run these commands at the repository root and use `rfrp-server` and `rfrp-client` in the examples above.
+
+```sh
+docker build --target server -t rfrp-server .
+docker build --target client -t rfrp-client .
+```
+
 ## Signed Linux repositories
 
-The [package site](https://huchengsheng.github.io/rfrp/) serves the latest stable release. Until the first stable release, the signed indexes are empty. Install curl, GnuPG and CA certificates first. Download the public key and compare its **full fingerprint** with `D6CD 8E87 06D0 6A86 A64C 725B D13C C525 645B 23AD`. Stop if they differ.
+The [package site](https://huchengsheng.github.io/rfrp/) serves the latest stable release. Install curl, GnuPG and CA certificates first. Download the public key and compare its **full fingerprint** with `D6CD 8E87 06D0 6A86 A64C 725B D13C C525 645B 23AD`. Stop if they differ.
 
 ```sh
 curl -fsSLo rfrp.asc https://huchengsheng.github.io/rfrp/rfrp.asc

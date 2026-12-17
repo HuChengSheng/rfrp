@@ -4,7 +4,7 @@
 
 ## 安装
 
-在内网主机安装客户端 `rfrpc`，在公网主机安装网关 `rfrps`。从 [GitHub Releases](https://github.com/HuChengSheng/rfrp/releases) 选择与系统和 CPU 匹配的压缩包，解压前将 SHA-256 摘要与同一版本的 `rfrp_sha256_checksums.txt` 核对。Linux 用户也可以使用[签名软件源](#签名软件源)。首次稳定版发布前请从源码构建。
+在内网主机安装客户端 `rfrpc`，在公网主机安装网关 `rfrps`。从 [GitHub Releases](https://github.com/HuChengSheng/rfrp/releases) 选择与系统和 CPU 匹配的压缩包，解压前将 SHA-256 摘要与同一版本的 `rfrp_sha256_checksums.txt` 核对。Linux 用户也可以使用[签名软件源](#签名软件源)。
 
 | 系统 | 架构后缀 |
 |---|---|
@@ -27,15 +27,15 @@ cargo build --release --locked --bin rfrps --bin rfrpc
 
 ### Docker
 
-已有稳定版时，可将下方示例中的本地镜像名换成 `ghcr.io/huchengsheng/rfrps:<版本号>` 或 `ghcr.io/huchengsheng/rfrpc:<版本号>`，版本号省略开头的 `v`。
+从 Docker Hub 拉取[网关](https://hub.docker.com/r/huchengsheng/rfrps)和[客户端](https://hub.docker.com/r/huchengsheng/rfrpc)。同一版本也可以从 GHCR 拉取，在镜像名前加 `ghcr.io/` 即可。两个镜像均提供 AMD64、ARM64、ARMv7 和 RISC-V 64 版本，并包含 `rfrp-backup`。
 
-在本地构建镜像。以下网关示例发布隧道端口 TCP 7443 和业务端口 TCP 6000。启动前请根据实际需要限制宿主机监听地址和访问来源。
+以下网关示例发布隧道端口 TCP 7443 和业务端口 TCP 6000。启动前请根据实际需要限制宿主机监听地址和访问来源。
 
 ```sh
-docker build --target server -t rfrp-server .
-docker build --target client -t rfrp-client .
+docker pull huchengsheng/rfrps:0.1.0
+docker pull huchengsheng/rfrpc:0.1.0
 docker run -d --name rfrps -v rfrps-config:/etc/rfrp \
-  -p 7443:7443 -p 6000:6000 rfrp-server
+  -p 7443:7443 -p 6000:6000 huchengsheng/rfrps:0.1.0
 ```
 
 镜像使用 UID 65532，在 `/etc/rfrp` 下运行。两端各自挂载持久化、可写的卷。网关首次启动会写入私有文件 `.rfrps-bootstrap`。请在可信终端执行 `docker exec rfrps cat /etc/rfrp/.rfrps-bootstrap` 领取，避免内容进入日志。妥善保存凭据后移除卷中的初始化副本，保留 `rfrps.toml` 以便重启。
@@ -43,14 +43,21 @@ docker run -d --name rfrps -v rfrps-config:/etc/rfrp \
 使用 Docker 启动客户端时，把准备好的[客户端配置](configuration_zh.md#客户端)和独立的密钥文件放入名为 `rfrpc-config` 的另一个卷。将 `server` 设置为容器可访问的网关地址，`target` 指向共享 Docker 网络中的服务名或其他可达主机。容器里的 `127.0.0.1` 指向该容器自身。使用指定业务网络时加上 `--network` 及网络名称。
 
 ```sh
-docker run -d --name rfrpc -v rfrpc-config:/etc/rfrp rfrp-client
+docker run -d --name rfrpc -v rfrpc-config:/etc/rfrp huchengsheng/rfrpc:0.1.0
 ```
 
 运行 `docker exec rfrps rfrps status` 查看网关状态。仪表盘默认只监听容器回环地址，仅发布 7500 无法对外提供页面。远程访问前请配置[管理页面 HTTPS](configuration_zh.md#管理页面与凭据)。
 
+如需本地构建，在仓库根目录运行以下命令，并将示例中的镜像名替换为 `rfrp-server` 或 `rfrp-client`。
+
+```sh
+docker build --target server -t rfrp-server .
+docker build --target client -t rfrp-client .
+```
+
 ## 签名软件源
 
-[软件源首页](https://huchengsheng.github.io/rfrp/)提供最新稳定版。首个稳定版发布前，签名索引为空。先安装 curl、GnuPG 和 CA 证书，再下载公钥，核对**完整指纹** `D6CD 8E87 06D0 6A86 A64C 725B D13C C525 645B 23AD`。若指纹不一致，请停止安装。
+[软件源首页](https://huchengsheng.github.io/rfrp/)提供最新稳定版。先安装 curl、GnuPG 和 CA 证书，再下载公钥，核对**完整指纹** `D6CD 8E87 06D0 6A86 A64C 725B D13C C525 645B 23AD`。若指纹不一致，请停止安装。
 
 ```sh
 curl -fsSLo rfrp.asc https://huchengsheng.github.io/rfrp/rfrp.asc
