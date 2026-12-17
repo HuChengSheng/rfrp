@@ -10,7 +10,7 @@ Install the client (`rfrpc`) on the private host and the gateway (`rfrps`) on th
 |---|---|
 | Linux | `amd64`, `arm64`, `arm`, `arm_hf`, `riscv64`, `loong64`, `mips_hf`, `mipsle_hf`, `mips64`, `mips64le` |
 | Windows, macOS | `amd64`, `arm64` |
-| FreeBSD, OpenBSD | `amd64` |
+| FreeBSD, OpenBSD | `amd64`, `arm64` |
 | Android 9 or later | `arm64` (command line) |
 
 Check the available assets for each version. Linux requires glibc and libgcc. On 32-bit ARM, choose `arm` for soft float or `arm_hf` for hard float. The 32-bit MIPS builds require hard float. On x86_64, you can also download a DEB for Debian 12 or an RPM for Rocky Linux 9 and run `sudo apt install ./filename.deb` or `sudo dnf install ./filename.rpm`. Both roles include `rfrp-backup`.

@@ -10,7 +10,7 @@
 |---|---|
 | Linux | `amd64`、`arm64`、`arm`、`arm_hf`、`riscv64`、`loong64`、`mips_hf`、`mipsle_hf`、`mips64`、`mips64le` |
 | Windows、macOS | `amd64`、`arm64` |
-| FreeBSD、OpenBSD | `amd64` |
+| FreeBSD、OpenBSD | `amd64`、`arm64` |
 | Android 9 及以上 | `arm64`（命令行程序） |
 
 以实际发布文件为准。Linux 需要 glibc 和 libgcc。32 位 ARM 的 `arm` 使用软浮点，`arm_hf` 使用硬浮点。32 位 MIPS 仅提供硬浮点包。Debian 12 和 Rocky Linux 9 的 x86_64 用户也可下载单独的 DEB 或 RPM，执行 `sudo apt install ./文件名.deb` 或 `sudo dnf install ./文件名.rpm`。两个安装包都包含 `rfrp-backup`。

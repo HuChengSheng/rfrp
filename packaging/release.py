@@ -32,10 +32,13 @@ NATIVE = {
     "windows_amd64": ("windows-2025", "x86_64-pc-windows-msvc"),
     "windows_arm64": ("windows-11-arm", "aarch64-pc-windows-msvc"),
     "freebsd_amd64": ("ubuntu-24.04", "x86_64-unknown-freebsd"),
+    "freebsd_arm64": ("ubuntu-24.04", "aarch64-unknown-freebsd"),
     "openbsd_amd64": ("ubuntu-24.04", "x86_64-unknown-openbsd"),
+    "openbsd_arm64": ("ubuntu-24.04", "aarch64-unknown-openbsd"),
     "android_arm64": ("ubuntu-24.04", "aarch64-linux-android"),
 }
 PLATFORMS = [*LINUX, *NATIVE]
+BSD_ARM64 = ("freebsd_arm64", "openbsd_arm64")
 IMAGES = {"amd64": "linux_amd64", "arm64": "linux_arm64", "arm/v7": "linux_arm_hf",
           "riscv64": "linux_riscv64"}
 RUST = "1.97.1"
@@ -75,14 +78,16 @@ def version():
     return v
 
 
-def matrix():
+def matrix(bsd_arm64=False):
     v = version()
     jobs = []
-    for name in PLATFORMS:
+    for name in BSD_ARM64 if bsd_arm64 else PLATFORMS:
         job = {"name": name, "runner": "ubuntu-24.04",
                "kind": name.split("_")[0], "image": f"rust:{RUST}-bookworm"}
         if name in NATIVE:
             job["runner"] = NATIVE[name][0]
+        if job["kind"] in ("freebsd", "openbsd"):
+            job["arch"] = NATIVE[name][1].split("-")[0]
         if name == "linux_loong64":
             job["image"] = f"rust:{RUST}-trixie"
         jobs.append(job)
@@ -208,15 +213,27 @@ def linux_packages(v, fmt):
     return {role: role + suffix for role in ("rfrpc", "rfrps")}
 
 
-def verify():
-    expected = {archive_name(name) for name in PLATFORMS}
-    if "-" not in version():
+def verify_bsd_archive(tar, name):
+    machine = 183 if name.endswith("_arm64") else 62
+    for binary in binaries(name):
+        entry = tar.getmember(f"{basename(name)}/{binary}")
+        with tar.extractfile(entry) as f:
+            header = f.read(20)
+        required(entry.mode & 0o111 and header[:6] == b"\x7fELF\x02\x01" and
+                 int.from_bytes(header[18:20], "little") == machine,
+                 f"Wrong ELF architecture or mode for {name}/{binary}")
+
+
+def verify(bsd_arm64=False):
+    platforms = BSD_ARM64 if bsd_arm64 else PLATFORMS
+    expected = {archive_name(name) for name in platforms}
+    if not bsd_arm64 and "-" not in version():
         expected.add(f"rfrp_{version()}_obs.tar.gz")
         for fmt in ("deb", "rpm"):
             expected.update(linux_packages(version(), fmt).values())
     found = {p.name for p in OUT.iterdir()}
     required(found == expected, f"Unexpected or missing assets {found ^ expected}")
-    for name in PLATFORMS:
+    for name in platforms:
         path = OUT / archive_name(name)
         files = [basename(name) + "/" + f for f in [*binaries(name), *LICENSES.values()]]
         if path.suffix == ".zip":
@@ -225,6 +242,8 @@ def verify():
         else:
             with tarfile.open(path) as t:
                 required(all(t.getmember(f).isfile() and t.getmember(f).size for f in files), path)
+                if name.startswith(("freebsd_", "openbsd_")):
+                    verify_bsd_archive(t, name)
     sums = []
     for asset in sorted(expected):
         with (OUT / asset).open("rb") as f:
@@ -263,12 +282,16 @@ if __name__ == "__main__":
     cli.add_argument("command", choices=["plan", "verify", "images", "build"])
     cli.add_argument("name", nargs="?", choices=PLATFORMS)
     cli.add_argument("--setup", action="store_true")
+    cli.add_argument("--bsd-arm64", action="store_true", help="Check only the two BSD ARM64 archives")
     args = cli.parse_args()
+    if args.bsd_arm64:
+        required(args.command in ("plan", "verify") and os.environ.get("GITHUB_EVENT_NAME") != "push",
+                 "BSD-only checks cannot be used for a release push")
     if args.command == "plan":
-        for key, val in matrix().items():
+        for key, val in matrix(args.bsd_arm64).items():
             print(f"{key}={val}")
     elif args.command == "verify":
-        verify()
+        verify(args.bsd_arm64)
     elif args.command == "images":
         image_context()
     else:

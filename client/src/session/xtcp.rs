@@ -3,6 +3,18 @@ mod kcp;
 mod challenge;
 mod learn;
 mod multi;
+// Keep the s2n selection in sync with the target dependencies in client/Cargo.toml.
+#[cfg_attr(
+    any(
+        all(unix, target_has_atomic = "64", not(any(
+            target_os = "openbsd", all(target_os = "freebsd", target_arch = "aarch64")
+        ))),
+        all(windows, target_env = "gnu")
+    ),
+    path = "xtcp/quic_s2n.rs"
+)]
+mod quic_listener;
+use quic_listener::{accept_peer, peer_stream};
 use crate::status::paths::ListenerSide;
 use frp_wire::quic::{endpoint, Options, ALPN};
 use super::{forward_backend, SessionProxies};
@@ -28,8 +40,6 @@ use tokio::{
     task::JoinSet,
     time::{sleep, timeout},
 };
-#[cfg(not(any(all(unix, target_has_atomic = "64"), all(windows, target_env = "gnu"))))]
-use tokio_rustls::rustls;
 use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1000,10 +1010,7 @@ pub(super) async fn provide(
 }
 
 enum Provider {
-    #[cfg(any(all(unix, target_has_atomic = "64"), all(windows, target_env = "gnu")))]
-    Quic(s2n_quic::Connection),
-    #[cfg(not(any(all(unix, target_has_atomic = "64"), all(windows, target_env = "gnu"))))]
-    Quic(quinn::Connection),
+    Quic(quic_listener::Connection),
     Kcp(kcp::Server),
 }
 
@@ -1011,29 +1018,13 @@ impl Provider {
     fn close_cause(&self, error: Option<&anyhow::Error>) -> &'static str {
         match self {
             Self::Kcp(conn) => conn.close_cause(),
-            #[cfg(any(all(unix, target_has_atomic = "64"), all(windows, target_env = "gnu")))]
-            Self::Quic(conn) => {
-                if conn.query_event_context(|ctx: &quic_events::Close| ctx.idle).unwrap_or(false)
-                    || matches!(error.and_then(|e| e.downcast_ref::<s2n_quic::connection::Error>()),
-                                Some(s2n_quic::connection::Error::IdleTimerExpired { .. })) {
-                    "quic_idle_timeout"
-                } else if error.is_some() { "quic_error" } else { "quic_closed" }
-            }
-            #[cfg(not(any(all(unix, target_has_atomic = "64"), all(windows, target_env = "gnu"))))]
-            Self::Quic(conn) => match conn.close_reason() {
-                Some(quinn::ConnectionError::TimedOut) => "quic_idle_timeout",
-                _ if error.is_some() => "quic_error",
-                _ => "quic_closed",
-            },
+            Self::Quic(conn) => quic_listener::close_cause(conn, error),
         }
     }
 
     async fn revoke(self) {
         match self {
-            #[cfg(any(all(unix, target_has_atomic = "64"), all(windows, target_env = "gnu")))]
-            Self::Quic(conn) => conn.close(0u32.into()),
-            #[cfg(not(any(all(unix, target_has_atomic = "64"), all(windows, target_env = "gnu"))))]
-            Self::Quic(conn) => conn.close(0u8.into(), b"XTCP route withdrawn"),
+            Self::Quic(conn) => quic_listener::revoke(conn),
             Self::Kcp(conn) => conn.revoke().await,
         }
     }
@@ -1045,115 +1036,5 @@ impl Provider {
                 .map(|s| Box::new(TokioAsyncReadCompatExt::compat(s)) as PeerStream)),
             Self::Kcp(conn) => Ok(conn.next().await.map(|s| Box::new(s) as PeerStream)),
         }
-    }
-}
-
-// s2n maps an expired idle timer to a normal end of the incoming stream
-// list. Record the precise event on this connection, never on the listener.
-#[cfg(any(all(unix, target_has_atomic = "64"), all(windows, target_env = "gnu")))]
-mod quic_events {
-    use s2n_quic::provider::event::{events, Subscriber};
-
-    pub(super) struct Monitor;
-    pub(super) struct Close { pub(super) idle: bool }
-
-    impl Subscriber for Monitor {
-        type ConnectionContext = Close;
-
-        fn create_connection_context(&mut self, _: &events::ConnectionMeta, _: &events::ConnectionInfo) -> Close {
-            Close { idle: false }
-        }
-
-        fn on_connection_closed(&mut self, ctx: &mut Close, _: &events::ConnectionMeta, event: &events::ConnectionClosed) {
-            ctx.idle = matches!(event.error, s2n_quic::connection::Error::IdleTimerExpired { .. });
-        }
-    }
-}
-
-// Official frpc 0.72.0 sends the UDP endpoint (including the port) as SNI.
-// s2n-tls accepts this on the dedicated single-certificate XTCP listener.
-#[cfg(any(all(unix, target_has_atomic = "64"), all(windows, target_env = "gnu")))]
-async fn accept_peer(udp: UdpSocket, peer: SocketAddr, options: Options, seconds: Option<u32>) -> Result<s2n_quic::Connection> {
-    use s2n_quic::provider::{io::tokio::Builder, tls::default::Server};
-    udp.connect(peer).await?;
-    let io = Builder::default()
-        .with_rx_socket(udp.into_std()?)?
-        .build()?;
-    let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])?;
-    let tls = Server::builder()
-        .with_application_protocols([ALPN])?
-        .with_certificate(
-            cert.cert.pem().as_str(),
-            cert.key_pair.serialize_pem().as_str(),
-        )?
-        .build()?;
-    let (idle, ping) = quic_timing(options, seconds);
-    let mut limits = s2n_quic::provider::limits::Limits::default()
-        .with_max_idle_timeout(idle)?
-        .with_max_open_remote_bidirectional_streams(options.streams())?;
-    if let Some(interval) = ping {
-        limits = limits.with_max_keep_alive_period(interval)?;
-    }
-    let mut server = s2n_quic::Server::builder()
-        .with_event(quic_events::Monitor)?
-        .with_limits(limits)?
-        .with_io(io)?
-        .with_tls(tls)?
-        .start()
-        .map_err(|error| anyhow::anyhow!("start XTCP QUIC server: {error}"))?;
-    let mut conn = timeout(HANDSHAKE_TIMEOUT, server.accept())
-        .await?
-        .context("XTCP listener stopped")?;
-    ensure!(conn.remote_addr()? == peer, "unexpected XTCP peer");
-    conn.keep_alive(ping.is_some())?;
-    Ok(conn)
-}
-
-#[cfg(any(all(unix, target_has_atomic = "64"), all(windows, target_env = "gnu")))]
-async fn peer_stream(
-    conn: &mut s2n_quic::Connection,
-) -> Result<Option<s2n_quic::stream::BidirectionalStream>> {
-    Ok(conn.accept_bidirectional_stream().await?)
-}
-
-#[cfg(not(any(all(unix, target_has_atomic = "64"), all(windows, target_env = "gnu"))))]
-async fn accept_peer(udp: UdpSocket, peer: SocketAddr, options: Options, seconds: Option<u32>) -> Result<quinn::Connection> {
-    let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])?;
-    let pk = rustls::pki_types::PrivatePkcs8KeyDer::from(cert.key_pair.serialize_der());
-    let mut tls = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(vec![cert.cert.der().clone()], pk.into())?;
-    tls.alpn_protocols = vec![ALPN.to_vec()];
-    let mut server = quinn::ServerConfig::with_crypto(Arc::new(
-        quinn::crypto::rustls::QuicServerConfig::try_from(tls)?,
-    ));
-    server.migration(false);
-    server.transport_config(peer_transport(options, seconds)?);
-    let endpoint = endpoint(udp, Some(server))?;
-    let conn = timeout(HANDSHAKE_TIMEOUT, async {
-        loop {
-            let incoming = endpoint.accept().await.context("XTCP endpoint closed")?;
-            if incoming.remote_address() == peer {
-                return Ok::<_, anyhow::Error>(incoming.await?);
-            }
-            incoming.ignore();
-        }
-    })
-    .await
-    .context("XTCP QUIC peer did not connect")??;
-    endpoint.set_server_config(None);
-    Ok(conn)
-}
-
-#[cfg(not(any(all(unix, target_has_atomic = "64"), all(windows, target_env = "gnu"))))]
-async fn peer_stream(
-    conn: &mut quinn::Connection,
-) -> Result<Option<tokio::io::Join<quinn::RecvStream, quinn::SendStream>>> {
-    match conn.accept_bi().await {
-        Ok((send, recv)) => Ok(Some(tokio::io::join(recv, send))),
-        Err(
-            quinn::ConnectionError::ApplicationClosed(_) | quinn::ConnectionError::LocallyClosed,
-        ) => Ok(None),
-        Err(error) => Err(error.into()),
     }
 }

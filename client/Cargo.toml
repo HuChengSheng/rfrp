@@ -66,8 +66,8 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 tun-rs = { version = "2.8.21", features = ["async_tokio"] }
 
-# s2n-quic-platform uses native AtomicU64. Other targets use the Quinn provider.
-[target.'cfg(any(all(unix, target_has_atomic = "64"), all(windows, target_env = "gnu")))'.dependencies]
+# Use Quinn where native AtomicU64 or the libc::max_align_t required by s2n-tls is unavailable.
+[target.'cfg(any(all(unix, target_has_atomic = "64", not(any(target_os = "openbsd", all(target_os = "freebsd", target_arch = "aarch64")))), all(windows, target_env = "gnu")))'.dependencies]
 s2n-quic = "1"
 
 [dev-dependencies]
