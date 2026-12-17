@@ -1,6 +1,6 @@
 # frp 兼容模式
 
-[中文首页](../README_zh.md) · [English](frp.md) · [frp v0.72.0 使用说明（英文）](upstream/frp-v0.72.0.md)
+[中文首页](../README_zh.md) · [English](frp.md) · [原生配置参考](configuration_zh.md) · [frp v0.72.0 使用说明（英文）](upstream/frp-v0.72.0.md)
 
 有一端仍使用官方程序时，只给 Rust 程序加 `--mode frp`。使用原来的 frp 配置，保持两端的认证、传输和端口设置一致。原生模式的 Connection Key、自动证书及 `[[services]]` 采用另一套协议。原生模式的 7443 和兼容示例中的 7000 都可修改。
 

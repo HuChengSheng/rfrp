@@ -1,0 +1,82 @@
+# One-machine demo. Only the forwarded HTTP port is published on the host.
+# Keep the project name stable so that the key survives container replacement.
+services:
+  keygen:
+    image: huchengsheng/rfrps:0.1.0
+    # The image runs as UID 65532. A fresh volume inherits /etc/rfrp permissions.
+    volumes:
+      - keys:/etc/rfrp
+    network_mode: none
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        umask 077
+        if [ ! -e connection.key ]; then
+          head -c 32 /dev/urandom | base64 | tr '/+' '_-' | tr -d '=\n' > connection.tmp
+          test "$$(wc -c < connection.tmp)" -eq 43
+          mv connection.tmp connection.key
+        fi
+        rfrps verify -c /config/rfrps.toml
+    configs:
+      - source: gateway_config
+        target: /config/rfrps.toml
+
+  gateway:
+    image: huchengsheng/rfrps:0.1.0
+    command: ["-c", "/config/rfrps.toml"]
+    depends_on:
+      keygen:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    configs:
+      - source: gateway_config
+        target: /config/rfrps.toml
+    volumes:
+      - keys:/etc/rfrp:ro
+    ports:
+      # HOST_IP:HOST_PORT:CONTAINER_PORT. Port 7443 stays on the Compose network.
+      - "127.0.0.1:6000:6000/tcp"
+    healthcheck:
+      # This checks the management socket. Use curl to check the entire tunnel.
+      test: ["CMD", "rfrps", "status"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+    networks: [tunnel]
+
+  client:
+    image: huchengsheng/rfrpc:0.1.0
+    command: ["-c", "/config/rfrpc.toml"]
+    depends_on:
+      gateway:
+        condition: service_healthy
+      origin:
+        condition: service_started
+    restart: unless-stopped
+    configs:
+      - source: client_config
+        target: /config/rfrpc.toml
+    volumes:
+      - keys:/etc/rfrp:ro
+    # Only the client can reach both the gateway and the private HTTP server.
+    networks: [tunnel, private]
+
+  origin:
+    image: busybox:1.37.0
+    # Replace this service with your app. It has no host port or gateway network.
+    command: ["sh", "-ec", "echo 'Hello through rfrp' > /tmp/index.html && exec httpd -f -p 8080 -h /tmp"]
+    networks: [private]
+
+configs:
+  gateway_config:
+    file: ./rfrps.toml
+  client_config:
+    file: ./rfrpc.toml
+
+volumes:
+  keys:
+
+networks:
+  tunnel:
+  private:
+    internal: true

@@ -1,0 +1,174 @@
+# 使用 Docker 部署 rfrp
+
+[中文首页](../README_zh.md) · [English](docker.md) · [配置参考](configuration_zh.md) · [直接安装](usage_zh.md#安装)
+
+想先看到隧道转发效果，可运行[单机演示](#单机演示)。公网网关和内网应用在不同机器时，使用[分机部署](#分机部署)。示例使用 Linux 容器和 Compose v2 命令 `docker compose`。先用 `docker compose version` 确认环境。
+
+| 角色 | Docker Hub | GitHub Container Registry |
+|---|---|---|
+| 网关 | [huchengsheng/rfrps](https://hub.docker.com/r/huchengsheng/rfrps) | [ghcr.io/huchengsheng/rfrps](https://github.com/HuChengSheng/rfrp/pkgs/container/rfrps) |
+| 客户端 | [huchengsheng/rfrpc](https://hub.docker.com/r/huchengsheng/rfrpc) | [ghcr.io/huchengsheng/rfrpc](https://github.com/HuChengSheng/rfrp/pkgs/container/rfrpc) |
+
+固定本版请用 `:0.1.0`。`:latest` 跟随最新稳定版，标签省略开头的 `v`。两个仓库都提供 Linux AMD64、ARM64、ARMv7 和 RISC-V 64 镜像。两端均带有 `rfrp-backup`。镜像入口已是对应程序，镜像名后直接写参数。
+
+```sh
+docker run --rm huchengsheng/rfrps:0.1.0 --version
+docker run --rm huchengsheng/rfrpc:0.1.0 help map
+docker run --rm --entrypoint rfrp-backup huchengsheng/rfrps:0.1.0 --help
+```
+
+## 单机演示
+
+**宿主机仅在回环地址发布 TCP 6000。** 网关与 HTTP 服务分别位于不同的 Compose 网络，只有客户端加入两个网络。HTTP 响应会经过隧道。
+
+```text
+127.0.0.1:6000 → gateway:6000 ⇄ TLS 1.3 ⇄ client → origin:8080
+                           gateway:7443 ← client
+```
+
+将 [compose.yaml](examples/docker/compose.yaml)、[rfrps.toml](examples/docker/rfrps.toml) 和 [rfrpc.toml](examples/docker/rfrpc.toml) 下载到新目录。已克隆仓库时可直接在 `docs/examples/docker` 中运行 Compose 命令。启动前请检查文件内容。
+
+```sh
+mkdir rfrp-demo && cd rfrp-demo
+base=https://raw.githubusercontent.com/HuChengSheng/rfrp/main/docs/examples/docker
+curl -fsSLO "$base/compose.yaml"
+curl -fsSLO "$base/rfrps.toml"
+curl -fsSLO "$base/rfrpc.toml"
+# Only the public templates need to be readable by the container user.
+chmod 0644 rfrps.toml rfrpc.toml
+docker compose config -q
+docker compose up -d
+docker compose ps -a
+docker compose exec gateway rfrps proxies -p 6000
+docker compose exec client rfrpc status -c /config/rfrpc.toml
+curl --retry 10 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:6000/
+```
+
+正常情况下 `keygen` 以 0 退出，`gateway` 变为 healthy，`web` 显示 running。HTTP 请求应返回 `Hello through rfrp`。健康检查验证本机管理通道，HTTP 请求验证整条业务链路。
+
+一次性容器 `keygen` 用 32 字节随机数生成连接密钥，保存在 `keys` 卷中。两端只读挂载该卷。演示默认关闭管理页。保留目录名或固定 Compose 项目名，以便重启时使用相同卷。`docker compose down` 会保留卷。加 `-v` 会移除密钥，需要原连接凭据时请勿使用。
+
+如宿主机端口冲突，只改中间的数字，例如 `"127.0.0.1:16000:6000/tcp"`。容器内端口、`auth.allow_ports` 和 `services.listen` 应保持一致。要替换后端，修改客户端文件中的 `target`。改完演示配置后重建客户端容器。
+
+```sh
+docker compose up -d --no-deps --force-recreate client
+docker compose logs --tail 50 gateway client
+docker compose down
+```
+
+## 分机部署
+
+在两台 Linux 主机上分别使用独立工作目录。以下命令假设 Docker 使用常规的 rootful 模式和默认 UID 映射。镜像在 `/etc/rfrp` 下以 **65532:65532** 运行。使用 rootless 模式或 UID 重映射时，按实际映射设置属主。密钥必须是仅属主可读的普通文件。不要把密钥写到环境变量、Compose YAML 或命令参数里。
+
+### 1. 准备网关
+
+网关使用 [compose.gateway.yaml](examples/docker/compose.gateway.yaml)，从空目录开始操作。TCP 7443 接收远程客户端连接，请限制来源。6000 仅供网关本机的反向代理或其他本机程序使用。
+
+```sh
+umask 077
+base=https://raw.githubusercontent.com/HuChengSheng/rfrp/main/docs/examples/docker
+curl -fsSLo compose.yaml "$base/compose.gateway.yaml"
+curl -fsSLO "$base/rfrps.toml"
+python3 -c "import secrets; open('connection.key', 'x').write(secrets.token_urlsafe(32))"
+# Transfer a copy of connection.key securely to the client host.
+sudo install -d -m 0700 -o 65532 -g 65532 gateway
+sudo install -m 0600 -o 65532 -g 65532 rfrps.toml connection.key gateway/
+docker compose config -q
+docker compose run --rm --no-deps gateway verify -c /etc/rfrp/rfrps.toml
+docker compose up -d
+docker compose exec gateway rfrps status
+```
+
+将原始密钥保存在受保护的位置。之后修改下载的 `rfrps.toml` 需要再次安装到 `gateway/` 中，容器只挂载该目录。若要直接对外提供应用，先配置业务认证和加密、限制访问来源，再把宿主机 6000 端口绑定到选定的接口。
+
+### 2. 接入内网主机
+
+内网主机使用 [compose.client.yaml](examples/docker/compose.client.yaml)。将步骤 1 安全传来的密钥放到当前目录，命名为 `connection.key`，权限设为 `0600`。**两端共用同一份密钥。**
+
+```sh
+umask 077
+base=https://raw.githubusercontent.com/HuChengSheng/rfrp/main/docs/examples/docker
+curl -fsSLo compose.yaml "$base/compose.client.yaml"
+curl -fsSLO "$base/rfrpc.toml"
+```
+
+安装前编辑 `rfrpc.toml` 中的已有行。把示例域名换成实际网关地址。示例中的 `origin` 仅在本机 Compose 项目内提供服务。
+
+```toml
+# At the top of the file
+server = "edge.example.net:7443"
+client_id = "office-a"
+
+# In the existing [[services]] table, keep the name and listen fields.
+# target = "origin:8080"
+```
+
+```sh
+sudo install -d -m 0700 -o 65532 -g 65532 client
+sudo install -m 0600 -o 65532 -g 65532 rfrpc.toml connection.key client/
+docker compose config -q
+docker compose run --rm --no-deps client verify -c /etc/rfrp/rfrpc.toml
+docker compose up -d
+docker compose exec client rfrpc status -c /etc/rfrp/rfrpc.toml
+```
+
+回到**网关主机**运行 `curl -fsS http://127.0.0.1:6000/`。确认打通后再替换演示后端。
+
+| 后端位置 | 客户端 `target` | 需要调整的地方 |
+|---|---|---|
+| 同一 Compose 服务 | `"app:8080"` | 让两者加入同一网络，使用服务名和容器端口。 |
+| 内网其他设备 | `"192.168.1.50:8080"` | 确认客户端能访问该 IP，移除 `origin` 和对它的 `depends_on`。 |
+| Docker 宿主机 | `"host.docker.internal:8080"` | Docker Desktop 提供该名称。Linux Engine 增加下方映射，应用还需监听容器可达的接口。 |
+
+```yaml
+# Merge into the existing client service on Linux.
+services:
+  client:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+```
+
+客户端容器中的 `127.0.0.1` 指向容器自身。仅监听宿主机回环接口的应用通常无法从桥接网络访问。详见 [Compose 网络](https://docs.docker.com/compose/how-tos/networking/)和[端口发布](https://docs.docker.com/engine/network/port-publishing/)。
+
+## Docker 命令行
+
+也可以直接使用上述目录，在两台主机上分别执行对应命令。先把示例后端换成可访问的内网地址，或用 `--network` 加入应用所在网络。示例只读挂载独立的配置目录。
+
+```sh
+# Gateway host. Only the control listener accepts external clients.
+docker run -d --name rfrps --restart unless-stopped \
+  --mount type=bind,src="$PWD/gateway",dst=/etc/rfrp,readonly \
+  -p 7443:7443/tcp -p 127.0.0.1:6000:6000/tcp \
+  huchengsheng/rfrps:0.1.0 -c /etc/rfrp/rfrps.toml
+
+# Private host. The client needs no published port.
+docker run -d --name rfrpc --restart unless-stopped \
+  --mount type=bind,src="$PWD/client",dst=/etc/rfrp,readonly \
+  huchengsheng/rfrpc:0.1.0 -c /etc/rfrp/rfrpc.toml
+```
+
+希望自动初始化网关时，使用**新的可写命名卷**。自动配置的端口授权范围比示例更宽，只发布需要的端口。在私有终端查看初始化文件，妥善保存凭据，领取后移除临时副本。
+
+```sh
+docker run -d --name rfrps-auto -v rfrps-state:/etc/rfrp \
+  -p 7443:7443/tcp -p 127.0.0.1:6000:6000/tcp huchengsheng/rfrps:0.1.0
+docker exec rfrps-auto cat /etc/rfrp/.rfrps-bootstrap
+```
+
+## 本地构建镜像
+
+[下载源码](usage_zh.md#从源码构建)后，在仓库根目录使用 Docker BuildKit 执行以下命令。两个目标分别包含相应的主程序和 `rfrp-backup`。在单机演示中试用本地构建时，将 `keygen` 和 `gateway` 的镜像都改成 `rfrps:local`，将 `client` 的镜像改成 `rfrpc:local`。
+
+```sh
+# Build each role from the same checkout.
+docker build --target server -t rfrps:local .
+docker build --target client -t rfrpc:local .
+docker run --rm rfrps:local --version
+docker run --rm rfrpc:local --version
+```
+
+## 维护与排查
+
+- **管理页。** 自动生成的管理页只监听容器内 `127.0.0.1:7500`，仅映射端口无法访问。需要浏览器管理时，在网关容器内监听 `0.0.0.0:7500`，配置[账号与 HTTPS](configuration_zh.md#管理页面与凭据)，挂载匹配的证书和私钥，在网关端口列表加入 `"127.0.0.1:7500:7500/tcp"`。通过宿主机本地绑定或 SSH 隧道访问与证书匹配的域名。
+- **升级。** 保存配置、密钥和旧镜像版本。调整两端镜像标签，先在网关、再在内网主机运行 `docker compose pull` 和 `docker compose up -d`。检查 `rfrps proxies` 和实际请求。如需回退，恢复原标签及对应配置，保留命名卷。
+- **启动异常。** 先看 `docker compose logs --tail 50`。权限报错检查挂载目录属主、文件权限和容器 UID。只读挂载需要预先准备配置，也会阻止自动写入设备续签证书。连接异常时依次检查客户端到网关的 7443、网关授权、Docker 端口发布和客户端到 `target` 的可达性。

@@ -1,0 +1,22 @@
+mode = "native"
+# Use the gateway service name inside Compose. For two hosts, use its real DNS name or IP.
+server = "gateway:7443"
+client_id = "compose-demo"
+local_status = true
+
+[auth]
+method = "token"
+token_file = "/etc/rfrp/connection.key"
+
+[log]
+to = "console"
+format = "json"
+level = "info"
+
+[[services]]
+name = "web"
+type = "tcp"
+# This is the port inside the gateway container.
+listen = ":6000"
+# localhost would point back to this client container.
+target = "origin:8080"

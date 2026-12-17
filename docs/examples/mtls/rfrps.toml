@@ -1,0 +1,20 @@
+# Native mutual TLS gateway. Follow the offline enrollment steps in configuration.md.
+# Put the three PEM files beside this file. Keep ca-key.pem on the offline issuer.
+mode = "native"
+listen = "127.0.0.1:7443"
+proxy_bind = "127.0.0.1"
+# Close sessions when the device certificate expires.
+disconnect_on_device_expiry = true
+# Watch for a replacement gateway certificate issued by the same CA.
+auto_reload_tls = true
+# Supply gateway_ca_file if the gateway and devices have different issuers.
+# gateway_ca_file = "gateway-issuer.pem"
+accept_backend_reports = false
+
+[tls]
+cert_file = "gateway.pem"
+key_file = "gateway-key.pem"
+ca_file = "ca.pem"
+
+# Append the complete [[grants]] table from the issuer's grant.toml.
+# No device can register until it has a grant.

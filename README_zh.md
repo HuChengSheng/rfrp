@@ -1,8 +1,10 @@
 # rfrp
 
-[English](README.md) · 简体中文 · [快速开始](#快速开始) · [配置参考](docs/configuration_zh.md)
+[English](README.md) · 简体中文 · [安装](#安装) · [快速开始](#快速开始) · [Docker 部署](docs/docker_zh.md) · [配置参考](docs/configuration_zh.md)
 
-**rfrp 是一款用 Rust 编写的内网穿透工具。** 在客户端可以访问的网关上运行 `rfrps`，在内网服务所在的主机上运行 `rfrpc`。客户端会主动连接网关并建立隧道。例如，你可以将网关的 6000 端口映射到笔记本电脑上监听 `127.0.0.1:8080` 的 Web 应用。
+**rfrp 是一款使用 Rust 编写、兼容 frp 的高性能反向代理与内网穿透工具。**
+
+在可达的网关上运行 `rfrps`，在内网主机上运行 `rfrpc`。客户端主动建立反向隧道，无需公网 IP 或在路由器上设置端口转发。例如，你可以把网关的 TCP 端口 `6000` 映射到笔记本上的 `127.0.0.1:8080`，让同事通过网关访问开发中的 Web 应用。
 
 按照[快速开始](#快速开始)中的步骤启动时，rfrp 会以原生模式运行，自动启用 TLS 1.3，生成连接密钥，并在两端分别保存配置。通过命令行或内置仪表盘，你可以查看每个客户端的端口映射和每条映射下的活动连接。
 
@@ -31,9 +33,18 @@
 
 </details>
 
+## 安装
+
+| 部署方式 | 使用入口 |
+|---|---|
+| 下载可执行文件 | [GitHub Releases](https://github.com/HuChengSheng/rfrp/releases/latest) · [选择平台和 CPU 架构、校验 SHA-256](docs/usage_zh.md#选择压缩包) |
+| Linux 软件包 | [DEB 与 RPM](docs/usage_zh.md#deb-与-rpm) · [APT 与 DNF 签名软件源](docs/usage_zh.md#签名软件源) |
+| Docker | [网关镜像](https://hub.docker.com/r/huchengsheng/rfrps) · [客户端镜像](https://hub.docker.com/r/huchengsheng/rfrpc) · [Compose 单机体验与分机部署](docs/docker_zh.md) |
+| 从源码编译 | [Cargo、Make 与 Docker 构建](docs/usage_zh.md#从源码构建) |
+
 ## 快速开始
 
-在两台主机上分别选择一个可信且可写的工作目录。以下命令假设你已将各自的程序目录加入 `PATH`。如需安装，请参阅[源码编译和 Docker 部署说明](docs/usage_zh.md#安装)。
+在网关上安装 `rfrps`，在内网主机上安装 `rfrpc`，并分别加入 `PATH`。在两端各选一个仅自己可读写的空目录。想先在一台电脑上试用，可以运行[自带 HTTP 服务的 Docker Compose 示例](docs/docker_zh.md#单机演示)。
 
 ### 1. 启动网关
 
@@ -71,12 +82,12 @@ rfrps conn -p 6000 -j
 
 | 需求 | 文档 |
 |---|---|
-| 编译、Docker 部署、多端口映射与故障排查 | [使用指南与命令行](docs/usage_zh.md) |
-| 下载安装包或使用 APT、DNF | [安装](docs/usage_zh.md#安装) · [签名软件源](docs/usage_zh.md#签名软件源) |
+| 端口映射、热更新、systemd 服务与故障排查 | [使用指南与命令行](docs/usage_zh.md) |
+| 从带英文注释的配置起步 | [网关 rfrps.toml](docs/examples/rfrps.toml) · [客户端 rfrpc.toml](docs/examples/rfrpc.toml) · [运行示例](docs/configuration_zh.md#运行示例) |
 | 配置 TLS、凭据、端口范围、压缩与管理页面 | [原生配置参考](docs/configuration_zh.md) |
 | 接入现有 frp 部署，使用 UDP、HTTP、STCP 和 XTCP | [frp 兼容模式](docs/frp_zh.md) · [上游用法示例](docs/upstream/frp-v0.72.0.md) |
 | 对照吞吐、延迟、CPU 和内存 | [性能说明](docs/performance_zh.md) · [CSV 数据](docs/tcp-results.csv) |
-| 在 Rust 应用中嵌入客户端或网关 | [客户端 SDK](sdk/rust/client/README_zh.md) · [服务端 SDK](sdk/rust/server/README_zh.md) |
+| 在 Rust 应用中嵌入客户端或网关 | [客户端 SDK](sdk/rust/client/README_zh.md) · [服务端 SDK](sdk/rust/server/README_zh.md) · [rfrp-client](https://crates.io/crates/rfrp-client) · [rfrp-server](https://crates.io/crates/rfrp-server) |
 
 ## 许可证
 

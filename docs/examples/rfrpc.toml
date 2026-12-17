@@ -1,0 +1,52 @@
+# Native TCP client, rfrp 0.1.0. Start a local HTTP app on 127.0.0.1:8080.
+schema_version = 1
+mode = "native"
+# Replace the loopback address with the gateway DNS name or IP on a second host.
+server = "127.0.0.1:7443"
+# Use a different stable ID on each client sharing the Connection Key.
+client_id = "studio"
+
+# Allow same-user status checks and target changes. Enable only the permissions you need.
+local_status = true
+local_reload = true
+dynamic_services = true
+# Keep changes to client pool size, plugins and gateway policy opt-in.
+dynamic_pool = false
+dynamic_plugins = false
+dynamic_pool_limit = false
+dynamic_compression = false
+dynamic_ports = false
+
+[auth]
+method = "token"
+# The file must contain the gateway Connection Key, not the dashboard password.
+token_file = "connection.key"
+
+[transport]
+protocol = "tcp"
+encryption = "required"
+compression = "auto"
+pool_count = 1
+
+[log]
+to = "console"
+level = "info"
+format = "json"
+
+# Repeat this table for each mapping. Give every service a unique name and port.
+[[services]]
+name = "web"
+type = "tcp"
+# Port requested on the gateway. The alternative spelling is port = 6000.
+listen = ":6000"
+# This address is resolved and dialed from the client.
+target = "127.0.0.1:8080"
+# Leave mixed, encrypted or already-compressed traffic unclassified.
+compressible = false
+# compression = "off"  # Override the client default for this service only.
+
+# To add a second service, also grant port 6001 on the gateway and restart it.
+# [[services]]
+# name = "docs"
+# listen = ":6001"
+# target = "127.0.0.1:8081"

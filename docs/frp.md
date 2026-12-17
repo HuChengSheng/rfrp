@@ -1,6 +1,6 @@
 # Running with frp
 
-[Overview](../README.md) · [简体中文](frp_zh.md) · [frp v0.72.0 usage reference](upstream/frp-v0.72.0.md)
+[Overview](../README.md) · [简体中文](frp_zh.md) · [Native configuration](configuration.md) · [frp v0.72.0 usage reference](upstream/frp-v0.72.0.md)
 
 Add `--mode frp` to each Rust process that talks to an official frp endpoint. Keep your existing frp configuration and match the authentication, transport and ports on both ends. Native Connection Keys, automatic certificates and `[[services]]` use a different protocol. You can change both the native port 7443 and the frp port 7000.
 

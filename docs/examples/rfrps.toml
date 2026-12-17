@@ -1,0 +1,39 @@
+# Native gateway, rfrp 0.1.0. Generate connection.key before starting.
+# This pair is safe for a single-host test. Use dedicated copies for deployment.
+schema_version = 1
+mode = "native"
+
+# Clients dial this TCP address. Use a reachable interface for remote clients.
+listen = "127.0.0.1:7443"
+# Visitors reach forwarded ports on this IP. Change it independently of listen.
+proxy_bind = "127.0.0.1"
+
+[auth]
+method = "token"
+# Both endpoints need the same private file, relative to this TOML file.
+token_file = "connection.key"
+# Grant only the ports you intend to publish. Ranges such as "6010-6015" are inclusive.
+allow_ports = ["6000"]
+
+[transport]
+protocol = "tcp"
+# Token authentication requires TLS 1.3. Omitting [tls] enables in-memory certificates.
+encryption = "required"
+compression = "auto"
+# Maximum idle work connections per client. Zero keeps on-demand connections.
+pool_count = 4
+
+[log]
+to = "console"
+level = "info"
+format = "json"
+# For a file destination, the path is relative to the working directory.
+# max_days = 7
+
+# Optional dashboard. Supply your own credentials before enabling it.
+# An address outside loopback also requires web.cert_file and web.key_file.
+# [web]
+# listen = "127.0.0.1:7500"
+# user = "admin"
+# password = "REPLACE_WITH_A_UNIQUE_ADMIN_PASSWORD"
+# session_minutes = 720

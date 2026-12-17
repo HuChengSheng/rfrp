@@ -1,0 +1,21 @@
+# Use rfrp@rfrps.service on the gateway or rfrp@rfrpc.service on the client.
+[Unit]
+Description=rfrp tunnel (%i)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+# Create the corresponding system account and install its config before starting.
+User=%i
+Group=%i
+WorkingDirectory=/var/lib/%i
+# The DEB and RPM packages use /usr/bin. Adjust the path for archive installs.
+ExecStart=/usr/bin/%i -c /var/lib/%i/%i.toml
+UMask=0077
+NoNewPrivileges=true
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

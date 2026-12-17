@@ -1,0 +1,23 @@
+# The client reaches this listener as gateway:7443 on the tunnel network.
+mode = "native"
+listen = "0.0.0.0:7443"
+
+# Listen on the container interface so the host port mapping can reach it.
+# The Compose file limits host access to 127.0.0.1.
+proxy_bind = "0.0.0.0"
+
+[auth]
+method = "token"
+# The keygen service creates this file once in a private volume.
+token_file = "/etc/rfrp/connection.key"
+allow_ports = ["6000"]
+
+[transport]
+encryption = "required"
+compression = "auto"
+
+# Send structured logs to docker compose logs. No dashboard is exposed.
+[log]
+to = "console"
+format = "json"
+level = "info"

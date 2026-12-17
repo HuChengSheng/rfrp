@@ -23,6 +23,8 @@ __pycache__/
 *.local.toml
 *.pem
 *.key
+password.txt
+verifier.json
 /frp.token
 /gateway.crt
 *.p12
@@ -35,6 +37,12 @@ __pycache__/
 /secrets/
 rfrpc.toml
 rfrps.toml
+!docs/examples/rfrpc.toml
+!docs/examples/rfrps.toml
+!docs/examples/docker/rfrpc.toml
+!docs/examples/docker/rfrps.toml
+!docs/examples/mtls/rfrpc.toml
+!docs/examples/mtls/rfrps.toml
 rfrpc.yaml
 rfrps.yaml
 rfrpc.yml

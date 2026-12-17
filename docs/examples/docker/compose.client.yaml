@@ -1,0 +1,20 @@
+# Run on the private host. Set server in ./client/rfrpc.toml to the remote gateway.
+services:
+  client:
+    image: huchengsheng/rfrpc:0.1.0
+    command: ["-c", "/etc/rfrp/rfrpc.toml"]
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: ./client
+        target: /etc/rfrp
+        read_only: true
+        bind:
+          create_host_path: false
+    # The client opens outbound connections. No host ports are needed here.
+    depends_on: [origin]
+
+  origin:
+    # Replace the demo with your app, or remove this service and its depends_on entry.
+    image: busybox:1.37.0
+    command: ["sh", "-ec", "echo 'Hello through rfrp' > /tmp/index.html && exec httpd -f -p 8080 -h /tmp"]

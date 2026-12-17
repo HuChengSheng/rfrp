@@ -1,0 +1,21 @@
+# The gateway certificate must cover server_name, even when dialing an IP.
+mode = "native"
+server = "127.0.0.1:7443"
+server_name = "edge.test"
+reload_ca_on_reconnect = true
+# Enabling device renewal requires a writable certificate location.
+auto_renew_device = false
+# Suspend ungranted mappings instead of failing the whole registration.
+dynamic_ports = true
+
+[tls]
+cert_file = "agent.pem"
+key_file = "agent-key.pem"
+ca_file = "ca.pem"
+
+[[services]]
+name = "web"
+port = 6000
+target = "127.0.0.1:8080"
+# Keep the target private unless both sides explicitly enable backend reports.
+report_backend = false

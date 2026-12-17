@@ -1,0 +1,23 @@
+# Run on the gateway host. Prepare ./gateway/rfrps.toml and ./gateway/connection.key first.
+services:
+  gateway:
+    image: huchengsheng/rfrps:0.1.0
+    command: ["-c", "/etc/rfrp/rfrps.toml"]
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: ./gateway
+        target: /etc/rfrp
+        read_only: true
+        bind:
+          create_host_path: false
+    ports:
+      # Limit incoming TCP 7443 to your clients at the network boundary.
+      - "7443:7443/tcp"
+      # Expose the app only to this host, e.g. a local reverse proxy.
+      - "127.0.0.1:6000:6000/tcp"
+    healthcheck:
+      test: ["CMD", "rfrps", "status"]
+      interval: 15s
+      timeout: 5s
+      retries: 3

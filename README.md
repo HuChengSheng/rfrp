@@ -1,8 +1,10 @@
 # rfrp
 
-English · [简体中文](README_zh.md) · [Quick start](#quick-start) · [Configuration](docs/configuration.md)
+English · [简体中文](README_zh.md) · [Install](#installation) · [Quick start](#quick-start) · [Docker](docs/docker.md) · [Configuration](docs/configuration.md)
 
-**rfrp is a reverse proxy written in Rust.** Run `rfrps` on a gateway that the client can reach. Run `rfrpc` on the machine hosting your private service. The client opens an outbound tunnel to the gateway. For example, you can map port 6000 on the gateway to a web app listening on `127.0.0.1:8080` on your laptop.
+**rfrp — A high-performance, frp-compatible reverse proxy written in Rust.**
+
+Use rfrp for self-hosted NAT traversal and TCP port forwarding. Run `rfrps` on a reachable gateway and `rfrpc` on the private host. The client opens an outbound reverse tunnel, so it needs no public IP or inbound router rule. For example, you can share a web app running on your laptop at `127.0.0.1:8080` through port `6000` on the gateway.
 
 When you follow the [quick start](#quick-start), rfrp runs in native mode, sets up TLS 1.3, generates a connection key, and saves the configuration on each host. Use the CLI or the built-in dashboard to find a client's port mappings and inspect the active connections for each mapping.
 
@@ -31,9 +33,18 @@ The dashboard below shows sample data in compatibility mode, with five online cl
 
 </details>
 
+## Installation
+
+| Deployment | Resources |
+|---|---|
+| Prebuilt binaries | [GitHub Releases](https://github.com/HuChengSheng/rfrp/releases/latest) · [Choose an OS and CPU architecture and verify SHA-256](docs/usage.md#choose-an-archive) |
+| Linux packages | [DEB and RPM](docs/usage.md#deb-and-rpm) · [Signed APT and DNF repositories](docs/usage.md#signed-linux-repositories) |
+| Docker | [Gateway image](https://hub.docker.com/r/huchengsheng/rfrps) · [Client image](https://hub.docker.com/r/huchengsheng/rfrpc) · [Compose demo and two-host deployment](docs/docker.md) |
+| Build from source | [Cargo, Make and Docker builds](docs/usage.md#build-from-source) |
+
 ## Quick start
 
-Choose a trusted, writable directory on each host. The commands below assume that `rfrps` is on the gateway's `PATH` and `rfrpc` is on the client's `PATH`. See the [installation instructions for source builds and Docker](docs/usage.md#installation).
+Install `rfrps` on the gateway and `rfrpc` on the private host. Put each program on its host's `PATH` and start in an empty directory accessible only to you. To try it on one machine, use the [Docker Compose demo with a sample HTTP server](docs/docker.md#single-host-demo).
 
 ### 1. Start the gateway
 
@@ -71,12 +82,12 @@ rfrps conn -p 6000 -j
 
 | Task | Guide |
 |---|---|
-| Build, run in Docker, map several ports or troubleshoot a connection | [Usage and CLI](docs/usage.md) |
-| Download rfrp or use APT and DNF | [Installation](docs/usage.md#installation) · [Signed Linux repositories](docs/usage.md#signed-linux-repositories) |
+| Map ports, reload services, run under systemd or troubleshoot | [Usage and CLI](docs/usage.md) |
+| Start with annotated configuration files | [Gateway rfrps.toml](docs/examples/rfrps.toml) · [Client rfrpc.toml](docs/examples/rfrpc.toml) · [Run the pair](docs/configuration.md#run-the-sample-pair) |
 | Configure TLS, credentials, allowed ports, compression or the dashboard | [Native configuration](docs/configuration.md) |
 | Keep an existing frp endpoint or use UDP, HTTP, STCP and XTCP | [frp compatibility](docs/frp.md) · [Upstream examples](docs/upstream/frp-v0.72.0.md) |
 | Compare throughput, latency, CPU time and memory | [Benchmarks](docs/performance.md) · [CSV](docs/tcp-results.csv) |
-| Embed either endpoint in Rust | [Client SDK](sdk/rust/client/README.md) · [Server SDK](sdk/rust/server/README.md) |
+| Embed either endpoint in Rust | [Client SDK](sdk/rust/client/README.md) · [Server SDK](sdk/rust/server/README.md) · [rfrp-client](https://crates.io/crates/rfrp-client) · [rfrp-server](https://crates.io/crates/rfrp-server) |
 
 ## License
 

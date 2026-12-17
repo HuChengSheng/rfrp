@@ -1,59 +1,122 @@
-# Using rfrp
+# Install and run rfrp
 
-[Overview](../README.md) · [简体中文](usage_zh.md) · [Native configuration](configuration.md) · [frp mode](frp.md)
+[Overview](../README.md) · [简体中文](usage_zh.md) · [Configuration](configuration.md) · [Docker](docker.md) · [frp mode](frp.md)
 
 ## Installation
 
-Install the client (`rfrpc`) on the private host and the gateway (`rfrps`) on the public host. Choose an archive for your OS and CPU from [GitHub Releases](https://github.com/HuChengSheng/rfrp/releases). Before extracting, compare its SHA-256 digest with the entry in that release's `rfrp_sha256_checksums.txt`. Linux users can also use the [signed repositories](#signed-linux-repositories).
+Install **`rfrps` on the gateway** and **`rfrpc` on the private host**. Visitors connect to the gateway using an ordinary application client, such as a browser. The private host initiates the tunnel, so it needs outbound connectivity to the gateway on TCP 7443 by default. Publish only the ports that visitors should reach.
 
-| Operating system | Architecture suffixes |
+| Deployment | Start here |
+|---|---|
+| Linux, Windows, macOS, BSD or Android | [v0.1.0 archives](https://github.com/HuChengSheng/rfrp/releases/tag/v0.1.0) · [All releases](https://github.com/HuChengSheng/rfrp/releases) |
+| Debian 12 or Rocky Linux 9, x86_64 | [Signed APT and DNF repositories](#signed-linux-repositories) or [individual packages](#deb-and-rpm) |
+| Containers | [Docker Hub, GHCR and Compose](docker.md) |
+| Custom builds | [Build from source](#build-from-source) |
+
+### Choose an archive
+
+The examples pin **v0.1.0**. Use `uname -s` and `uname -m` on Unix. Choose `amd64` for `x86_64` and `arm64` for `aarch64` or Apple Silicon. Windows archives use ZIP. Other platforms use tar.gz. Each contains both programs. Linux archives also include `rfrp-backup`.
+
+| OS | Architecture suffixes |
 |---|---|
 | Linux | `amd64`, `arm64`, `arm`, `arm_hf`, `riscv64`, `loong64`, `mips_hf`, `mipsle_hf`, `mips64`, `mips64le` |
-| Windows, macOS | `amd64`, `arm64` |
+| Windows | `amd64`, `arm64` |
+| macOS (`darwin`) | `arm64`, `amd64` |
 | FreeBSD, OpenBSD | `amd64`, `arm64` |
-| Android 9 or later | `arm64` (command line) |
+| Android 9+ | `arm64` (CLI) |
 
-Check the available assets for each version. Linux requires glibc and libgcc. On 32-bit ARM, choose `arm` for soft float or `arm_hf` for hard float. The 32-bit MIPS builds require hard float. On x86_64, you can also download a DEB for Debian 12 or an RPM for Rocky Linux 9 and run `sudo apt install ./filename.deb` or `sudo dnf install ./filename.rpm`. Both roles include `rfrp-backup`.
+Linux builds use glibc and libgcc. ARMv5TE uses `arm` (soft float), ARMv7 uses `arm_hf` (hard float). The 32-bit MIPS builds require hard float. On musl or older glibc systems, use a [container](docker.md) or build for the target environment.
+
+**Linux and macOS.** Run in a new download directory. Change `platform` to match your host. The commands check the selected file against the published SHA-256 list before extracting. Install the role you need.
+
+```sh
+(
+  set -eu
+  version=0.1.0
+  platform=linux_amd64  # e.g. linux_arm64 or darwin_arm64
+  base="https://github.com/HuChengSheng/rfrp/releases/download/v$version"
+  dir="rfrp_${version}_$platform"
+  curl -fsSLO "$base/$dir.tar.gz"
+  curl -fsSLO "$base/rfrp_sha256_checksums.txt"
+  awk -v file="$dir.tar.gz" '$2 == file {print; n++} END {exit n != 1}' rfrp_sha256_checksums.txt > selected.sha256
+  if command -v sha256sum >/dev/null; then
+    sha256sum -c selected.sha256
+  else
+    shasum -a 256 -c selected.sha256
+  fi
+  tar -xzf "$dir.tar.gz"
+  # On the private host. Use rfrps instead on the gateway.
+  sudo install -m 0755 "$dir/rfrpc" /usr/local/bin/rfrpc
+  rfrpc --version
+)
+```
+
+**Windows PowerShell.** In a new directory, select `windows_arm64` on Windows on ARM. After extraction use `.\rfrps.exe` or `.\rfrpc.exe`, or put the extracted directory on your user PATH.
+
+```powershell
+$base = "https://github.com/HuChengSheng/rfrp/releases/download/v0.1.0"
+$dir = "rfrp_0.1.0_windows_amd64"
+Invoke-WebRequest "$base/$dir.zip" -OutFile "$dir.zip"
+Invoke-WebRequest "$base/rfrp_sha256_checksums.txt" -OutFile "checksums.txt"
+$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath "$dir.zip").Hash.ToLowerInvariant()
+if (-not ([IO.File]::ReadAllLines("$PWD/checksums.txt") -contains "$hash  $dir.zip")) { throw "SHA-256 mismatch" }
+Expand-Archive -LiteralPath "$dir.zip" -DestinationPath .
+Set-Location -LiteralPath $dir
+.\rfrpc.exe --version
+```
+
+### DEB and RPM
+
+Choose a single package for each role. The following files are for **x86_64**. Check the [SHA-256 list](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.0/rfrp_sha256_checksums.txt) before installing. To use repository signature checks and normal package upgrades, [configure the software source](#signed-linux-repositories).
+
+| Platform | Client | Gateway |
+|---|---|---|
+| Debian 12 | [rfrpc.deb](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.0/rfrpc_0.1.0-1_amd64.deb) | [rfrps.deb](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.0/rfrps_0.1.0-1_amd64.deb) |
+| Rocky Linux 9 | [rfrpc.rpm](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.0/rfrpc-0.1.0-1.el9.x86_64.rpm) | [rfrps.rpm](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.0/rfrps-0.1.0-1.el9.x86_64.rpm) |
+
+```sh
+# Debian 12. Choose the role for this host.
+sudo apt install ./rfrpc_0.1.0-1_amd64.deb
+sudo apt install ./rfrps_0.1.0-1_amd64.deb
+
+# Rocky Linux 9. Choose the role for this host.
+sudo dnf install ./rfrpc-0.1.0-1.el9.x86_64.rpm
+sudo dnf install ./rfrps-0.1.0-1.el9.x86_64.rpm
+```
+
+Each package includes `rfrp-backup`. The two roles can coexist. Installing a package leaves the service stopped and creates no credentials. Continue with [first startup](#first-startup).
 
 ### Build from source
 
-From the repository root, use Cargo with a recent Rust toolchain and a C/C++ build toolchain for native dependencies. The Dockerfile pins the build image to Rust 1.97. The gateway embeds the built dashboard, so a normal backend build does not require Node.js.
+For a reproducible starting point use the release tag and `Cargo.lock`. Install Git, Rust with Cargo (tested with 1.97.1), a C/C++ toolchain, CMake and Perl. On Debian 12 the native tools include `build-essential cmake perl pkg-config`. A normal build uses the checked-in dashboard bundle.
 
 ```sh
-cargo build --release --locked --bin rfrps --bin rfrpc
+git clone --branch v0.1.0 --depth 1 https://github.com/HuChengSheng/rfrp.git
+cd rfrp
+cargo build --locked --release --bin rfrps --bin rfrpc
+./target/release/rfrps --version
+./target/release/rfrpc --version
+# Linux only, if you need the offline backup tool
+cargo build --locked --release --bin rfrp-backup
 ```
 
-Find the two binaries in `target/release/`. Copy `rfrps` to the gateway, `rfrpc` to the private host, and add them to the respective command paths. On Windows the executables have an `.exe` suffix. Use separate private working directories for the runtime files. Follow the [quick start](../README.md#quick-start) or try the [loopback configuration](configuration.md#gateway).
+On Windows use the `.exe` files under `target\release`. With GNU Make, `make release` builds the workspace binaries. Only after modifying the Vue console, run `make web` with Docker available, then rebuild the gateway. To export Linux binaries using Docker without a host Rust installation, run the following command from the repository root.
+
+```sh
+docker build --target binaries --output type=local,dest=./out .
+./out/rfrps --version
+```
+
+Run the exported Linux programs on a matching Linux system. The [Docker deployment guide](docker.md) covers building and running the two images.
 
 ### Docker
-
-Pull the [gateway](https://hub.docker.com/r/huchengsheng/rfrps) and [client](https://hub.docker.com/r/huchengsheng/rfrpc) from Docker Hub. To pull the same images from GHCR, prefix each image name with `ghcr.io/`. Both images include `rfrp-backup` and support AMD64, ARM64, ARMv7 and RISC-V 64.
-
-The server example publishes TCP 7443 for the tunnel and 6000 for the application. Limit host bindings and incoming traffic to the intended network before starting.
 
 ```sh
 docker pull huchengsheng/rfrps:0.1.0
 docker pull huchengsheng/rfrpc:0.1.0
-docker run -d --name rfrps -v rfrps-config:/etc/rfrp \
-  -p 7443:7443 -p 6000:6000 huchengsheng/rfrps:0.1.0
 ```
 
-The images run as UID 65532 in `/etc/rfrp`. Use a persistent, writable volume per role. The first gateway process writes a private `.rfrps-bootstrap` file. From a trusted terminal, run `docker exec rfrps cat /etc/rfrp/.rfrps-bootstrap`. Keep it out of logs, store the credentials securely, then remove the bootstrap copy from the volume. Preserve `rfrps.toml` across restarts.
-
-For a client in Docker, put a prepared [client configuration](configuration.md#client) and its private key file in a separate volume named `rfrpc-config`. Set `server` to an address reachable from the container. Set `target` to the service name on a shared Docker network, or another reachable host. Inside the container, `127.0.0.1` refers to that container. When using a named application network, pass `--network` with its name.
-
-```sh
-docker run -d --name rfrpc -v rfrpc-config:/etc/rfrp huchengsheng/rfrpc:0.1.0
-```
-
-Use `docker exec rfrps rfrps status` to check the gateway. The dashboard listens on container loopback by default. Publishing port 7500 alone will not expose it. For remote access configure [dashboard HTTPS](configuration.md#dashboard-and-credentials) first.
-
-To build locally, run these commands at the repository root and use `rfrp-server` and `rfrp-client` in the examples above.
-
-```sh
-docker build --target server -t rfrp-server .
-docker build --target client -t rfrp-client .
-```
+Use the [single-host Compose demo](docker.md#single-host-demo) for a test HTTP backend and automatic key generation. Use [separate gateway and client deployments](docker.md#two-hosts) for two machines.
 
 ## Signed Linux repositories
 
@@ -93,6 +156,28 @@ sudo dnf install rfrpc
 For the gateway, replace `rfrpc` with `rfrps`. DNF may ask to trust the key separately for packages and metadata. Check both prompts. APT authenticates the signed index and package hashes. DNF verifies the metadata and each RPM. The signed RPMs have different hashes from the original GitHub downloads.
 
 Back up your configuration and keys before upgrading. For a client installed from these repositories, run `sudo apt update && sudo apt install --only-upgrade rfrpc` or `sudo dnf upgrade rfrpc`. Substitute `rfrps` for the gateway. Restart the program during a maintenance window and check its status.
+
+## First startup
+
+Use a separate, writable directory for each process. Keep the files there across restarts. Choose either the interactive setup below or the [commented configuration pair](configuration.md#run-the-sample-pair).
+
+```sh
+# Gateway host. The first run creates rfrps.toml and prints credentials on a terminal.
+mkdir -m 700 gateway && cd gateway
+rfrps
+```
+
+The gateway generates a **Connection Key** for tunnel clients and a separate **admin password** for the dashboard. If started without a terminal, collect them once from `.rfrps-bootstrap` in a private session and remove that temporary file after storing the credentials safely. Keep `rfrps.toml`. First startup with `rfrps --no-web` skips the dashboard.
+
+Before giving out the key, review `proxy_bind` and `auth.allow_ports`. By default, mappings listen on all IPv4 interfaces. Use `allow_ports = ["6000"]` in the existing `[auth]` table to restrict registration to the example port. Verify and restart after editing. The application needs its own authentication.
+
+```sh
+# Private host. Replace the gateway address and enter only the Connection Key.
+mkdir -m 700 client && cd client
+rfrpc -s 192.168.1.3 -m 6000:8080
+```
+
+A successful first registration writes `rfrpc.toml`. Run `rfrpc` in that directory on subsequent starts. If the target serves HTTP, request `http://192.168.1.3:6000/` from an allowed visitor host, using your own gateway address. The CLI option `--workers` accepts `1`–`64` or `auto`, defaults to one, and belongs before the startup arguments, e.g. `rfrpc --workers 2 -c rfrpc.toml`.
 
 ## Map TCP ports
 
@@ -159,6 +244,39 @@ rfrpc status
 ```
 
 If you use a hand-written configuration, enable `local_status`, `local_reload` and `dynamic_services` at startup. Use a restart when changing endpoint credentials or the gateway address. For a failed edit, restore the last working configuration and check the running mappings before retrying.
+
+## Run as a Linux service
+
+The DEB and RPM packages install binaries under `/usr/bin`. For a persistent service, use this [systemd template](examples/rfrp@.service) on a systemd host. For an archive installation, adjust `ExecStart` to the actual path. Run the [first startup](#first-startup) interactively before switching to systemd. Stop that foreground process first.
+
+Run the following from the directory containing the working TOML. The example assumes a new system user and **the automatically generated inline key**. For files such as `connection.key`, PEM files or plugin data, also deploy each referenced file with the required permissions. Use `role=rfrpc` on the private host.
+
+```sh
+role=rfrps
+sudo useradd --system --user-group --home-dir "/var/lib/$role" --shell /usr/sbin/nologin "$role"
+sudo install -d -o "$role" -g "$role" -m 0700 "/var/lib/$role"
+sudo install -o "$role" -g "$role" -m 0600 "$role.toml" "/var/lib/$role/$role.toml"
+curl -fsSLo rfrp@.service https://raw.githubusercontent.com/HuChengSheng/rfrp/main/docs/examples/rfrp@.service
+# Review the unit and adjust the binary path before installing.
+sudo install -m 0644 rfrp@.service /etc/systemd/system/rfrp@.service
+sudo -u "$role" "/usr/bin/$role" verify -c "/var/lib/$role/$role.toml"
+sudo systemctl daemon-reload
+sudo systemctl enable --now "rfrp@$role.service"
+sudo journalctl -u "rfrp@$role.service" -n 50 --no-pager
+```
+
+Run the corresponding query on each host. For the client, use the same config path as the running service.
+
+```sh
+sudo -u rfrps /usr/bin/rfrps status
+sudo -u rfrpc /usr/bin/rfrpc status -c /var/lib/rfrpc/rfrpc.toml
+```
+
+### Upgrade and rollback
+
+Back up both configurations, referenced secrets, certificates, plugin data and the previous binaries or package versions. Protect backups like the originals. On Linux, `rfrp-backup` handles supported offline identity and Store layouts. Save external token files separately. The v0.1.0 native backup reader expects the full mTLS file set or explicit plaintext SCRAM. For the default automatic token setup, retain a protected copy of the actual configuration and key.
+
+Update the gateway first, then the clients. Verify the files, restart the matching unit with `sudo systemctl restart rfrp@rfrps.service` or `sudo systemctl restart rfrp@rfrpc.service` and check a real request. To roll back, stop the affected process, restore the matching binaries and configuration, verify and restart. For Docker use [the container procedure](docker.md#operations).
 
 ## Troubleshooting
 
