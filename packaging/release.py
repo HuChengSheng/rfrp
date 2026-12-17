@@ -28,7 +28,7 @@ LINUX = {
 }
 NATIVE = {
     "darwin_amd64": ("macos-15-intel", "x86_64-apple-darwin"),
-    "darwin_arm64": ("macos-15", "aarch64-apple-darwin"),
+    "darwin_arm64": ("macos-26", "aarch64-apple-darwin"),
     "windows_amd64": ("windows-2025", "x86_64-pc-windows-msvc"),
     "windows_arm64": ("windows-11-arm", "aarch64-pc-windows-msvc"),
     "freebsd_amd64": ("ubuntu-24.04", "x86_64-unknown-freebsd"),
@@ -143,6 +143,11 @@ def build(name, temp):
             if target.startswith("mips64"):
                 from mips64 import patched_libc
                 args += patched_libc(temp)
+    elif name in BSD_ARM64 and host == "x86_64-unknown-linux-gnu":
+        import bsd_arm64
+        cross_env(target, *bsd_arm64.configure(target, Path(temp), NIGHTLY))
+        args += ["+" + NIGHTLY]
+        flags += ["-Zbuild-std"]
     elif name == "android_arm64":
         ndk = Path(os.environ["ANDROID_NDK_HOME"])
         prefix = ndk / "toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -161,7 +166,7 @@ def build(name, temp):
     path = root / "release"
     for binary in binaries(name):
         exe = path / binary
-        if name == "android_arm64":
+        if name == "android_arm64" or (name in BSD_ARM64 and target != host):
             with exe.open("rb") as f:
                 header = f.read(20)
             required(header[:6] == b"\x7fELF\x02\x01" and header[18:] == b"\xb7\x00", "Expected ARM64 ELF")
@@ -297,6 +302,9 @@ if __name__ == "__main__":
     else:
         required(args.name, "A build needs a platform name")
         version()
-        if args.setup:
+        if args.setup and args.name in BSD_ARM64:
+            import bsd_arm64
+            bsd_arm64.setup(NIGHTLY)
+        elif args.setup:
             linux_setup(args.name)
         package(args.name)

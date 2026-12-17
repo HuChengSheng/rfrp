@@ -8,6 +8,10 @@ on:
         description: Build and verify only FreeBSD and OpenBSD ARM64
         type: boolean
         default: false
+      resume_tag:
+        description: Publish an existing stable tag from main, recovering successful jobs and rebuilding BSD ARM64
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -22,7 +26,10 @@ defaults:
 
 jobs:
   plan:
-    if: github.event_name == 'workflow_dispatch' || !github.event.deleted
+    if: >-
+      (github.event_name == 'push' && !github.event.deleted) ||
+      (github.event_name == 'workflow_dispatch' && (inputs.resume_tag == '' ||
+      (github.ref == 'refs/heads/main' && !inputs.bsd_arm64)))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -36,13 +43,13 @@ jobs:
         with:
           persist-credentials: false
       - id: meta
-        run: python3 -B packaging/release.py plan ${{ inputs.bsd_arm64 && '--bsd-arm64' || '' }} >> "$GITHUB_OUTPUT"
+        run: python3 -B packaging/release.py plan ${{ (inputs.bsd_arm64 || inputs.resume_tag) && '--bsd-arm64' || '' }} >> "$GITHUB_OUTPUT"
 
   binaries:
     needs: plan
     name: Build ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ matrix.arch == 'aarch64' && 330 || 120 }}
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       max-parallel: 6
@@ -54,13 +61,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Cross-build Linux and check both endpoints
-        if: matrix.kind == 'linux'
+      - name: Build Linux and BSD ARM64 packages in Docker
+        if: matrix.kind == 'linux' || matrix.arch == 'aarch64'
         env:
           BUILD_IMAGE: ${{ matrix.image }}
         run: |
-          docker run --rm -v "$PWD:/work" -w /work "$BUILD_IMAGE" \
+          mkdir -p dist
+          docker run --rm -v "$PWD:/work:ro" -v "$PWD/dist:/out" -w /work \
+            -e RFRP_DIST=/out -e CARGO_TARGET_DIR=/tmp/target "$BUILD_IMAGE" \
             python3 -B packaging/release.py build "$PLATFORM" --setup
+          sudo chown -R "$(id -u):$(id -g)" dist
       - name: Install Rust
         if: contains(fromJSON('["darwin","windows","android"]'), matrix.kind)
         run: |
@@ -91,12 +101,8 @@ jobs:
           mem: 6144
           cpu: 3
           usesh: true
-          prepare: pkg install -y rust python3 cmake pkgconf perl5
-          run: |
-            set -eu
-            CARGO_TARGET_DIR=$(mktemp -d /var/tmp/rfrp.XXXXXXXX)
-            export CARGO_TARGET_DIR
-            python3 -B packaging/release.py build ${{ matrix.name }}
+          prepare: ${{ matrix.arch == 'aarch64' && 'true' || 'pkg install -y rust python3 cmake pkgconf perl5' }}
+          run: sh packaging/bsd_check.sh ${{ matrix.name }} ${{ needs.plan.outputs.version }}
       - name: Build on OpenBSD
         if: matrix.kind == 'openbsd'
         uses: vmactions/openbsd-vm@f1ca8bc8ecc5b6ef7218e5b914836e067e1546d3
@@ -106,13 +112,8 @@ jobs:
           mem: 6144
           cpu: 3
           usesh: true
-          prepare: pkg_add rust python%3 cmake gmake
-          run: |
-            set -eu
-            export CARGO_BUILD_JOBS=2
-            CARGO_TARGET_DIR=$(mktemp -d /var/tmp/rfrp.XXXXXXXX)
-            export CARGO_TARGET_DIR
-            python3 -B packaging/release.py build ${{ matrix.name }}
+          prepare: ${{ matrix.arch == 'aarch64' && 'true' || 'pkg_add rust python%3 cmake gmake' }}
+          run: sh packaging/bsd_check.sh ${{ matrix.name }} ${{ needs.plan.outputs.version }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: package-${{ matrix.name }}
@@ -124,14 +125,24 @@ jobs:
   source:
     if: ${{ !inputs.bsd_arm64 }}
     needs: plan
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Recover successful packages from the same tagged source
+        if: inputs.resume_tag
+        env:
+          RESUME_TAG: ${{ inputs.resume_tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B packaging/resume.py
       - name: Build shared offline source for DEB, RPM and optional OBS submission
-        if: needs.plan.outputs.stable == 'true'
+        if: needs.plan.outputs.stable == 'true' && !inputs.resume_tag
         env:
           RUST_VERSION: ${{ needs.plan.outputs.rust }}
         run: |
@@ -139,7 +150,7 @@ jobs:
             -e SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
             "rust:${RUST_VERSION}-bookworm" python3 -B packaging/obs_source.py
       - name: Build Debian 12 and Rocky Linux 9 packages without OBS credentials
-        if: needs.plan.outputs.stable == 'true'
+        if: needs.plan.outputs.stable == 'true' && !inputs.resume_tag
         env:
           RUST_VERSION: ${{ needs.plan.outputs.rust }}
         run: |
@@ -153,10 +164,7 @@ jobs:
         if: needs.plan.outputs.stable == 'true'
         with:
           name: package-distributions
-          path: |
-            dist/*_obs.tar.gz
-            dist/*.deb
-            dist/*.rpm
+          path: dist/*
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -212,7 +220,10 @@ jobs:
 
   publish:
     needs: [plan, verify]
-    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+    if: >-
+      (github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      inputs.resume_tag != '' && !inputs.bsd_arm64)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -223,6 +234,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: package-*
@@ -245,13 +257,14 @@ jobs:
       - name: Stage a release and publish versioned images
         env:
           GH_TOKEN: ${{ github.token }}
+          RESUME_TAG: ${{ inputs.resume_tag }}
         run: |
           set -euo pipefail
           python3 -B packaging/publish.py
 
   sdk:
     needs: [plan, publish]
-    if: needs.plan.outputs.stable == 'true' && vars.SDK_PUBLISH_ENABLED == 'true'
+    if: needs.plan.outputs.stable == 'true' && vars.SDK_PUBLISH_ENABLED == 'true' && !inputs.resume_tag
     uses: ./.github/workflows/sdk.yml
     with:
       publish: true

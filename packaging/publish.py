@@ -14,9 +14,13 @@ def gh_json(*args):
 def main():
     v = version()
     tag = f"v{v}"
-    required(os.environ.get("GITHUB_EVENT_NAME") == "push" and
-             os.environ.get("GITHUB_REF") == f"refs/tags/{tag}", "Only a tag push can publish")
     repo, sha = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"]
+    if os.environ.get("RESUME_TAG"):
+        from resume import source_commit
+        sha = source_commit()
+    else:
+        required(os.environ.get("GITHUB_EVENT_NAME") == "push" and
+                 os.environ.get("GITHUB_REF") == f"refs/tags/{tag}", "Only a tag push can publish")
     commit = gh_json("api", f"repos/{repo}/commits/{tag}")["sha"]
     required(commit == sha, "The tag moved since this workflow started")
     meta = matrix()
