@@ -1,4 +1,4 @@
-"""Stage the embedded SDK dependency graph in a private build directory for Cargo."""
+"""Verify and publish only the client and gateway SDKs."""
 import argparse
 import hashlib
 import json
@@ -13,115 +13,23 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from release import required, version
+from sdk_bundle import PACKAGES, stage
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "https://github.com/HuChengSheng/rfrp"
 
-# Use project-owned package names. Dependency aliases keep the Rust imports intact.
-PACKAGES = {
-    "vendor/gtmpl_value_ng": ("rfrp-gtmpl-value", "Template values for rfrp configuration"),
-    "vendor/gtmpl-ng": ("rfrp-gtmpl", "Template expansion for rfrp configuration"),
-    "libs/json": ("rfrp-json", "JSON handling for rfrp"),
-    "libs/config": ("rfrp-config", "Configuration and logging for rfrp"),
-    "libs/auth": ("rfrp-auth", "Authentication for rfrp tunnels"),
-    "libs/proxy": ("rfrp-proxy", "Proxy connectors for rfrp"),
-    "libs/http": ("rfrp-http", "HTTP routing and forwarding for rfrp"),
-    "libs/wire": ("rfrp-wire", "Wire protocols and virtual connections for rfrp"),
-    "libs/gateway": ("rfrp-gateway-core", "Port leases and gateway resources for rfrp"),
-    "libs/native": ("rfrp-native", "Native tunnel transport and session support for rfrp"),
-    "libs/client-state": ("rfrp-client-state", "Client lifecycle types for rfrp"),
-    "client": ("rfrp-client-engine", "Embedded engine for the rfrp client SDK"),
-    "server": ("rfrp-server-engine", "Embedded engine for the rfrp gateway SDK"),
-    "sdk/rust/client": ("rfrp-client", "Embed an rfrp client in a Tokio application"),
-    "sdk/rust/server": ("rfrp-server", "Embed an rfrp gateway in a Tokio application"),
-}
-
-
-def read_manifest(directory):
-    return tomllib.loads((ROOT / directory / "Cargo.toml").read_text(encoding="utf-8"))
-
-
-def stage(folder, v):
-    workspace = read_manifest("")["workspace"]
-    paths = {read_manifest(p)["package"]["name"]: info[0] for p, info in PACKAGES.items()}
-    required(len(paths) == len(set(paths.values())) == len(PACKAGES), "Duplicate SDK packages")
-    # This workspace has only libraries, no management APIs, CLI binaries or private dependencies.
-    deps = []
-    for alias, name in paths.items():
-        rename = "" if alias == name else f'package = "{name}", '
-        deps.append(f'{alias} = {{ {rename}version = "={v}", path = "{name}" }}')
-    deps.append('portable-atomic = ' + json.dumps(workspace["dependencies"]["portable-atomic"]))
-    (folder / "Cargo.toml").write_text(
-        '[workspace]\nresolver = "2"\nmembers = ' + json.dumps(list(paths.values())) +
-        '\n\n[workspace.dependencies]\n' + "\n".join(deps) + "\n", encoding="utf-8")
-    shutil.copyfile(ROOT / "Cargo.lock", folder / "Cargo.lock")
-    for path, (name, description) in PACKAGES.items():
-        src, dest = ROOT / path, folder / name
-        package = read_manifest(path)["package"]
-        if not path.startswith("vendor/"):
-            required(package["version"] == v, f"Update {path} to {v} before publishing")
-        dest.mkdir()
-        shutil.copytree(src / "src", dest / "src", ignore=shutil.ignore_patterns(
-            "main.rs", "target", "node_modules", ".git", "*.pem", "*.key", "*.log"))
-        shutil.copyfile(src / "LICENSE" if (src / "LICENSE").exists() else ROOT / "LICENSE",
-                        dest / "LICENSE")
-        # Take the dependency tables from the checked-in manifest, retaining target-specific flags.
-        base = (src / "Cargo.toml").read_text(encoding="utf-8")
-        body = base[base.index("[dependencies]"):]
-        body = body.replace('gtmpl_value_ng = { path = "../gtmpl_value_ng" }',
-                            "gtmpl_value_ng.workspace = true")
-        if path in ("client", "server", "libs/native"):
-            cli_only = {"clap", "rpassword", "toml_edit", "rfrp-management"}
-            body = "\n".join(line for line in body.splitlines()
-                             if not ("optional = true" in line and line.partition("=")[0].strip() in cli_only))
-            feature = "identity-cli" if path == "libs/native" else "standalone"
-            body += f"""\n\n[lints.rust]
-unexpected_cfgs = {{ level = "warn", check-cfg = ['cfg(feature, values("{feature}"))'] }}
-"""
-        metadata = ""
-        if path.startswith("sdk/"):
-            metadata = f'''documentation = "{package["documentation"]}"
-keywords = ["rfrp", "tunnel", "proxy", "tokio", "networking"]
-categories = ["network-programming", "asynchronous"]
-'''
-        manifest = f"""[package]
-name = "{name}"
-version = "{v}"
-edition = "{package['edition']}"
-description = "{description}"
-repository = "{REPO}"
-license = "MIT"
-publish = ["crates-io"]
-autobins = false
-readme = "README.md"
-include = ["/src/", "/LICENSE", "/README.md", "/README_zh.md", "/examples/"]
-{metadata}
-
-""" + body
-        required("path =" not in body, f"Unversioned path in {path}")
-        (dest / "Cargo.toml").write_text(manifest, encoding="utf-8")
-        if path.startswith("sdk/"):
-            for filename in ("README.md", "README_zh.md"):
-                shutil.copyfile(src / filename, dest / filename)
-            (dest / "examples").mkdir()
-            role = src.name
-            for filename in (f"{role}.rs", f"frp{role[0]}.toml"):
-                shutil.copyfile(src / "examples" / filename, dest / "examples" / filename)
-        else:
-            intro = f"# {name}\n\n{description}.\n\n"
-            intro += (f"Internal dependency of [rfrp-client]({REPO}/tree/main/sdk/rust/client) "
-                      f"and [rfrp-server]({REPO}/tree/main/sdk/rust/server). "
-                      "Use the SDK crates for the supported application API.")
-            (dest / "README.md").write_text(intro + f"\n\n[Source]({REPO}/tree/main/{path})\n", encoding="utf-8")
-
 
 def check_consumers(folder):
-    for role, opposite in (("client", "server"), ("server", "client")):
-        tree = subprocess.check_output(["cargo", "tree", "--locked", "-p", "rfrp-" + role,
+    for name in PACKAGES:
+        tree = subprocess.check_output(["cargo", "tree", "--locked", "-p", name,
                                         "--edges", "normal", "--prefix", "none"], cwd=folder, text=True)
         deps = {line.split()[0] for line in tree.splitlines() if line.strip()}
-        forbidden = {"clap", "rfrp-management", "rfrp-" + opposite, "rfrp-" + opposite + "-engine"}
-        required(not deps.intersection(forbidden), f"{role} contains {deps.intersection(forbidden)}")
+        forbidden = {"clap", "rfrp-management", "rfrpc", "rfrps"}
+        if name == "rfrp-server":
+            forbidden.update(("s2n-quic", "hickory-resolver", "ntlmclient"))
+        else:
+            forbidden.update(("rfrp-server", "russh"))
+        required(not deps.intersection(forbidden), f"{name} contains {deps.intersection(forbidden)}")
     subprocess.run(["cargo", "test", "--locked", "--doc", "-p", "rfrp-client", "-p", "rfrp-server"],
                    cwd=folder, check=True)
     subprocess.run(["cargo", "build", "--locked", "--examples", "-p", "rfrp-client", "-p", "rfrp-server"],
@@ -135,7 +43,7 @@ def audit(folder, v, output):
     digests = {}
     if output:
         output.mkdir(parents=True, exist_ok=True)
-    for path, (name, _) in PACKAGES.items():
+    for name in PACKAGES:
         prefix = f"{name}-{v}"
         archive = assets / "tmp-crate" / f"{prefix}.crate"
         if not archive.exists():
@@ -146,14 +54,22 @@ def audit(folder, v, output):
             info = tomllib.loads(read("Cargo.toml").decode())
             required(info["package"]["name"] == name and info["package"]["version"] == v, name)
             required(not info.get("bin") and read("README.md") and read("LICENSE"), name)
-            for dep in info.get("dependencies", {}).values():
-                required("path" not in dep and "git" not in dep and dep.get("version"), name)
-            if path.startswith("sdk/"):
-                role = Path(path).name
-                required(info["package"]["documentation"] == f"https://docs.rs/{name}", name)
-                for filename in ("README.md", "README_zh.md"):
-                    for sample in (f"{role}.rs", f"frp{role[0]}.toml"):
-                        required(read("examples/" + sample).strip() in read(filename), f"Stale {path}/{filename}")
+            for section in [info, *info.get("target", {}).values()]:
+                for group in ("dependencies", "dev-dependencies", "build-dependencies"):
+                    for alias, dep in section.get(group, {}).items():
+                        pkg = dep.get("package", alias)
+                        required("path" not in dep and "git" not in dep and dep.get("version"), pkg)
+                        if pkg.startswith(("rfrp", "frp-")) or pkg == "gateway-core":
+                            required(name == "rfrp-server" and pkg == "rfrp-client" and
+                                     dep["version"] == "=" + v and dep.get("default-features") is False,
+                                     f"Unexpected SDK dependency {pkg}")
+            role = name.removeprefix("rfrp-")
+            required(info["package"]["documentation"] == f"https://docs.rs/{name}", name)
+            for lib in ("gtmpl_ng", "gtmpl_value_ng"):
+                required(read(f"licenses/{lib}.LICENSE"), "Missing template library license")
+            for filename in ("README.md", "README_zh.md"):
+                for sample in (f"{role}.rs", f"frp{role[0]}.toml"):
+                    required(read("examples/" + sample).strip() in read(filename), f"Stale {name}/{filename}")
         if output:
             shutil.copyfile(archive, output / archive.name)
         digests[name] = hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -165,7 +81,7 @@ def pending_packages(v, digests):
     """Allow retries after partial publication only for the exact same release."""
     pending = []
     for name, digest in digests.items():
-        required(name.startswith("rfrp-"), f"Unexpected crate name {name}")
+        required(name in PACKAGES, f"Unexpected crate name {name}")
         request = Request(f"https://index.crates.io/rf/rp/{name}",
                           headers={"User-Agent": f"rfrp-release/{v} ({REPO})"})
         try:
@@ -185,30 +101,49 @@ def pending_packages(v, digests):
     return pending
 
 
+def compare_verified(folder, v, digests):
+    required(set(digests) == {"rfrp-client", "rfrp-server"}, "Expected both SDKs")
+    required({p.name for p in folder.iterdir()} == {f"{n}-{v}.crate" for n in digests},
+             "Unexpected SDK artifacts")
+    for name, digest in digests.items():
+        path = folder / f"{name}-{v}.crate"
+        required(hashlib.sha256(path.read_bytes()).hexdigest() == digest, f"Archive changed for {name}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--publish", action="store_true")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--verified", type=Path)
     args = parser.parse_args()
     v = version()
     token = os.environ.pop("CARGO_REGISTRY_TOKEN", None)
     if args.publish:
-        required(token and os.environ.get("GITHUB_REF") == f"refs/tags/v{v}" and "-" not in v,
-                 "Publishing requires a matching stable tag and a registry credential")
+        required(token and args.verified and os.environ.get("GITHUB_REF") == "refs/heads/main"
+                 and os.environ.get("SDK_TAG") == f"v{v}" and "-" not in v,
+                 "Publishing requires main, a matching stable SDK tag and a registry credential")
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        stage(folder, v)
+        stage(ROOT, folder, v)
+        metadata = json.loads(subprocess.check_output(
+            ["cargo", "metadata", "--no-deps", "--format-version", "1"], cwd=folder))
+        required(sorted(p["name"] for p in metadata["packages"]) == ["rfrp-client", "rfrp-server"],
+                 "SDK workspace must contain exactly the two public packages")
         subprocess.run(["cargo", "metadata", "--format-version", "1"], cwd=folder,
                        stdout=subprocess.DEVNULL, check=True)
-        check_consumers(folder)
+        if not args.publish:
+            check_consumers(folder)
         command = ["cargo", "publish", "--locked", "--registry", "crates-io"]
-        subprocess.run([*command, "--workspace", "--dry-run"], cwd=folder, check=True)
+        subprocess.run([*command, "-p", "rfrp-client", "-p", "rfrp-server", "--dry-run",
+                        *(["--no-verify"] if args.publish else [])], cwd=folder, check=True)
         digests = audit(folder, v, args.output)
         if args.publish:
+            compare_verified(args.verified, v, digests)
             pending = pending_packages(v, digests)
             if pending:
+                required(set(pending) <= {"rfrp-client", "rfrp-server"}, "Unexpected publish command")
                 selection = [arg for name in pending for arg in ("-p", name)]
-                # The full dry run above already built and verified each archive without a token.
+                # Only the exact artifacts compiled by the credential-free check job may be uploaded.
                 subprocess.run([*command, *selection, "--no-verify"], cwd=folder, check=True,
                                env=dict(os.environ, CARGO_REGISTRY_TOKEN=token))
 

@@ -6,7 +6,7 @@ Use this crate to connect services from a Rust application to a gateway. The hos
 
 ## Add the SDK
 
-Use Rust 1.97.1 or a compatible toolchain, a C/C++ compiler, CMake and Perl. For a local checkout, use `rfrp-client = { path = "/path/to/rfrp/sdk/rust/client" }`. Once 0.1 is published, add these dependencies to your application's Cargo.toml.
+Use Rust 1.97.1 or a compatible toolchain, a C/C++ compiler, CMake and Perl. For a local checkout, use `rfrp-client = { path = "/path/to/rfrp/sdk/rust/client" }`. To use [rfrp-client from crates.io](https://crates.io/crates/rfrp-client), add these dependencies to your application's Cargo.toml. Keep the default `client` feature enabled to use `Client`.
 
 ```toml
 [dependencies]

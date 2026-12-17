@@ -6,7 +6,7 @@
 
 ## 添加依赖
 
-使用 Rust 1.97.1 或兼容工具链，并准备 C/C++ 编译器、CMake 和 Perl。本地开发可以使用 `rfrp-client = { path = "/path/to/rfrp/sdk/rust/client" }`。0.1 版发布到 crates.io 后，可在宿主项目的 Cargo.toml 中添加以下依赖。
+使用 Rust 1.97.1 或兼容工具链，并准备 C/C++ 编译器、CMake 和 Perl。本地开发可以使用 `rfrp-client = { path = "/path/to/rfrp/sdk/rust/client" }`。从 [crates.io](https://crates.io/crates/rfrp-client) 安装时，在宿主项目的 Cargo.toml 中添加以下依赖。使用 `Client` 时请保留默认的 `client` 特性。
 
 ```toml
 [dependencies]

@@ -1,17 +1,13 @@
 name: Rust SDK
 on:
-  workflow_call:
-    inputs:
-      publish:
-        type: boolean
-        default: false
-    secrets:
-      CARGO_REGISTRY_TOKEN:
-        required: false
   workflow_dispatch:
     inputs:
+      tag:
+        description: Published stable release tag (vX.Y.Z), required for publishing
+        type: string
+        default: ''
       publish:
-        description: Publish from an existing stable release tag (leave unchecked for a dry run)
+        description: Publish only rfrp-client and rfrp-server
         type: boolean
         default: false
 
@@ -19,11 +15,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: sdk-${{ github.ref }}
+  group: sdk-${{ inputs.tag || github.ref }}
   cancel-in-progress: false
 
 jobs:
   check:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -45,7 +42,7 @@ jobs:
 
   publish:
     needs: check
-    if: inputs.publish && github.ref_type == 'tag' && vars.SDK_PUBLISH_ENABLED == 'true'
+    if: inputs.publish && github.ref == 'refs/heads/main' && vars.SDK_PUBLISH_ENABLED == 'true'
     runs-on: ubuntu-24.04
     environment: crates-io
     timeout-minutes: 90
@@ -53,19 +50,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Require a published stable release of the same commit
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: sdk-crates
+          path: ${{ runner.temp }}/sdk
+      - name: Require a stable public release with matching SDK sources
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          test "$(gh release view "$GITHUB_REF_NAME" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" = false
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
-      - name: Publish versioned dependencies and SDKs
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(gh release view "$TAG" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" = false
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+          git merge-base --is-ancestor "$sha" HEAD
+          git diff --exit-code "$sha" HEAD -- Cargo.toml Cargo.lock LICENSE client server libs vendor sdk/rust \
+            ':(exclude)sdk/rust/*/README*.md'
+      - name: Publish the two verified SDK crates
         env:
+          SDK_TAG: ${{ inputs.tag }}
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
-          docker run --rm -v "$PWD:/work:ro" -w /work \
-            -e GITHUB_REF -e GITHUB_REF_TYPE -e GITHUB_REF_NAME \
+          docker run --rm -v "$PWD:/work:ro" -w /work -v "$RUNNER_TEMP/sdk:/verified:ro" \
+            -e GITHUB_REF -e SDK_TAG \
             -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_REGISTRY_TOKEN \
-            rust:1.97.1-bookworm python3 -B packaging/sdk.py --publish
+            rust:1.97.1-bookworm python3 -B packaging/sdk.py --publish --verified /verified

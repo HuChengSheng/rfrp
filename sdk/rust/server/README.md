@@ -2,11 +2,11 @@
 
 [简体中文](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/server/README_zh.md) · [API reference](https://docs.rs/rfrp-server) · [Examples](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/server/examples) · [Repository](https://github.com/HuChengSheng/rfrp)
 
-Use this crate to accept tunnel clients inside a Rust application. The host owns the Tokio runtime, the serving future and shutdown signals. You can serve network clients without depending on the client SDK.
+Use this crate to accept tunnel clients inside a Rust application. The host owns the Tokio runtime, the serving future and shutdown signals. Add only `rfrp-server` for a gateway. Cargo also resolves `rfrp-client` with its default features disabled to share the in-process channel types. The client engine is compiled only when you enable it.
 
 ## Add the SDK
 
-Use Rust 1.97.1 or a compatible toolchain, a C/C++ compiler, CMake and Perl. For a local checkout, use `rfrp-server = { path = "/path/to/rfrp/sdk/rust/server" }`. Once 0.1 is published, add these dependencies to your application's Cargo.toml.
+Use Rust 1.97.1 or a compatible toolchain, a C/C++ compiler, CMake and Perl. For a local checkout, use `rfrp-server = { path = "/path/to/rfrp/sdk/rust/server" }`. To use [rfrp-server from crates.io](https://crates.io/crates/rfrp-server), add these dependencies to your application's Cargo.toml.
 
 ```toml
 [dependencies]

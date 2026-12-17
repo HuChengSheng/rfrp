@@ -2,11 +2,11 @@
 
 [English](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/server/README.md) · [API 文档](https://docs.rs/rfrp-server) · [示例](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/server/examples) · [项目主页](https://github.com/HuChengSheng/rfrp)
 
-在 Rust 应用内接收隧道客户端连接。宿主应用管理 Tokio 运行时、服务任务和退出信号。接收网络客户端时只需要网关 SDK。
+在 Rust 应用内接收隧道客户端连接。宿主应用管理 Tokio 运行时、服务任务和退出信号。只运行网关时，直接依赖 `rfrp-server` 即可。为共享进程内通道类型，Cargo 会引入已关闭默认特性的 `rfrp-client`。只有启用客户端特性才会编译客户端引擎。
 
 ## 添加依赖
 
-使用 Rust 1.97.1 或兼容工具链，并准备 C/C++ 编译器、CMake 和 Perl。本地开发可以使用 `rfrp-server = { path = "/path/to/rfrp/sdk/rust/server" }`。0.1 版发布到 crates.io 后，可在宿主项目的 Cargo.toml 中添加以下依赖。
+使用 Rust 1.97.1 或兼容工具链，并准备 C/C++ 编译器、CMake 和 Perl。本地开发可以使用 `rfrp-server = { path = "/path/to/rfrp/sdk/rust/server" }`。从 [crates.io](https://crates.io/crates/rfrp-server) 安装时，在宿主项目的 Cargo.toml 中添加以下依赖。
 
 ```toml
 [dependencies]
