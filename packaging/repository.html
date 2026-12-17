@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rfrp · Linux packages</title>
+<style>
+  body { font: 17px/1.6 system-ui,sans-serif; max-width: 42rem; margin: 10vh auto; padding: 0 1.5rem; color: #152b41 }
+  a { color: #006f63; text-underline-offset: .2em }
+  h1 { font-size: clamp(1.9rem, 6vw, 2.7rem); line-height: 1.2 }
+  code { overflow-wrap: anywhere }
+  section { padding: 1rem 1.4rem; border-radius: 1rem; background: #edf8f6; margin: 2rem 0 }
+  h2 { margin: 0; font-size: 1.15rem }
+</style>
+<main>
+  <a href="https://github.com/HuChengSheng/rfrp">rfrp on GitHub</a>
+  <h1>Linux packages</h1>
+  <strong>@VERSION@</strong>
+  <p>Signed repositories for <code>rfrpc</code> and <code>rfrps</code>. Both packages include <code>rfrp-backup</code>.</p>
+  <ul>
+    <li>Debian 12 · amd64 · <a href="apt/dists/bookworm/InRelease">APT index</a></li>
+    <li>Enterprise Linux 9 · x86_64 · <a href="rpm/el9/x86_64/repodata/repomd.xml">DNF index</a></li>
+  </ul>
+  <section>
+    <h2><a href="rfrp.asc">Signing key</a></h2>
+    <code>@KEY@</code>
+  </section>
+  <a href="https://github.com/HuChengSheng/rfrp/blob/main/docs/releases.md#signed-linux-repositories">Installation guide</a> ·
+  <a lang="zh-CN" href="https://github.com/HuChengSheng/rfrp/blob/main/docs/releases_zh.md#签名软件源">中文安装说明</a>
+</main>
+</html>

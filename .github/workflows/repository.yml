@@ -1,0 +1,73 @@
+name: Linux repositories
+on:
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      bootstrap:
+        description: Create empty signed indexes before the first stable release
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-repositories
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    if: >-
+      github.repository == 'HuChengSheng/rfrp' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'push' && github.ref_type == 'tag'))
+    runs-on: ubuntu-24.04
+    environment: package-signing
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Select the newest stable release or initialize empty indexes
+        id: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOOTSTRAP: ${{ inputs.bootstrap }}
+        run: |
+          set -euo pipefail
+          mkdir dist site
+          flags=()
+          if [[ "$BOOTSTRAP" == true ]]; then flags+=(--bootstrap); fi
+          tag=$(python3 -B packaging/repository.py fetch "${flags[@]}")
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Build the signing container
+        run: docker build -f packaging/Dockerfile.repository -t rfrp-repository packaging
+      - name: Verify packages and sign the repositories offline
+        env:
+          SIGNING_KEY: ${{ secrets.REPOSITORY_SIGNING_KEY }}
+          BOOTSTRAP: ${{ inputs.bootstrap }}
+          TAG: ${{ steps.packages.outputs.tag }}
+        run: |
+          set -euo pipefail
+          flags=(--tag "$TAG")
+          if [[ "$BOOTSTRAP" == true ]]; then flags+=(--bootstrap); fi
+          printf '%s\n' "$SIGNING_KEY" | docker run -i --rm --network none \
+            --tmpfs /root/.gnupg:mode=0700 -v "$PWD:/work:ro" \
+            -v "$PWD/dist:/dist:ro" -v "$PWD/site:/site" rfrp-repository build "${flags[@]}"
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf
+        with:
+          path: site
+
+  deploy:
+    needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346

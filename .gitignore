@@ -4,6 +4,7 @@ target/
 *.pdb
 *.exe
 /dist/
+/site/
 /out/
 /build/
 

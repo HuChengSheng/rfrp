@@ -18,7 +18,7 @@
 
 ## 从 GitHub 下载 Linux 安装包
 
-稳定版在 GitHub Releases 中直接提供 4 个 x86_64 安装包，均列入 SHA-256 校验清单。Debian 12 环境构建 `rfrpc` 和 `rfrps` 两个 DEB，Rocky Linux 9 环境构建两个 EL9 RPM。每个包自带 `rfrp-backup`，支持单独或同机安装。安装前请核对下载文件。这些是独立安装包，不包含 APT 或 DNF 软件源元数据及仓库签名。
+稳定版在 GitHub Releases 中直接提供 4 个 x86_64 安装包，均列入 SHA-256 校验清单。Debian 12 环境构建 `rfrpc` 和 `rfrps` 两个 DEB，Rocky Linux 9 环境构建两个 EL9 RPM。每个包自带 `rfrp-backup`，支持单独或同机安装。安装前请核对下载文件。
 
 以 0.1.0 版客户端为例，下载后根据系统选择一条命令，并替换为实际版本号。安装网关时，将文件名中的 `rfrpc` 换成 `rfrps`。
 
@@ -29,6 +29,49 @@ sudo apt install ./rfrpc_0.1.0-1_amd64.deb
 # Rocky Linux 9
 sudo dnf install ./rfrpc-0.1.0-1.el9.x86_64.rpm
 ```
+
+## 签名软件源
+
+[软件源首页](https://huchengsheng.github.io/rfrp/)提供最新稳定版。首个稳定版发布前，签名索引为空。先安装 curl、GnuPG 和 CA 证书，再下载公钥，核对**完整指纹** `D6CD 8E87 06D0 6A86 A64C 725B D13C C525 645B 23AD`。若指纹不一致，请停止安装。
+
+```sh
+curl -fsSLo rfrp.asc https://huchengsheng.github.io/rfrp/rfrp.asc
+gpg --show-keys --fingerprint rfrp.asc
+```
+
+### Debian 12 amd64
+
+```sh
+sudo install -D -m 0644 rfrp.asc /etc/apt/keyrings/rfrp.asc
+echo 'deb [arch=amd64 signed-by=/etc/apt/keyrings/rfrp.asc] https://huchengsheng.github.io/rfrp/apt bookworm main' | sudo tee /etc/apt/sources.list.d/rfrp.list
+sudo apt update
+sudo apt install rfrpc
+```
+
+### Rocky Linux 9 x86_64
+
+```sh
+sudo install -D -m 0644 rfrp.asc /etc/pki/rpm-gpg/RPM-GPG-KEY-rfrp
+sudo tee /etc/yum.repos.d/rfrp.repo >/dev/null <<'EOF'
+[rfrp]
+name=rfrp stable
+baseurl=https://huchengsheng.github.io/rfrp/rpm/el9/x86_64/
+enabled=1
+includepkgs=rfrpc,rfrps
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-rfrp
+EOF
+sudo dnf install rfrpc
+```
+
+安装网关时将 `rfrpc` 换成 `rfrps`。DNF 可能分别提示导入软件包和元数据的验证密钥，两次均需核对。APT 通过签名索引和包摘要验证内容。DNF 验证元数据和每个 RPM 的签名。软件源中的 RPM 增加了签名，因此其摘要与 GitHub 直接下载的原包不同。
+
+### 维护软件源
+
+稳定版发布后，[Linux repositories](../.github/workflows/repository.yml) 会校验 GitHub 上的四个安装包，签名后将最新快照部署到 GitHub Pages。在 `main` 上手动运行时，保持 **bootstrap** 关闭即可根据最高稳定版本重建。只有在首个稳定版发布前才能初始化空索引。
+
+Pages 发布源选择 GitHub Actions。将 ASCII 格式的签名私钥保存在 `package-signing` 环境密钥 `REPOSITORY_SIGNING_KEY` 中，限制为仅允许 `main` 和发布标签部署。当前密钥于 2029-12-16 到期。请提前更换[公钥](../packaging/rfrp.asc)，更新中英文指纹，并通知用户导入新公钥。
 
 ## Docker 镜像
 
@@ -41,7 +84,7 @@ sudo dnf install ./rfrpc-0.1.0-1.el9.x86_64.rpm
 1. 同步更新 `client/Cargo.toml`、`server/Cargo.toml`、`backup/Cargo.toml` 的版本和 Cargo.lock。若调整了前端，运行 `make web` 后一起提交内嵌资源。
 2. 在 **Actions → Release → Run workflow** 选择目标分支进行试构建。手动运行只构建和校验各平台压缩包、生成校验清单、组装镜像并检查 AMD64 入口程序，不对外发布。打标签前请检查所有平台任务的结果。
 3. 推送与三个包版本匹配的标签，例如 `v0.1.0`。建议限制发布标签的推送权限。推送标签会重新构建。17 份平台包全部通过检查后，工作流创建 GitHub Release 草稿，上传文件并推送两个带版本号的镜像，再公开 Release。已公开的 Release 受到覆盖保护。若中途失败，可能保留草稿或部分镜像，检查后可在原标签运行记录中重试失败的任务。
-4. 稳定版附带 4 个 Linux 安装包和离线源包。最新稳定版同步更新两个镜像的 `latest`。预发布标签如 `v0.2.0-rc.1` 生成 GitHub 预发布版本和对应的镜像版本，跳过 DEB、RPM、OBS 和 crates.io，不更新 `latest`。
+4. 稳定版附带 4 个 Linux 安装包和离线源包。最新稳定版同步更新两个镜像的 `latest`。预发布标签如 `v0.2.0-rc.1` 生成 GitHub 预发布版本和对应的镜像版本，跳过 DEB、RPM、签名软件源和 crates.io，不更新 `latest`。
 5. GitHub 需允许 Actions 写入仓库内容和 Packages。发布任务使用内置令牌。首次推送后，请确认两个 [GitHub Container Registry 包](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)的可见性，再提供匿名拉取说明。
 
 ## 发布 Rust SDK
@@ -61,5 +104,5 @@ sudo dnf install ./rfrpc-0.1.0-1.el9.x86_64.rpm
 
 1. 在 [OBS](https://build.opensuse.org/) 创建专用项目和名为 `rfrp` 的空软件包。选择可提供 Rust 1.95 或更新版本及相应 Cargo 的 Debian、Ubuntu 或 RPM 构建仓库，先启用 x86_64，具备构建节点和依赖后再启用 aarch64。仅对计划开放的仓库配置签名和发布。
 2. 在 **Settings → Secrets and variables → Actions** 中设置仓库变量 `OBS_PROJECT`，值为完整项目名，如 `home:alice:rfrp`。将具备该包写入权限的专用账号凭据保存为仓库密钥 `OBS_USER` 和 `OBS_PASSWORD`。最后将仓库变量 `OBS_ENABLED` 设为 `true`。
-3. 下一个稳定版将自动提交校验后的源包。也可以从 `main` 手动运行 **Open Build Service**，填写已公开的稳定版标签。工作流会拒绝预发布版本、版本回退和包含无关文件的包。将 `OBS_ENABLED` 改为 `false` 即可停止后续提交。
+3. 在 `main` 上手动运行 **Open Build Service**，填写已公开的稳定版标签。工作流会拒绝预发布版本、版本回退和包含无关文件的包。将 `OBS_ENABLED` 改为 `false` 即可停止后续提交。
 4. 提交成功仅代表 OBS 接收了源码。各系统的构建结果、仓库地址、签名与密钥指纹需要在 OBS 上核实后再对外提供。

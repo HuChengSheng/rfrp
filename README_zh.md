@@ -73,6 +73,7 @@ rfrps conn -p 6000 -j
 |---|---|
 | 编译、Docker 部署、多端口映射与故障排查 | [使用指南与命令行](docs/usage_zh.md) |
 | 选择压缩包、Linux 安装包或镜像 | [版本发布与分发](docs/releases_zh.md) |
+| 配置 APT 或 DNF | [签名软件源](docs/releases_zh.md#签名软件源) |
 | 配置 TLS、凭据、端口范围、压缩与管理页面 | [原生配置参考](docs/configuration_zh.md) |
 | 接入现有 frp 部署，使用 UDP、HTTP、STCP 和 XTCP | [frp 兼容模式](docs/frp_zh.md) · [上游用法示例](docs/upstream/frp-v0.72.0.md) |
 | 对照吞吐、延迟、CPU 和内存 | [性能说明](docs/performance_zh.md) · [CSV 数据](docs/tcp-results.csv) |
