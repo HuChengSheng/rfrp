@@ -4,7 +4,41 @@ import os
 import re
 import subprocess
 
-from release import OUT, matrix, required, run, version
+from release import OUT, PLATFORMS, linux_packages, matrix, required, run, version
+
+
+def downloads(repo, v):
+    base = f"https://github.com/{repo}/releases/download/v{v}/"
+    rows = []
+    seen = set()
+
+    def row(os_name, platform, *arches):
+        links = []
+        for arch in arches:
+            name = f"{platform}_{arch}"
+            seen.add(name)
+            ext = "zip" if platform == "windows" else "tar.gz"
+            links.append(f"[{arch}]({base}rfrp_{v}_{name}.{ext})")
+        rows.append(f"| {os_name} | {' · '.join(links)} |")
+
+    row("Linux", "linux", "amd64", "arm64")
+    row("Windows", "windows", "amd64", "arm64")
+    row("macOS", "darwin", "arm64", "amd64")
+    if "-" not in v:
+        for label, fmt in (("Debian 12 · amd64", "deb"), ("EL9 · x86_64", "rpm")):
+            links = [f"[{role}.{fmt}]({base}{path})" for role, path in linux_packages(v, fmt).items()]
+            rows.append(f"| {label} | {' · '.join(links)} |")
+    row("FreeBSD", "freebsd", "amd64", "arm64")
+    row("OpenBSD", "openbsd", "amd64", "arm64")
+    row("Android", "android", "arm64")
+    row("Linux · ARM 32-bit", "linux", "arm", "arm_hf")
+    row("Linux · RISC-V and LoongArch", "linux", "riscv64", "loong64")
+    row("Linux · MIPS", "linux", "mips_hf", "mipsle_hf", "mips64", "mips64le")
+    required(seen == set(PLATFORMS), "Update the download table for the release matrix")
+    extra = f"[SHA-256 checksums]({base}rfrp_sha256_checksums.txt)"
+    if "-" not in v:
+        extra += f" · [Offline source bundle]({base}rfrp_{v}_obs.tar.gz)"
+    return "\n".join(["## Downloads", "", "| Platform | Packages |", "| --- | --- |", *rows, "", extra])
 
 
 def gh_json(*args):
@@ -34,7 +68,7 @@ def main():
         for r in releases if not r["isDraft"] and not r["isPrerelease"]
         and re.fullmatch(r"v\d+\.\d+\.\d+", r["tagName"]))
     if existing is None:
-        notes = "## Container images\n\n" + "\n".join(f"- {img}:{v}" for img in images)
+        notes = downloads(repo, v) + "\n\n## Container images\n\n" + "\n".join(f"- {img}:{v}" for img in images)
         notes += f"\n\n[Installation guide](https://github.com/{repo}/blob/{tag}/docs/usage.md#installation)"
         run("gh", "release", "create", tag, "--draft", "--verify-tag", "--title", f"rfrp {tag}",
             "--generate-notes", "--notes", notes, *([] if stable else ["--prerelease"]))

@@ -1,6 +1,5 @@
 name: Linux repositories
 on:
-  workflow_call:
   workflow_dispatch:
     inputs:
       bootstrap:
@@ -17,10 +16,7 @@ concurrency:
 
 jobs:
   sign:
-    if: >-
-      github.repository == 'HuChengSheng/rfrp' &&
-      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-       (github.event_name == 'push' && github.ref_type == 'tag'))
+    if: github.repository == 'HuChengSheng/rfrp' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: package-signing
     timeout-minutes: 15
@@ -49,6 +45,7 @@ jobs:
           TAG: ${{ steps.packages.outputs.tag }}
         run: |
           set -euo pipefail
+          test -n "$SIGNING_KEY" || { echo "Missing repository signing key"; exit 1; }
           flags=(--tag "$TAG")
           if [[ "$BOOTSTRAP" == true ]]; then flags+=(--bootstrap); fi
           printf '%s\n' "$SIGNING_KEY" | docker run -i --rm --network none \
