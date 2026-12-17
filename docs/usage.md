@@ -4,6 +4,19 @@
 
 ## Installation
 
+Install the client (`rfrpc`) on the private host and the gateway (`rfrps`) on the public host. Choose an archive for your OS and CPU from [GitHub Releases](https://github.com/HuChengSheng/rfrp/releases). Before extracting, compare its SHA-256 digest with the entry in that release's `rfrp_sha256_checksums.txt`. Linux users can also use the [signed repositories](#signed-linux-repositories). Before the first stable release, build from source.
+
+| Operating system | Architecture suffixes |
+|---|---|
+| Linux | `amd64`, `arm64`, `arm`, `arm_hf`, `riscv64`, `loong64`, `mips_hf`, `mipsle_hf`, `mips64`, `mips64le` |
+| Windows, macOS | `amd64`, `arm64` |
+| FreeBSD, OpenBSD | `amd64` |
+| Android 9 or later | `arm64` (command line) |
+
+Check the available assets for each version. Linux requires glibc and libgcc. On 32-bit ARM, choose `arm` for soft float or `arm_hf` for hard float. The 32-bit MIPS builds require hard float. On x86_64, you can also download a DEB for Debian 12 or an RPM for Rocky Linux 9 and run `sudo apt install ./filename.deb` or `sudo dnf install ./filename.rpm`. Both roles include `rfrp-backup`.
+
+### Build from source
+
 From the repository root, use Cargo with a recent Rust toolchain and a C/C++ build toolchain for native dependencies. The Dockerfile pins the build image to Rust 1.97. The gateway embeds the built dashboard, so a normal backend build does not require Node.js.
 
 ```sh
@@ -13,6 +26,8 @@ cargo build --release --locked --bin rfrps --bin rfrpc
 Find the two binaries in `target/release/`. Copy `rfrps` to the gateway, `rfrpc` to the private host, and add them to the respective command paths. On Windows the executables have an `.exe` suffix. Use separate private working directories for the runtime files. Follow the [quick start](../README.md#quick-start) or try the [loopback configuration](configuration.md#gateway).
 
 ### Docker
+
+Once a stable version is available, replace the local images below with `ghcr.io/huchengsheng/rfrps:<version>` or `ghcr.io/huchengsheng/rfrpc:<version>`. Omit the leading `v` from the version.
 
 Build locally. The server example publishes TCP 7443 for the tunnel and 6000 for the application. Limit host bindings and incoming traffic to the intended network before starting.
 
@@ -32,6 +47,45 @@ docker run -d --name rfrpc -v rfrpc-config:/etc/rfrp rfrp-client
 ```
 
 Use `docker exec rfrps rfrps status` to check the gateway. The dashboard listens on container loopback by default. Publishing port 7500 alone will not expose it. For remote access configure [dashboard HTTPS](configuration.md#dashboard-and-credentials) first.
+
+## Signed Linux repositories
+
+The [package site](https://huchengsheng.github.io/rfrp/) serves the latest stable release. Until the first stable release, the signed indexes are empty. Install curl, GnuPG and CA certificates first. Download the public key and compare its **full fingerprint** with `D6CD 8E87 06D0 6A86 A64C 725B D13C C525 645B 23AD`. Stop if they differ.
+
+```sh
+curl -fsSLo rfrp.asc https://huchengsheng.github.io/rfrp/rfrp.asc
+gpg --show-keys --fingerprint rfrp.asc
+```
+
+### Debian 12 amd64
+
+```sh
+sudo install -D -m 0644 rfrp.asc /etc/apt/keyrings/rfrp.asc
+echo 'deb [arch=amd64 signed-by=/etc/apt/keyrings/rfrp.asc] https://huchengsheng.github.io/rfrp/apt bookworm main' | sudo tee /etc/apt/sources.list.d/rfrp.list
+sudo apt update
+sudo apt install rfrpc
+```
+
+### Rocky Linux 9 x86_64
+
+```sh
+sudo install -D -m 0644 rfrp.asc /etc/pki/rpm-gpg/RPM-GPG-KEY-rfrp
+sudo tee /etc/yum.repos.d/rfrp.repo >/dev/null <<'EOF'
+[rfrp]
+name=rfrp stable
+baseurl=https://huchengsheng.github.io/rfrp/rpm/el9/x86_64/
+enabled=1
+includepkgs=rfrpc,rfrps
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-rfrp
+EOF
+sudo dnf install rfrpc
+```
+
+For the gateway, replace `rfrpc` with `rfrps`. DNF may ask to trust the key separately for packages and metadata. Check both prompts. APT authenticates the signed index and package hashes. DNF verifies the metadata and each RPM. The signed RPMs have different hashes from the original GitHub downloads.
+
+Back up your configuration and keys before upgrading. For a client installed from these repositories, run `sudo apt update && sudo apt install --only-upgrade rfrpc` or `sudo dnf upgrade rfrpc`. Substitute `rfrps` for the gateway. Restart the program during a maintenance window and check its status.
 
 ## Map TCP ports
 

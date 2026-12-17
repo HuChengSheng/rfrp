@@ -31,7 +31,7 @@ def main():
         and re.fullmatch(r"v\d+\.\d+\.\d+", r["tagName"]))
     if existing is None:
         notes = "## Container images\n\n" + "\n".join(f"- {img}:{v}" for img in images)
-        notes += f"\n\n[Platform and ABI notes](https://github.com/{repo}/blob/{tag}/docs/releases.md)"
+        notes += f"\n\n[Installation guide](https://github.com/{repo}/blob/{tag}/docs/usage.md#installation)"
         run("gh", "release", "create", tag, "--draft", "--verify-tag", "--title", f"rfrp {tag}",
             "--generate-notes", "--notes", notes, *([] if stable else ["--prerelease"]))
     else:

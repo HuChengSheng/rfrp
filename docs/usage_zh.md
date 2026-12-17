@@ -4,6 +4,19 @@
 
 ## 安装
 
+在内网主机安装客户端 `rfrpc`，在公网主机安装网关 `rfrps`。从 [GitHub Releases](https://github.com/HuChengSheng/rfrp/releases) 选择与系统和 CPU 匹配的压缩包，解压前将 SHA-256 摘要与同一版本的 `rfrp_sha256_checksums.txt` 核对。Linux 用户也可以使用[签名软件源](#签名软件源)。首次稳定版发布前请从源码构建。
+
+| 系统 | 架构后缀 |
+|---|---|
+| Linux | `amd64`、`arm64`、`arm`、`arm_hf`、`riscv64`、`loong64`、`mips_hf`、`mipsle_hf`、`mips64`、`mips64le` |
+| Windows、macOS | `amd64`、`arm64` |
+| FreeBSD、OpenBSD | `amd64` |
+| Android 9 及以上 | `arm64`（命令行程序） |
+
+以实际发布文件为准。Linux 需要 glibc 和 libgcc。32 位 ARM 的 `arm` 使用软浮点，`arm_hf` 使用硬浮点。32 位 MIPS 仅提供硬浮点包。Debian 12 和 Rocky Linux 9 的 x86_64 用户也可下载单独的 DEB 或 RPM，执行 `sudo apt install ./文件名.deb` 或 `sudo dnf install ./文件名.rpm`。两个安装包都包含 `rfrp-backup`。
+
+### 从源码构建
+
 在项目根目录运行 Cargo。需要较新的 Rust 工具链和原生依赖所需的 C/C++ 构建工具。Dockerfile 使用 Rust 1.97 构建镜像。网关已嵌入构建好的仪表盘，常规后端编译无需安装 Node.js。
 
 ```sh
@@ -13,6 +26,8 @@ cargo build --release --locked --bin rfrps --bin rfrpc
 两个程序位于 `target/release/`。将 `rfrps` 放在网关，将 `rfrpc` 放在内网主机，分别加入命令搜索路径。Windows 可执行文件带 `.exe` 后缀。两端使用各自的私有工作目录保存运行配置。接着可按[快速开始](../README_zh.md#快速开始)操作，或使用[单机回环配置](configuration_zh.md#网关)练习。
 
 ### Docker
+
+已有稳定版时，可将下方示例中的本地镜像名换成 `ghcr.io/huchengsheng/rfrps:<版本号>` 或 `ghcr.io/huchengsheng/rfrpc:<版本号>`，版本号省略开头的 `v`。
 
 在本地构建镜像。以下网关示例发布隧道端口 TCP 7443 和业务端口 TCP 6000。启动前请根据实际需要限制宿主机监听地址和访问来源。
 
@@ -32,6 +47,45 @@ docker run -d --name rfrpc -v rfrpc-config:/etc/rfrp rfrp-client
 ```
 
 运行 `docker exec rfrps rfrps status` 查看网关状态。仪表盘默认只监听容器回环地址，仅发布 7500 无法对外提供页面。远程访问前请配置[管理页面 HTTPS](configuration_zh.md#管理页面与凭据)。
+
+## 签名软件源
+
+[软件源首页](https://huchengsheng.github.io/rfrp/)提供最新稳定版。首个稳定版发布前，签名索引为空。先安装 curl、GnuPG 和 CA 证书，再下载公钥，核对**完整指纹** `D6CD 8E87 06D0 6A86 A64C 725B D13C C525 645B 23AD`。若指纹不一致，请停止安装。
+
+```sh
+curl -fsSLo rfrp.asc https://huchengsheng.github.io/rfrp/rfrp.asc
+gpg --show-keys --fingerprint rfrp.asc
+```
+
+### Debian 12 amd64
+
+```sh
+sudo install -D -m 0644 rfrp.asc /etc/apt/keyrings/rfrp.asc
+echo 'deb [arch=amd64 signed-by=/etc/apt/keyrings/rfrp.asc] https://huchengsheng.github.io/rfrp/apt bookworm main' | sudo tee /etc/apt/sources.list.d/rfrp.list
+sudo apt update
+sudo apt install rfrpc
+```
+
+### Rocky Linux 9 x86_64
+
+```sh
+sudo install -D -m 0644 rfrp.asc /etc/pki/rpm-gpg/RPM-GPG-KEY-rfrp
+sudo tee /etc/yum.repos.d/rfrp.repo >/dev/null <<'EOF'
+[rfrp]
+name=rfrp stable
+baseurl=https://huchengsheng.github.io/rfrp/rpm/el9/x86_64/
+enabled=1
+includepkgs=rfrpc,rfrps
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-rfrp
+EOF
+sudo dnf install rfrpc
+```
+
+安装网关时将 `rfrpc` 换成 `rfrps`。DNF 可能分别提示导入软件包和元数据的验证密钥，两次均需核对。APT 通过签名索引和包摘要验证内容。DNF 验证元数据和每个 RPM 的签名。软件源中的 RPM 增加了签名，因此其摘要与 GitHub 直接下载的原包不同。
+
+升级前请备份配置和密钥。使用软件源安装的客户端可执行 `sudo apt update && sudo apt install --only-upgrade rfrpc` 或 `sudo dnf upgrade rfrpc`。升级网关时请替换为 `rfrps`。在维护窗口重启相应程序并检查运行状态。
 
 ## 映射 TCP 端口
 
