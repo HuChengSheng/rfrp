@@ -20,22 +20,21 @@ Client, gateway and backup utility for rfrp.
 %package -n rfrpc
 Summary:        rfrp tunnel client
 Requires:       ca-certificates
+Requires(post): /usr/sbin/alternatives
+Requires(preun): /usr/sbin/alternatives
 
 %description -n rfrpc
-Connect private services to a remote rfrp gateway.
+Connect private services to a remote rfrp gateway. Includes rfrp-backup.
 
 %package -n rfrps
 Summary:        rfrp reverse proxy gateway
 Requires:       ca-certificates
+Requires(post): /usr/sbin/alternatives
+Requires(preun): /usr/sbin/alternatives
 
 %description -n rfrps
 Accept tunnel clients and provide the embedded management console.
-
-%package -n rfrp-backup
-Summary:        Offline backup utility for rfrp
-
-%description -n rfrp-backup
-Back up and restore rfrp identities and configuration.
+Includes the rfrp-backup utility.
 
 %prep
 %setup -q
@@ -52,18 +51,35 @@ target/release/rfrp-backup --help
 
 %install
 install -d %{buildroot}%{_bindir}
-install -m 0755 target/release/rfrpc target/release/rfrps target/release/rfrp-backup %{buildroot}%{_bindir}/
+install -m 0755 target/release/rfrpc target/release/rfrps %{buildroot}%{_bindir}/
+for role in rfrpc rfrps; do
+    install -Dm 0755 target/release/rfrp-backup %{buildroot}%{_libexecdir}/$role/rfrp-backup
+done
+
+%post -n rfrpc
+/usr/sbin/alternatives --install %{_bindir}/rfrp-backup rfrp-backup %{_libexecdir}/rfrpc/rfrp-backup 10
+
+%preun -n rfrpc
+if [ "$1" -eq 0 ]; then
+    /usr/sbin/alternatives --remove rfrp-backup %{_libexecdir}/rfrpc/rfrp-backup
+fi
+
+%post -n rfrps
+/usr/sbin/alternatives --install %{_bindir}/rfrp-backup rfrp-backup %{_libexecdir}/rfrps/rfrp-backup 20
+
+%preun -n rfrps
+if [ "$1" -eq 0 ]; then
+    /usr/sbin/alternatives --remove rfrp-backup %{_libexecdir}/rfrps/rfrp-backup
+fi
 
 %files -n rfrpc
 %license LICENSE licenses/*
 %{_bindir}/rfrpc
+%{_libexecdir}/rfrpc/
 
 %files -n rfrps
 %license LICENSE licenses/*
 %{_bindir}/rfrps
-
-%files -n rfrp-backup
-%license LICENSE licenses/*
-%{_bindir}/rfrp-backup
+%{_libexecdir}/rfrps/
 
 %changelog

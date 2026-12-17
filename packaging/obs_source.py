@@ -58,6 +58,11 @@ def bundle():
         shutil.copyfile(RULES / "debian.control", deb / "control")
         shutil.copyfile(RULES / "debian.rules", deb / "rules")
         (deb / "rules").chmod(0o755)
+        for role, priority in (("rfrpc", 10), ("rfrps", 20)):
+            (deb / f"{role}.alternatives").write_text(
+                "Name: rfrp-backup\nLink: /usr/bin/rfrp-backup\n"
+                f"Alternative: /usr/lib/{role}/rfrp-backup\nPriority: {priority}\n",
+                encoding="ascii")
         (deb / "copyright").write_text("\n\n".join(
             name + "\n" + Path(name).read_text(encoding="utf-8") for name in LICENSES), encoding="utf-8")
         (deb / "changelog").write_text(

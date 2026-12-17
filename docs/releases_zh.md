@@ -20,6 +20,8 @@
 
 发布后可以拉取 `ghcr.io/huchengsheng/rfrpc:<版本号>` 和 `ghcr.io/huchengsheng/rfrps:<版本号>`。镜像版本号不带开头的 `v`。两个镜像复用 Linux AMD64、ARM64、ARMv7、RISC-V 64 发布包中的程序。默认使用 UID 65532 和工作目录 `/etc/rfrp`。请分别挂载[持久化配置卷](usage_zh.md#docker)，部署时建议固定版本或镜像摘要。
 
+客户端和网关镜像均自带 `rfrp-backup`。可通过 `docker exec rfrps rfrp-backup --help` 或 `docker exec rfrpc rfrp-backup --help` 查看用法。执行离线备份时，请先停止相应服务，再用同一镜像启动独立容器，挂载原配置卷，并指定 `--entrypoint rfrp-backup`。
+
 ## 维护者发布步骤
 
 1. 同步更新 `client/Cargo.toml`、`server/Cargo.toml`、`backup/Cargo.toml` 的版本和 Cargo.lock。若调整了前端，运行 `make web` 后一起提交内嵌资源。
@@ -30,7 +32,9 @@
 
 ## 可选的 Open Build Service 分发
 
-[OBS 工作流](../.github/workflows/obs.yml)默认关闭。稳定版仍会生成 `rfrp_<版本号>_obs.tar.gz`，包含 RPM spec、Debian .dsc、Debian 打包文件和两种格式共用的源码归档。源码包含锁定的 Cargo 依赖和内嵌控制台。目标系统离线构建 `rfrpc`、`rfrps`、`rfrp-backup` 三个独立软件包，安装时不自动启动服务或创建凭据。
+[OBS 工作流](../.github/workflows/obs.yml)默认关闭。稳定版仍会生成 `rfrp_<版本号>_obs.tar.gz`，包含 RPM spec、Debian .dsc、Debian 打包文件和两种格式共用的源码归档。源码包含锁定的 Cargo 依赖和内嵌控制台。目标系统离线构建 `rfrpc` 和 `rfrps` 两个主包，分别提供 DEB 和 RPM 格式。安装任一主包即可使用 `rfrp-backup`，安装时不自动启动服务或创建凭据。
+
+两个包各自携带一份备份工具。同机安装时，系统的 alternatives 机制默认选择网关包提供的版本。升级可直接覆盖安装，无需先卸载。移除其中一个包后，另一份备份工具仍可使用。
 
 1. 在 [OBS](https://build.opensuse.org/) 创建专用项目和名为 `rfrp` 的空软件包。选择可提供 Rust 1.95 或更新版本及相应 Cargo 的 Debian、Ubuntu 或 RPM 构建仓库，先启用 x86_64，具备构建节点和依赖后再启用 aarch64。仅对计划开放的仓库配置签名和发布。
 2. 在 **Settings → Secrets and variables → Actions** 中设置仓库变量 `OBS_PROJECT`，值为完整项目名，如 `home:alice:rfrp`。将具备该包写入权限的专用账号凭据保存为仓库密钥 `OBS_USER` 和 `OBS_PASSWORD`。最后将仓库变量 `OBS_ENABLED` 设为 `true`。

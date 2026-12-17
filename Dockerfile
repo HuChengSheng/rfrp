@@ -20,6 +20,7 @@ COPY --from=build /bin-out/ /
 
 FROM ${RUNTIME_IMAGE} AS runtime
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=build /bin-out/rfrp-backup /usr/local/bin/
 COPY LICENSE /usr/share/doc/rfrp/LICENSE
 COPY vendor/gtmpl-ng/LICENSE /usr/share/doc/rfrp/gtmpl-ng.LICENSE
 COPY vendor/gtmpl_value_ng/LICENSE /usr/share/doc/rfrp/gtmpl_value_ng.LICENSE

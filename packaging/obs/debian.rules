@@ -19,8 +19,9 @@ override_dh_auto_test:
 	target/release/rfrp-backup --help
 
 override_dh_auto_install:
-	for name in rfrpc rfrps rfrp-backup; do \
-	    install -Dm755 target/release/$$name debian/$$name/usr/bin/$$name || exit 1; \
+	set -e; for name in rfrpc rfrps; do \
+	    install -Dm755 target/release/$$name debian/$$name/usr/bin/$$name; \
+	    install -Dm755 target/release/rfrp-backup debian/$$name/usr/lib/$$name/rfrp-backup; \
 	done
 
 override_dh_auto_clean:
