@@ -1,7 +1,6 @@
 //! Select the frp configuration before invoking either role's upstream parser.
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{bail, ensure, Result};
 use serde::Deserialize;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 pub mod verify;
@@ -24,7 +23,7 @@ pub fn select(mode: Option<&str>, path: &Path) -> Result<Selection> {
         Some("native") => Ok(Selection::Native(path.to_owned())),
         Some(_) => resolve(mode, path).map(Selection::Frp),
         None => {
-            let input = fs::read_to_string(path).context("read rfrp configuration")?;
+            let input = discovery::read(path)?;
             match discovery::mode(path, &input)?.as_deref() {
                 None | Some("native") => Ok(Selection::Native(path.to_owned())),
                 Some("frp") => resolve_launch(&input, path).map(Selection::Frp),
@@ -55,7 +54,7 @@ pub fn resolve(mode: Option<&str>, path: &Path) -> Result<PathBuf> {
     match mode {
         Some("frp") => Ok(path.to_owned()),
         Some(_) => bail!("unknown --mode; expected native or frp"),
-        None => resolve_launch(&fs::read_to_string(path).context("read rfrp launch file")?, path),
+        None => resolve_launch(&discovery::read(path)?, path),
     }
 }
 

@@ -1,4 +1,4 @@
-# Native TCP client, rfrp 0.1.0. Start a local HTTP app on 127.0.0.1:8080.
+# Native TCP client, rfrp 0.1.1. Start a local HTTP app on 127.0.0.1:8080.
 schema_version = 1
 mode = "native"
 # Replace the loopback address with the gateway DNS name or IP on a second host.

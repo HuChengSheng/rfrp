@@ -1,4 +1,4 @@
-# Native gateway, rfrp 0.1.0. Generate connection.key before starting.
+# Native gateway, rfrp 0.1.1. Generate connection.key before starting.
 # This pair is safe for a single-host test. Use dedicated copies for deployment.
 schema_version = 1
 mode = "native"

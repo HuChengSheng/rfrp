@@ -65,10 +65,8 @@ impl Auth {
             "set exactly one of auth.token or auth.token_file"
         );
         if let Some(file) = &self.token_file {
-            let file = path.parent().unwrap_or(Path::new(".")).join(file);
-            check_secret_file(&file)?;
-            let data = crate::tls::identity_pem(&file)?;
-            ensure!(data.len() <= 45, "invalid Connection Key file");
+            let file = key_path(path, file);
+            let data = read_key(&file)?;
             self.token = Some(
                 std::str::from_utf8(&data)?
                     .trim_end_matches(['\n', '\r'])
@@ -97,9 +95,25 @@ impl Auth {
         Ok(())
     }
     pub(crate) fn check_config(&self, path: &Path) -> Result<()> {
-        if self.token_file.is_none() { check_secret_file(path)?; }
+        if self.token_file.is_none() {
+            check_secret_file(path, &file_metadata(path)?)?;
+        }
         Ok(())
     }
+
+    /// Called by the CLI on startup only. Reloads and SDK calls stay silent.
+    #[cfg(unix)]
+    pub fn warn_if_world_readable(&self, config: &Path) {
+        use std::os::unix::fs::MetadataExt;
+        let file = self.token_file.as_ref().map(|p| key_path(config, p));
+        let path = file.as_deref().unwrap_or(config);
+        if std::fs::symlink_metadata(path).is_ok_and(|m| m.mode() & 0o004 != 0) {
+            eprintln!(
+                "Warning: {path:?} contains a Connection Key and allows read access to other users. Consider restricting access to the service user or a trusted group."
+            );
+        }
+    }
+
     pub(crate) fn secret(&self) -> &str {
         self.token.as_deref().unwrap_or_default()
     }
@@ -110,12 +124,43 @@ impl Auth {
     }
 }
 
-fn check_secret_file(path: &Path) -> Result<()> {
-    let meta = std::fs::symlink_metadata(path)?;
-    ensure!(meta.is_file() && !meta.is_symlink(), "expected a regular secret file");
+fn key_path(config: &Path, file: &Path) -> PathBuf {
+    config.parent().unwrap_or(Path::new(".")).join(file)
+}
+
+fn read_key(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
+    use std::io::Read;
+    const LIMIT: u64 = 45; // 43 base64url characters and an optional CRLF
+    #[cfg(not(unix))]
+    check_secret_file(path, &file_metadata(path)?)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use rustix::fs::OFlags;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags((OFlags::NONBLOCK | OFlags::NOFOLLOW).bits() as i32);
+    }
+    let file = options.open(path).map_err(|err| rfrp_config::discovery::read_error(path, err))?;
+    check_secret_file(path, &file.metadata()?)?;
+    let mut data = Zeroizing::new(Vec::new());
+    file.take(LIMIT + 1).read_to_end(&mut data)?;
+    ensure!(data.len() as u64 <= LIMIT, "invalid Connection Key file");
+    Ok(data)
+}
+
+fn file_metadata(path: &Path) -> Result<std::fs::Metadata> {
+    std::fs::symlink_metadata(path).map_err(|err| rfrp_config::discovery::read_error(path, err))
+}
+
+fn check_secret_file(path: &Path, meta: &std::fs::Metadata) -> Result<()> {
+    ensure!(meta.is_file(), "expected a regular Connection Key file at {path:?}");
     #[cfg(unix)] {
         use std::os::unix::fs::MetadataExt;
-        ensure!(meta.mode() & 0o077 == 0, "Connection Key is readable by others: restrict {} to mode 0600", path.display());
+        ensure!(
+            meta.mode() & 0o022 == 0,
+            "Connection Key file {path:?} allows group or other users to write. Remove group and other write permissions"
+        );
     }
     #[cfg(windows)] {
         use std::os::windows::fs::MetadataExt;
@@ -127,6 +172,66 @@ fn check_secret_file(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn shared_read_access_is_allowed_but_shared_write_access_is_not() {
+        use crate::config::{ClientConfig, ServerConfig};
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.toml");
+        let external = dir.path().join("connection.key");
+        let key = generate().unwrap();
+        std::fs::write(&external, format!("{}\r\n", key.as_str())).unwrap();
+        for inline in [true, false] {
+            let field = if inline {
+                format!("token = '{}'", key.as_str())
+            } else {
+                "token_file = 'connection.key'".to_owned()
+            };
+            let secret = if inline { &config } else { &external };
+            for client in [true, false] {
+                let role = if client {
+                    "server = '127.0.0.1:7443'\nclient_id = 'test'"
+                } else {
+                    "listen = '127.0.0.1:7443'"
+                };
+                std::fs::write(&config, format!("{role}\n[auth]\nmethod = 'token'\n{field}\n")).unwrap();
+                let load = || {
+                    if client {
+                        ClientConfig::load(&config).map(|_| ())
+                    } else {
+                        ServerConfig::load(&config).map(|_| ())
+                    }
+                };
+                for mode in [0o400, 0o440, 0o444, 0o600, 0o640, 0o644] {
+                    std::fs::set_permissions(secret, std::fs::Permissions::from_mode(mode)).unwrap();
+                    load().unwrap();
+                    assert_eq!(std::fs::metadata(secret).unwrap().permissions().mode() & 0o777, mode);
+                }
+                for mode in [0o660, 0o602, 0o777] {
+                    std::fs::set_permissions(secret, std::fs::Permissions::from_mode(mode)).unwrap();
+                    let error = format!("{:#}", load().unwrap_err());
+                    assert!(error.contains("write"));
+                    assert!(!error.contains(key.as_str()));
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn key_files_still_reject_symlinks_and_oversized_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("key");
+        let link = dir.path().join("link");
+        std::fs::write(&key, generate().unwrap().as_bytes()).unwrap();
+        std::os::unix::fs::symlink(&key, &link).unwrap();
+        assert!(read_key(&link).is_err());
+        std::fs::write(&key, [b'a'; 46]).unwrap();
+        assert!(read_key(&key).is_err());
+    }
+
     #[test]
     fn connection_key_format_and_entropy_source() {
         let first = generate().unwrap();

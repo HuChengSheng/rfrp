@@ -1,4 +1,4 @@
-# Native configuration for rfrp 0.1.0
+# Native configuration for rfrp 0.1.1
 
 [Overview](../README.md) · [简体中文](configuration_zh.md) · [Installation and CLI](usage.md) · [Docker](docker.md) · [frp mode](frp.md)
 
@@ -192,7 +192,7 @@ Replace the example password before startup. Keep these proxies on a trusted net
 
 | Both files | Default | Allowed values |
 |---|---|---|
-| `transport.protocol` | `"tcp"` | Native 0.1.0 accepts only TCP. |
+| `transport.protocol` | `"tcp"` | Native 0.1.1 accepts only TCP. |
 | `transport.encryption` | `"required"` | TLS 1.3. `"off"` requires explicit SCRAM credentials on both sides and no `[tls]` or `[auth]`. |
 | `transport.pool_count` | Gateway `4`, client `1` | Integer 0–16. The lower value bounds idle work connections per client. Zero uses on-demand connections only. |
 | `transport.compression` | `"auto"` | `"auto"`, `"on"` or `"off"`. Applies to new work connections. |
@@ -230,7 +230,18 @@ Choose one authentication scheme for **both** endpoints. Do not combine `[auth]`
 | `tls.ca_file` | PEM | mTLS uses it to verify the other peer. In token file mode, client only. Choose this or `use_system_ca = true`. |
 | `tls.use_system_ca` | `false` | Use system roots on the token file-mode client. Omit `ca_file` in that case. |
 
-A Connection Key encodes 32 random bytes as 43 unpadded Base64URL characters. On Unix, restrict the key file or inline-key configuration to the owner (`chmod 600`). Token mode uses SCRAM-SHA-256-PLUS bound to TLS 1.3 for control and work connections. Every holder shares the same trust and port policy. Rotate the key by replacing it on both sides and restarting them.
+A Connection Key encodes 32 random bytes as 43 unpadded Base64URL characters. Token mode uses SCRAM-SHA-256-PLUS bound to TLS 1.3 for control and work connections. Every holder shares the same trust and port policy. Rotate the key by replacing it on both sides and restarting them.
+
+**Unix file access.** These rules apply to the file containing the key. With `auth.token`, that is the configuration itself. With `auth.token_file`, it is the referenced file. Generated configurations remain private (`0600`). Version 0.1.0 requires owner-only access. Starting with v0.1.1, the following rules apply when the process can read the file.
+
+| Example modes | Startup behavior in v0.1.1 |
+|---|---|
+| `0600`, `0400` | Recommended for private credentials. |
+| `0640`, `0440` | Accepted silently. Grant access only to a trusted group. |
+| `0644`, `0444` | The CLI warns once at startup because other users may be able to read the key. |
+| `0660`, `0666`, `0777` | Rejected because group or other users can modify the key. |
+
+Automatic discovery also checks the file and working directory owner. Use `-c` for an explicitly trusted host-managed file. The service user needs read access to the file and search permission on each directory in the container path. See [Docker permissions](docker.md#mounted-files).
 
 Automatic TLS creates a 90-day certificate and key in gateway memory, checks hourly and rotates at 30 days remaining. A restart creates a new certificate. The client stores no certificate or fingerprint. The Connection Key survives this rotation.
 

@@ -8,14 +8,14 @@
 
 | 部署环境 | 选择方式 |
 |---|---|
-| Linux、Windows、macOS、BSD 或 Android | [v0.1.0 压缩包](https://github.com/HuChengSheng/rfrp/releases/tag/v0.1.0) · [所有版本](https://github.com/HuChengSheng/rfrp/releases) |
+| Linux、Windows、macOS、BSD 或 Android | [v0.1.1 压缩包](https://github.com/HuChengSheng/rfrp/releases/tag/v0.1.1) · [所有版本](https://github.com/HuChengSheng/rfrp/releases) |
 | Debian 12 或 Rocky Linux 9，x86_64 | [签名 APT、DNF 软件源](#签名软件源)或[独立安装包](#deb-与-rpm) |
 | 容器 | [Docker Hub、GHCR 与 Compose](docker_zh.md) |
 | 自行编译 | [从源码构建](#从源码构建) |
 
 ### 选择压缩包
 
-以下命令固定使用 **v0.1.0**。Unix 系统可运行 `uname -s` 和 `uname -m`。`x86_64` 选择 `amd64`，`aarch64` 和 Apple 芯片选择 `arm64`。Windows 压缩包为 ZIP，其他平台为 tar.gz。每个压缩包都包含两端程序，Linux 包额外提供 `rfrp-backup`。
+以下命令固定使用 **v0.1.1**。Unix 系统可运行 `uname -s` 和 `uname -m`。`x86_64` 选择 `amd64`，`aarch64` 和 Apple 芯片选择 `arm64`。Windows 压缩包为 ZIP，其他平台为 tar.gz。每个压缩包都包含两端程序，Linux 包额外提供 `rfrp-backup`。
 
 | 系统 | 架构后缀 |
 |---|---|
@@ -32,7 +32,7 @@ Linux 版本依赖 glibc 和 libgcc。ARMv5TE 软浮点选 `arm`，ARMv7 硬浮�
 ```sh
 (
   set -eu
-  version=0.1.0
+  version=0.1.1
   platform=linux_amd64  # e.g. linux_arm64 or darwin_arm64
   base="https://github.com/HuChengSheng/rfrp/releases/download/v$version"
   dir="rfrp_${version}_$platform"
@@ -54,8 +54,8 @@ Linux 版本依赖 glibc 和 libgcc。ARMv5TE 软浮点选 `arm`，ARMv7 硬浮�
 **Windows PowerShell。** 在新目录下执行。ARM 设备选择 `windows_arm64`。解压后使用 `.\rfrps.exe` 或 `.\rfrpc.exe`，也可以将解压目录加入用户 PATH。
 
 ```powershell
-$base = "https://github.com/HuChengSheng/rfrp/releases/download/v0.1.0"
-$dir = "rfrp_0.1.0_windows_amd64"
+$base = "https://github.com/HuChengSheng/rfrp/releases/download/v0.1.1"
+$dir = "rfrp_0.1.1_windows_amd64"
 Invoke-WebRequest "$base/$dir.zip" -OutFile "$dir.zip"
 Invoke-WebRequest "$base/rfrp_sha256_checksums.txt" -OutFile "checksums.txt"
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath "$dir.zip").Hash.ToLowerInvariant()
@@ -67,21 +67,21 @@ Set-Location -LiteralPath $dir
 
 ### DEB 与 RPM
 
-按主机角色选择一个包。下面的文件适用于 **x86_64**。安装前核对 [SHA-256 清单](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.0/rfrp_sha256_checksums.txt)。希望通过软件源验签和升级时，可直接[配置软件源](#签名软件源)。
+按主机角色选择一个包。下面的文件适用于 **x86_64**。安装前核对 [SHA-256 清单](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.1/rfrp_sha256_checksums.txt)。希望通过软件源验签和升级时，可直接[配置软件源](#签名软件源)。
 
 | 系统 | 客户端 | 网关 |
 |---|---|---|
-| Debian 12 | [rfrpc.deb](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.0/rfrpc_0.1.0-1_amd64.deb) | [rfrps.deb](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.0/rfrps_0.1.0-1_amd64.deb) |
-| Rocky Linux 9 | [rfrpc.rpm](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.0/rfrpc-0.1.0-1.el9.x86_64.rpm) | [rfrps.rpm](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.0/rfrps-0.1.0-1.el9.x86_64.rpm) |
+| Debian 12 | [rfrpc.deb](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.1/rfrpc_0.1.1-1_amd64.deb) | [rfrps.deb](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.1/rfrps_0.1.1-1_amd64.deb) |
+| Rocky Linux 9 | [rfrpc.rpm](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.1/rfrpc-0.1.1-1.el9.x86_64.rpm) | [rfrps.rpm](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.1/rfrps-0.1.1-1.el9.x86_64.rpm) |
 
 ```sh
 # Debian 12. Choose the role for this host.
-sudo apt install ./rfrpc_0.1.0-1_amd64.deb
-sudo apt install ./rfrps_0.1.0-1_amd64.deb
+sudo apt install ./rfrpc_0.1.1-1_amd64.deb
+sudo apt install ./rfrps_0.1.1-1_amd64.deb
 
 # Rocky Linux 9. Choose the role for this host.
-sudo dnf install ./rfrpc-0.1.0-1.el9.x86_64.rpm
-sudo dnf install ./rfrps-0.1.0-1.el9.x86_64.rpm
+sudo dnf install ./rfrpc-0.1.1-1.el9.x86_64.rpm
+sudo dnf install ./rfrps-0.1.1-1.el9.x86_64.rpm
 ```
 
 每个包都包含 `rfrp-backup`，两个角色可以共存。安装不会自动启动服务或创建凭据。下一步请看[首次启动](#首次启动)。
@@ -91,7 +91,7 @@ sudo dnf install ./rfrps-0.1.0-1.el9.x86_64.rpm
 为复现发布版，请使用对应标签和 `Cargo.lock`。准备 Git、Rust 与 Cargo（已验证 1.97.1）、C/C++ 工具链、CMake 和 Perl。Debian 12 可安装 `build-essential cmake perl pkg-config` 等本地构建工具。常规编译直接使用仓库里已有的仪表盘资源。
 
 ```sh
-git clone --branch v0.1.0 --depth 1 https://github.com/HuChengSheng/rfrp.git
+git clone --branch v0.1.1 --depth 1 https://github.com/HuChengSheng/rfrp.git
 cd rfrp
 cargo build --locked --release --bin rfrps --bin rfrpc
 ./target/release/rfrps --version
@@ -112,8 +112,8 @@ docker build --target binaries --output type=local,dest=./out .
 ### Docker
 
 ```sh
-docker pull huchengsheng/rfrps:0.1.0
-docker pull huchengsheng/rfrpc:0.1.0
+docker pull huchengsheng/rfrps:0.1.1
+docker pull huchengsheng/rfrpc:0.1.1
 ```
 
 [单机 Compose 演示](docker_zh.md#单机演示)包含测试 HTTP 后端和密钥自动生成。[分机部署](docker_zh.md#分机部署)分别说明公网网关与内网客户端的配置。
@@ -274,7 +274,7 @@ sudo -u rfrpc /usr/bin/rfrpc status -c /var/lib/rfrpc/rfrpc.toml
 
 ### 升级与回退
 
-保存两端配置、引用的凭据、证书、插件数据及旧版程序或安装包。备份应与原文件同等保密。Linux 上的 `rfrp-backup` 支持特定的离线身份和 Store 布局，外置 Token 文件需要单独备份。v0.1.0 的原生备份读取器要求完整的双向 TLS 文件组或显式明文 SCRAM。默认自动证书的 Token 部署请另外妥善备份实际配置和密钥。
+保存两端配置、引用的凭据、证书、插件数据及旧版程序或安装包。备份应与原文件同等保密。Linux 上的 `rfrp-backup` 支持特定的离线身份和 Store 布局，外置 Token 文件需要单独备份。v0.1.1 的原生备份读取器要求完整的双向 TLS 文件组或显式明文 SCRAM。默认自动证书的 Token 部署请另外妥善备份实际配置和密钥。
 
 先升级网关，后升级客户端。校验配置，用 `sudo systemctl restart rfrp@rfrps.service` 或 `sudo systemctl restart rfrp@rfrpc.service` 重启对应服务，并发起一次真实请求。回退时先停止受影响的实例，恢复配套的程序和配置，校验后再启动。Docker 部署见[容器维护](docker_zh.md#维护与排查)。
 

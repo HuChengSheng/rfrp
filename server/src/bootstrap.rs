@@ -119,7 +119,7 @@ pub(super) fn reset(args: &[String]) -> Result<()> {
         path.extension().is_some_and(|e| e == "toml"),
         "reset requires a TOML configuration"
     );
-    let previous = Zeroizing::new(std::fs::read_to_string(&path)?);
+    let previous = Zeroizing::new(discovery::read(&path)?);
     let cfg = ServerConfig::parse(&path, &previous)?;
     ensure!(
         cfg.web.is_some_and(|web| web.password_hash.is_some()),

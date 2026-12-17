@@ -187,7 +187,7 @@ fn valid_name(name: &str) -> bool {
 }
 
 fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
-    let text = zeroize::Zeroizing::new(fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?);
+    let text = zeroize::Zeroizing::new(rfrp_config::discovery::read(path)?);
     rfrp_config::discovery::decode(path, &text)
 }
 
@@ -697,7 +697,8 @@ impl ClientConfig {
             use std::os::unix::fs::OpenOptionsExt;
             options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
         }
-        let source = options.open(canonical)?;
+        let source = options.open(canonical)
+            .map_err(|err| rfrp_config::discovery::read_error(canonical, err))?;
         ensure!(source.metadata()?.is_file(), "expected a regular configuration file");
         let mut raw = zeroize::Zeroizing::new(String::new());
         source.take(LIMIT + 1).read_to_string(&mut raw)?;
@@ -705,6 +706,7 @@ impl ClientConfig {
         let mut next: Self = rfrp_config::discovery::decode(file, &raw)?;
         check_native(next.schema_version, next.mode.as_deref())?;
         if let Some(next_auth) = &mut next.auth {
+            next_auth.check_config(file)?;
             next_auth.load(file, None)?;
         }
         ensure!(self.auth == next.auth && self.client_id == next.client_id, "restart required for token or identity changes");

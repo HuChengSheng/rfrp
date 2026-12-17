@@ -375,6 +375,10 @@ async fn command(input: Vec<String>) -> Result<()> {
                 Some(init) => init.parse(&path)?,
                 None => rfrp_native::config::ServerConfig::load(&path)?,
             };
+            #[cfg(unix)]
+            if let Some(auth) = &cfg.auth {
+                auth.warn_if_world_readable(&path);
+            }
             let listener = TcpListener::bind(cfg.listen).await.context("bind native listener")?;
             let protected = matches!(cfg.transport.encryption, rfrp_native::config::Encryption::Required);
             let info = json!({"mode":"native","configFile":path,"listen":listener.local_addr()?,

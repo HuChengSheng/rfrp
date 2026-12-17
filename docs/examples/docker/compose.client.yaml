@@ -1,7 +1,7 @@
 # Run on the private host. Set server in ./client/rfrpc.toml to the remote gateway.
 services:
   client:
-    image: huchengsheng/rfrpc:0.1.0
+    image: huchengsheng/rfrpc:0.1.1
     command: ["-c", "/etc/rfrp/rfrpc.toml"]
     restart: unless-stopped
     volumes:

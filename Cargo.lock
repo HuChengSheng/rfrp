@@ -3456,7 +3456,7 @@ dependencies = [
 
 [[package]]
 name = "rfrp-backup"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "chacha20poly1305",
@@ -3473,7 +3473,7 @@ dependencies = [
 
 [[package]]
 name = "rfrp-client"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "rfrpc",
@@ -3625,7 +3625,7 @@ dependencies = [
 
 [[package]]
 name = "rfrp-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "rand 0.8.8",
@@ -3640,7 +3640,7 @@ dependencies = [
 
 [[package]]
 name = "rfrpc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3691,7 +3691,7 @@ dependencies = [
 
 [[package]]
 name = "rfrps"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

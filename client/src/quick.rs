@@ -198,7 +198,7 @@ pub(super) async fn run(input: &[String]) -> Result<()> {
     let previous = Zeroizing::new(if new {
         String::new()
     } else {
-        std::fs::read_to_string(&path)?
+        discovery::read(&path)?
     });
     if !new {
         ensure!(ClientConfig::load(&path)?.auth.is_some(), "quick overrides require a native token configuration");

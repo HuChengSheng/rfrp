@@ -3,8 +3,27 @@ use anyhow::{ensure, Context, Result};
 use serde::{de::DeserializeOwned, Deserialize};
 use std::{
     fs,
+    io,
     path::{Path, PathBuf},
 };
+
+/// Include the identity inside the container, which can differ from the host user.
+pub fn read_error(path: &Path, error: io::Error) -> anyhow::Error {
+    #[cfg(unix)]
+    if error.kind() == io::ErrorKind::PermissionDenied {
+        return anyhow::Error::new(error).context(format!(
+            "cannot read {} as uid={} gid={}. Check file read access and directory traversal permissions",
+            path.display(),
+            rustix::process::geteuid().as_raw(),
+            rustix::process::getegid().as_raw()
+        ));
+    }
+    anyhow::Error::new(error).context(format!("cannot read {}", path.display()))
+}
+
+pub fn read(path: &Path) -> Result<String> {
+    fs::read_to_string(path).map_err(|err| read_error(path, err))
+}
 
 pub fn check_directory(dir: &Path) -> Result<()> {
     #[cfg(unix)]
@@ -29,7 +48,7 @@ pub fn find(role: &str) -> Result<Option<PathBuf>> {
         let meta = match fs::symlink_metadata(&path) {
             Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(read_error(&path, e)),
         };
         check_directory(Path::new("."))?;
         ensure!(
@@ -43,7 +62,7 @@ pub fn find(role: &str) -> Result<Option<PathBuf>> {
             ensure!(
                 (meta.uid() == rustix::process::geteuid().as_raw() || meta.uid() == 0)
                     && meta.mode() & 0o022 == 0,
-                "unsafe configuration owner or permissions: {}",
+                "automatic discovery requires {} to be owned by the service user or root and not writable by group or others. Use -c for a trusted host-managed file",
                 path.display()
             );
         }

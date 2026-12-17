@@ -9,12 +9,12 @@
 | 网关 | [huchengsheng/rfrps](https://hub.docker.com/r/huchengsheng/rfrps) | [ghcr.io/huchengsheng/rfrps](https://github.com/HuChengSheng/rfrp/pkgs/container/rfrps) |
 | 客户端 | [huchengsheng/rfrpc](https://hub.docker.com/r/huchengsheng/rfrpc) | [ghcr.io/huchengsheng/rfrpc](https://github.com/HuChengSheng/rfrp/pkgs/container/rfrpc) |
 
-固定本版请用 `:0.1.0`。`:latest` 跟随最新稳定版，标签省略开头的 `v`。两个仓库都提供 Linux AMD64、ARM64、ARMv7 和 RISC-V 64 镜像。两端均带有 `rfrp-backup`。镜像入口已是对应程序，镜像名后直接写参数。
+固定本版请用 `:0.1.1`。`:latest` 跟随最新稳定版，标签省略开头的 `v`。两个仓库都提供 Linux AMD64、ARM64、ARMv7 和 RISC-V 64 镜像。两端均带有 `rfrp-backup`。镜像入口已是对应程序，镜像名后直接写参数。
 
 ```sh
-docker run --rm huchengsheng/rfrps:0.1.0 --version
-docker run --rm huchengsheng/rfrpc:0.1.0 help map
-docker run --rm --entrypoint rfrp-backup huchengsheng/rfrps:0.1.0 --help
+docker run --rm huchengsheng/rfrps:0.1.1 --version
+docker run --rm huchengsheng/rfrpc:0.1.1 help map
+docker run --rm --entrypoint rfrp-backup huchengsheng/rfrps:0.1.1 --help
 ```
 
 ## 单机演示
@@ -58,7 +58,7 @@ docker compose down
 
 ## 分机部署
 
-在两台 Linux 主机上分别使用独立工作目录。以下命令假设 Docker 使用常规的 rootful 模式和默认 UID 映射。镜像在 `/etc/rfrp` 下以 **65532:65532** 运行。使用 rootless 模式或 UID 重映射时，按实际映射设置属主。密钥必须是仅属主可读的普通文件。不要把密钥写到环境变量、Compose YAML 或命令参数里。
+在两台 Linux 主机上分别使用独立工作目录。以下命令假设 Docker 使用常规的 rootful 模式和默认 UID 映射。镜像在 `/etc/rfrp` 下以 **65532:65532** 运行。使用 rootless 模式或 UID 重映射时，按实际映射设置属主。示例采用兼容 v0.1.0 的私有文件权限。不要把密钥写到环境变量、Compose YAML 或命令参数里。
 
 ### 1. 准备网关
 
@@ -139,21 +139,35 @@ services:
 docker run -d --name rfrps --restart unless-stopped \
   --mount type=bind,src="$PWD/gateway",dst=/etc/rfrp,readonly \
   -p 7443:7443/tcp -p 127.0.0.1:6000:6000/tcp \
-  huchengsheng/rfrps:0.1.0 -c /etc/rfrp/rfrps.toml
+  huchengsheng/rfrps:0.1.1 -c /etc/rfrp/rfrps.toml
 
 # Private host. The client needs no published port.
 docker run -d --name rfrpc --restart unless-stopped \
   --mount type=bind,src="$PWD/client",dst=/etc/rfrp,readonly \
-  huchengsheng/rfrpc:0.1.0 -c /etc/rfrp/rfrpc.toml
+  huchengsheng/rfrpc:0.1.1 -c /etc/rfrp/rfrpc.toml
 ```
 
 希望自动初始化网关时，使用**新的可写命名卷**。自动配置的端口授权范围比示例更宽，只发布需要的端口。在私有终端查看初始化文件，妥善保存凭据，领取后移除临时副本。
 
 ```sh
 docker run -d --name rfrps-auto -v rfrps-state:/etc/rfrp \
-  -p 7443:7443/tcp -p 127.0.0.1:6000:6000/tcp huchengsheng/rfrps:0.1.0
+  -p 7443:7443/tcp -p 127.0.0.1:6000:6000/tcp huchengsheng/rfrps:0.1.1
 docker exec rfrps-auto cat /etc/rfrp/.rfrps-bootstrap
 ```
+
+## 挂载文件
+
+配置由宿主机其他用户管理时，在网关服务中写入 `command: ["-c", "/etc/rfrp/rfrps.toml"]`，客户端改用 `rfrpc.toml`。无需保存更改时可只读挂载配置目录。只读挂载仍要求服务用户能进入目录并读取文件。
+
+如果网关反复重启，可以用相同的服务配置启动临时容器检查权限。以下命令使用分机部署示例中的网关服务，只显示用户、属主和权限，不显示凭据。
+
+```sh
+docker compose run --rm --no-deps --entrypoint id gateway
+docker compose run --rm --no-deps --entrypoint stat gateway -c '%u:%g %a %n' /etc/rfrp /etc/rfrp/rfrps.toml
+docker compose run --rm --no-deps gateway verify -c /etc/rfrp/rfrps.toml
+```
+
+v0.1.0 镜像请使用上文的私有文件权限。从 v0.1.1 开始，可以把密钥设为 `0640`、目录设为 `0750`，并确保服务用户属于对应的可信用户组。详见[连接密钥权限](configuration_zh.md#连接密钥与-tls)。
 
 ## 本地构建镜像
 

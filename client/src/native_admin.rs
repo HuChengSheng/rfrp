@@ -84,6 +84,10 @@ pub(crate) async fn run(file: &Path, config: ClientConfig) -> Result<()> {
 
 #[cfg(any(unix, windows))]
 pub(crate) async fn run_ready(file: &Path, config: ClientConfig, ready: Option<rfrp_native::session::Ready>) -> Result<()> {
+    #[cfg(unix)]
+    if let Some(auth) = &config.auth {
+        auth.warn_if_world_readable(file);
+    }
     if !config.local_status {
         if ready.is_none() { return rfrp_native::session::connect(config).await; }
         return rfrp_native::session::connect_with_ready(config, file.to_owned(), ready)?.2.await;

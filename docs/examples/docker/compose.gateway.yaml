@@ -1,7 +1,7 @@
 # Run on the gateway host. Prepare ./gateway/rfrps.toml and ./gateway/connection.key first.
 services:
   gateway:
-    image: huchengsheng/rfrps:0.1.0
+    image: huchengsheng/rfrps:0.1.1
     command: ["-c", "/etc/rfrp/rfrps.toml"]
     restart: unless-stopped
     volumes:

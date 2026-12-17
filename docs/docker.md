@@ -9,12 +9,12 @@ Choose the [single-host demo](#single-host-demo) to see traffic cross a tunnel i
 | Gateway | [huchengsheng/rfrps](https://hub.docker.com/r/huchengsheng/rfrps) | [ghcr.io/huchengsheng/rfrps](https://github.com/HuChengSheng/rfrp/pkgs/container/rfrps) |
 | Client | [huchengsheng/rfrpc](https://hub.docker.com/r/huchengsheng/rfrpc) | [ghcr.io/huchengsheng/rfrpc](https://github.com/HuChengSheng/rfrp/pkgs/container/rfrpc) |
 
-Use `:0.1.0` to pin this release. `:latest` follows the latest stable release. Tags omit `v`. Both registries serve Linux AMD64, ARM64, ARMv7 and RISC-V 64 images. Both include `rfrp-backup`. The image entrypoint is the role binary, so append its flags directly.
+Use `:0.1.1` to pin this release. `:latest` follows the latest stable release. Tags omit `v`. Both registries serve Linux AMD64, ARM64, ARMv7 and RISC-V 64 images. Both include `rfrp-backup`. The image entrypoint is the role binary, so append its flags directly.
 
 ```sh
-docker run --rm huchengsheng/rfrps:0.1.0 --version
-docker run --rm huchengsheng/rfrpc:0.1.0 help map
-docker run --rm --entrypoint rfrp-backup huchengsheng/rfrps:0.1.0 --help
+docker run --rm huchengsheng/rfrps:0.1.1 --version
+docker run --rm huchengsheng/rfrpc:0.1.1 help map
+docker run --rm --entrypoint rfrp-backup huchengsheng/rfrps:0.1.1 --help
 ```
 
 ## Single-host demo
@@ -58,7 +58,7 @@ docker compose down
 
 ## Two hosts
 
-Use separate working directories on the two Linux hosts. The following commands assume a rootful Docker engine with standard UID mapping. The images run as **65532:65532** in `/etc/rfrp`. With rootless Docker or UID remapping, use the mapped host owner instead. A private key must be a regular file accessible only to its owner. Do not pass it in an environment variable, Compose YAML or command argument.
+Use separate working directories on the two Linux hosts. The following commands assume a rootful Docker engine with standard UID mapping. The images run as **65532:65532** in `/etc/rfrp`. With rootless Docker or UID remapping, use the mapped host owner instead. The examples use private files compatible with v0.1.0. Do not pass a key in an environment variable, Compose YAML or command argument.
 
 ### 1. Prepare the gateway
 
@@ -139,21 +139,35 @@ As an alternative to Compose, use the directories prepared above. Run one comman
 docker run -d --name rfrps --restart unless-stopped \
   --mount type=bind,src="$PWD/gateway",dst=/etc/rfrp,readonly \
   -p 7443:7443/tcp -p 127.0.0.1:6000:6000/tcp \
-  huchengsheng/rfrps:0.1.0 -c /etc/rfrp/rfrps.toml
+  huchengsheng/rfrps:0.1.1 -c /etc/rfrp/rfrps.toml
 
 # Private host. The client needs no published port.
 docker run -d --name rfrpc --restart unless-stopped \
   --mount type=bind,src="$PWD/client",dst=/etc/rfrp,readonly \
-  huchengsheng/rfrpc:0.1.0 -c /etc/rfrp/rfrpc.toml
+  huchengsheng/rfrpc:0.1.1 -c /etc/rfrp/rfrpc.toml
 ```
 
 For automatic gateway setup use a **new writable named volume**. The generated file allows a wider range of ports than the examples. Only publish the mappings you need. Read the bootstrap file in a private terminal, save the credentials securely and remove the temporary copy after collection.
 
 ```sh
 docker run -d --name rfrps-auto -v rfrps-state:/etc/rfrp \
-  -p 7443:7443/tcp -p 127.0.0.1:6000:6000/tcp huchengsheng/rfrps:0.1.0
+  -p 7443:7443/tcp -p 127.0.0.1:6000:6000/tcp huchengsheng/rfrps:0.1.1
 docker exec rfrps-auto cat /etc/rfrp/.rfrps-bootstrap
 ```
+
+## Mounted files
+
+For a configuration managed by a different host user, specify `command: ["-c", "/etc/rfrp/rfrps.toml"]` in the gateway service. Use `rfrpc.toml` on the client. Mount the configuration directory read-only if the process does not need to save changes. A read-only mount still requires permission to enter the directory and read the files.
+
+If the gateway keeps restarting, check access using an independent container with the same service settings. This example uses the two-host gateway service. It prints ownership and modes without printing credentials.
+
+```sh
+docker compose run --rm --no-deps --entrypoint id gateway
+docker compose run --rm --no-deps --entrypoint stat gateway -c '%u:%g %a %n' /etc/rfrp /etc/rfrp/rfrps.toml
+docker compose run --rm --no-deps gateway verify -c /etc/rfrp/rfrps.toml
+```
+
+For v0.1.0, use the private file layout in [step 1](#1-prepare-the-gateway). Starting with v0.1.1, a dedicated trusted group can read the key with `0640` and traverse its directory with `0750`. The service must belong to that group. See [Connection Key permissions](configuration.md#connection-key-and-tls).
 
 ## Build the images
 

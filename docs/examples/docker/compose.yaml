@@ -2,7 +2,7 @@
 # Keep the project name stable so that the key survives container replacement.
 services:
   keygen:
-    image: huchengsheng/rfrps:0.1.0
+    image: huchengsheng/rfrps:0.1.1
     # The image runs as UID 65532. A fresh volume inherits /etc/rfrp permissions.
     volumes:
       - keys:/etc/rfrp
@@ -22,7 +22,7 @@ services:
         target: /config/rfrps.toml
 
   gateway:
-    image: huchengsheng/rfrps:0.1.0
+    image: huchengsheng/rfrps:0.1.1
     command: ["-c", "/config/rfrps.toml"]
     depends_on:
       keygen:
@@ -45,7 +45,7 @@ services:
     networks: [tunnel]
 
   client:
-    image: huchengsheng/rfrpc:0.1.0
+    image: huchengsheng/rfrpc:0.1.1
     command: ["-c", "/config/rfrpc.toml"]
     depends_on:
       gateway:

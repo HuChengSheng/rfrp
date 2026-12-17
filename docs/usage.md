@@ -8,14 +8,14 @@ Install **`rfrps` on the gateway** and **`rfrpc` on the private host**. Visitors
 
 | Deployment | Start here |
 |---|---|
-| Linux, Windows, macOS, BSD or Android | [v0.1.0 archives](https://github.com/HuChengSheng/rfrp/releases/tag/v0.1.0) · [All releases](https://github.com/HuChengSheng/rfrp/releases) |
+| Linux, Windows, macOS, BSD or Android | [v0.1.1 archives](https://github.com/HuChengSheng/rfrp/releases/tag/v0.1.1) · [All releases](https://github.com/HuChengSheng/rfrp/releases) |
 | Debian 12 or Rocky Linux 9, x86_64 | [Signed APT and DNF repositories](#signed-linux-repositories) or [individual packages](#deb-and-rpm) |
 | Containers | [Docker Hub, GHCR and Compose](docker.md) |
 | Custom builds | [Build from source](#build-from-source) |
 
 ### Choose an archive
 
-The examples pin **v0.1.0**. Use `uname -s` and `uname -m` on Unix. Choose `amd64` for `x86_64` and `arm64` for `aarch64` or Apple Silicon. Windows archives use ZIP. Other platforms use tar.gz. Each contains both programs. Linux archives also include `rfrp-backup`.
+The examples pin **v0.1.1**. Use `uname -s` and `uname -m` on Unix. Choose `amd64` for `x86_64` and `arm64` for `aarch64` or Apple Silicon. Windows archives use ZIP. Other platforms use tar.gz. Each contains both programs. Linux archives also include `rfrp-backup`.
 
 | OS | Architecture suffixes |
 |---|---|
@@ -32,7 +32,7 @@ Linux builds use glibc and libgcc. ARMv5TE uses `arm` (soft float), ARMv7 uses `
 ```sh
 (
   set -eu
-  version=0.1.0
+  version=0.1.1
   platform=linux_amd64  # e.g. linux_arm64 or darwin_arm64
   base="https://github.com/HuChengSheng/rfrp/releases/download/v$version"
   dir="rfrp_${version}_$platform"
@@ -54,8 +54,8 @@ Linux builds use glibc and libgcc. ARMv5TE uses `arm` (soft float), ARMv7 uses `
 **Windows PowerShell.** In a new directory, select `windows_arm64` on Windows on ARM. After extraction use `.\rfrps.exe` or `.\rfrpc.exe`, or put the extracted directory on your user PATH.
 
 ```powershell
-$base = "https://github.com/HuChengSheng/rfrp/releases/download/v0.1.0"
-$dir = "rfrp_0.1.0_windows_amd64"
+$base = "https://github.com/HuChengSheng/rfrp/releases/download/v0.1.1"
+$dir = "rfrp_0.1.1_windows_amd64"
 Invoke-WebRequest "$base/$dir.zip" -OutFile "$dir.zip"
 Invoke-WebRequest "$base/rfrp_sha256_checksums.txt" -OutFile "checksums.txt"
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath "$dir.zip").Hash.ToLowerInvariant()
@@ -67,21 +67,21 @@ Set-Location -LiteralPath $dir
 
 ### DEB and RPM
 
-Choose a single package for each role. The following files are for **x86_64**. Check the [SHA-256 list](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.0/rfrp_sha256_checksums.txt) before installing. To use repository signature checks and normal package upgrades, [configure the software source](#signed-linux-repositories).
+Choose a single package for each role. The following files are for **x86_64**. Check the [SHA-256 list](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.1/rfrp_sha256_checksums.txt) before installing. To use repository signature checks and normal package upgrades, [configure the software source](#signed-linux-repositories).
 
 | Platform | Client | Gateway |
 |---|---|---|
-| Debian 12 | [rfrpc.deb](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.0/rfrpc_0.1.0-1_amd64.deb) | [rfrps.deb](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.0/rfrps_0.1.0-1_amd64.deb) |
-| Rocky Linux 9 | [rfrpc.rpm](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.0/rfrpc-0.1.0-1.el9.x86_64.rpm) | [rfrps.rpm](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.0/rfrps-0.1.0-1.el9.x86_64.rpm) |
+| Debian 12 | [rfrpc.deb](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.1/rfrpc_0.1.1-1_amd64.deb) | [rfrps.deb](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.1/rfrps_0.1.1-1_amd64.deb) |
+| Rocky Linux 9 | [rfrpc.rpm](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.1/rfrpc-0.1.1-1.el9.x86_64.rpm) | [rfrps.rpm](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.1/rfrps-0.1.1-1.el9.x86_64.rpm) |
 
 ```sh
 # Debian 12. Choose the role for this host.
-sudo apt install ./rfrpc_0.1.0-1_amd64.deb
-sudo apt install ./rfrps_0.1.0-1_amd64.deb
+sudo apt install ./rfrpc_0.1.1-1_amd64.deb
+sudo apt install ./rfrps_0.1.1-1_amd64.deb
 
 # Rocky Linux 9. Choose the role for this host.
-sudo dnf install ./rfrpc-0.1.0-1.el9.x86_64.rpm
-sudo dnf install ./rfrps-0.1.0-1.el9.x86_64.rpm
+sudo dnf install ./rfrpc-0.1.1-1.el9.x86_64.rpm
+sudo dnf install ./rfrps-0.1.1-1.el9.x86_64.rpm
 ```
 
 Each package includes `rfrp-backup`. The two roles can coexist. Installing a package leaves the service stopped and creates no credentials. Continue with [first startup](#first-startup).
@@ -91,7 +91,7 @@ Each package includes `rfrp-backup`. The two roles can coexist. Installing a pac
 For a reproducible starting point use the release tag and `Cargo.lock`. Install Git, Rust with Cargo (tested with 1.97.1), a C/C++ toolchain, CMake and Perl. On Debian 12 the native tools include `build-essential cmake perl pkg-config`. A normal build uses the checked-in dashboard bundle.
 
 ```sh
-git clone --branch v0.1.0 --depth 1 https://github.com/HuChengSheng/rfrp.git
+git clone --branch v0.1.1 --depth 1 https://github.com/HuChengSheng/rfrp.git
 cd rfrp
 cargo build --locked --release --bin rfrps --bin rfrpc
 ./target/release/rfrps --version
@@ -112,8 +112,8 @@ Run the exported Linux programs on a matching Linux system. The [Docker deployme
 ### Docker
 
 ```sh
-docker pull huchengsheng/rfrps:0.1.0
-docker pull huchengsheng/rfrpc:0.1.0
+docker pull huchengsheng/rfrps:0.1.1
+docker pull huchengsheng/rfrpc:0.1.1
 ```
 
 Use the [single-host Compose demo](docker.md#single-host-demo) for a test HTTP backend and automatic key generation. Use [separate gateway and client deployments](docker.md#two-hosts) for two machines.
@@ -274,7 +274,7 @@ sudo -u rfrpc /usr/bin/rfrpc status -c /var/lib/rfrpc/rfrpc.toml
 
 ### Upgrade and rollback
 
-Back up both configurations, referenced secrets, certificates, plugin data and the previous binaries or package versions. Protect backups like the originals. On Linux, `rfrp-backup` handles supported offline identity and Store layouts. Save external token files separately. The v0.1.0 native backup reader expects the full mTLS file set or explicit plaintext SCRAM. For the default automatic token setup, retain a protected copy of the actual configuration and key.
+Back up both configurations, referenced secrets, certificates, plugin data and the previous binaries or package versions. Protect backups like the originals. On Linux, `rfrp-backup` handles supported offline identity and Store layouts. Save external token files separately. The v0.1.1 native backup reader expects the full mTLS file set or explicit plaintext SCRAM. For the default automatic token setup, retain a protected copy of the actual configuration and key.
 
 Update the gateway first, then the clients. Verify the files, restart the matching unit with `sudo systemctl restart rfrp@rfrps.service` or `sudo systemctl restart rfrp@rfrpc.service` and check a real request. To roll back, stop the affected process, restore the matching binaries and configuration, verify and restart. For Docker use [the container procedure](docker.md#operations).
 
