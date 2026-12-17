@@ -1,0 +1,82 @@
+# rfrp
+
+[English](README.md) · 简体中文 · [快速开始](#快速开始) · [配置参考](docs/configuration_zh.md)
+
+**rfrp 是一款用 Rust 编写的内网穿透工具。** 在客户端可以访问的网关上运行 `rfrps`，在内网服务所在的主机上运行 `rfrpc`。客户端会主动连接网关并建立隧道。例如，你可以将网关的 6000 端口映射到笔记本电脑上监听 `127.0.0.1:8080` 的 Web 应用。
+
+按照[快速开始](#快速开始)中的步骤启动时，rfrp 会以原生模式运行，自动启用 TLS 1.3，生成连接密钥，并在两端分别保存配置。通过命令行或内置仪表盘，你可以查看每个客户端的端口映射和每条映射下的活动连接。
+
+如果你已经部署了 [frp](https://github.com/fatedier/frp)，可以使用 `--mode frp` 让 **rfrpc 连接 frps**，或让 **frpc 连接 rfrps**。兼容基准为 **frp v0.72.0**。详见 [frp 兼容模式指南](docs/frp_zh.md) 和 [frp 使用说明（英文）](docs/upstream/frp-v0.72.0.md)。
+
+## 与 frp 的性能对比
+
+开启 TCP 复用时，rfrp 通过 8 条并发流传输随机数据的双向吞吐量比 frp **高 50.6%**。在每次请求都新建 TCP 连接的测试中，rfrp 每秒处理的请求数比 frp **多 25.0%**。在相同的 1 Gbit/s 负载下，按客户端和网关的合计值计算，rfrp 比 frp **少用 24.6% 的 CPU 资源和 34.6% 的常驻内存**。
+
+![开启复用时，8 流随机数据和 Snappy 日志吞吐分别提高 50.6% 和 144.8%，短连接首字节 P99 降低 19.7%。](docs/assets/throughput-zh.svg)
+
+本次测试对比了以 frp 兼容模式运行的 rfrp 0.1.0 开发版和 frp v0.72.0。双方均启用 TLS，并使用 frp v2 线路协议。负载生成器和源站运行在同一台 Linux Docker 主机的不同容器中。详见[测试方法与复用开关对比](docs/performance_zh.md)和[全部 120 条实测记录](docs/tcp-results.csv)。
+
+## 仪表盘
+
+在网关主机上用浏览器打开 [127.0.0.1:7500](http://127.0.0.1:7500/)。选择客户端即可查看其端口映射，再选择一条映射即可查看相关的活动连接。只读仪表盘每 5 秒刷新一次。
+
+下图使用兼容模式的演示数据，展示 5 个在线客户端、50 条映射和 186 条活动连接。点击映射分布中的类型即可筛选对应服务。
+
+![网关仪表盘展示 TCP、HTTPS、HTTP、UDP、STCP 和 XTCP 映射，最近 15 分钟的连接趋势，以及客户端和事件记录。](docs/assets/dashboard-zh.png)
+
+<details>
+<summary>查看活动连接、协议类型、入口端口和双向流量</summary>
+
+![活动连接示例，包含访问地址、端口、类型、所属客户端、上下行流量和建立时间。](docs/assets/connections-zh.png)
+
+</details>
+
+## 快速开始
+
+在两台主机上分别选择一个可信且可写的工作目录。以下命令假设你已将各自的程序目录加入 `PATH`。如需安装，请参阅[源码编译和 Docker 部署说明](docs/usage_zh.md#安装)。
+
+### 1. 启动网关
+
+确保客户端可以访问网关的 TCP 端口 7443，然后在网关主机上运行以下命令。
+
+```sh
+rfrps
+```
+
+首次启动时，`rfrps` 会生成 `rfrps.toml`。请通过可信渠道将连接密钥（**Connection Key**）传给客户端，并在网关上单独保管仪表盘管理员密码。如果在 Docker 中或以非交互方式启动 `rfrps`，请从访问权限受限的 `.rfrps-bootstrap` 文件中读取这两项凭据。
+
+### 2. 映射本地服务
+
+网关默认在 **所有 IPv4 接口** 上监听映射端口。任何能访问网关 6000 端口的人都能连接到该服务。连接密钥用于验证隧道客户端的身份。对外开放前，请为应用配置访问控制，并按需[限制映射范围](docs/configuration_zh.md#网关)。
+
+将 `192.168.1.3` 替换为网关地址，在应用所在的主机上运行以下命令。按提示输入连接密钥，输入时终端不会回显。
+
+```sh
+rfrpc -s 192.168.1.3 -m 6000:8080
+```
+
+首次注册成功后，`rfrpc` 会将配置保存到 `rfrpc.toml`。下次在各自的原工作目录中运行 `rfrps` 和 `rfrpc` 即可恢复连接。
+
+### 3. 验证连接
+
+如果本地应用提供 HTTP 服务，请将 `http://192.168.1.3:6000/` 中的示例 IP 替换为实际的网关地址，再从另一台主机访问该网址。在网关主机上运行以下命令，查看网关状态、端口映射和活动连接。
+
+```sh
+rfrps status
+rfrps proxies -p 6000
+rfrps conn -p 6000 -j
+```
+
+## 详细文档
+
+| 需求 | 文档 |
+|---|---|
+| 编译、Docker 部署、多端口映射与故障排查 | [使用指南与命令行](docs/usage_zh.md) |
+| 配置 TLS、凭据、端口范围、压缩与管理页面 | [原生配置参考](docs/configuration_zh.md) |
+| 接入现有 frp 部署，使用 UDP、HTTP、STCP 和 XTCP | [frp 兼容模式](docs/frp_zh.md) · [上游用法示例](docs/upstream/frp-v0.72.0.md) |
+| 对照吞吐、延迟、CPU 和内存 | [性能说明](docs/performance_zh.md) · [CSV 数据](docs/tcp-results.csv) |
+| 在 Rust 应用中嵌入客户端或网关 | [客户端](sdk/rust/client/src/lib.rs) · [网关](sdk/rust/server/src/lib.rs) |
+
+## 许可证
+
+rfrp 使用 [MIT 许可证](LICENSE)。随附的 frp 使用说明保留其 [Apache 2.0 许可证](docs/upstream/LICENSE)。

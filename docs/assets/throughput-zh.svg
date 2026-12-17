@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 544" width="1000" height="544" role="img" aria-labelledby="title desc">
+  <title id="title">开启 TCP 复用时的性能表现</title>
+  <desc id="desc">8 流随机数据 (MiB/s)  rfrp 1,316 / frp 888 (+50.6%) · 8 流日志 + Snappy (MiB/s)  rfrp 2,984 / frp 1,193 (+144.8%) · 短连接请求量 (次/秒)  rfrp 1,203 / frp 963 (+25.0%) · 首字节 P99 (µs)  rfrp 956 / frp 1,187 (−19.7%) · 1 Gbit/s 双端 CPU (核)  rfrp 0.354 / frp 0.470 (−24.6%) · 1 Gbit/s 双端 RSS (MiB)  rfrp 37.2 / frp 56.6 (−34.6%)</desc>
+  <rect x="0" y="0" width="1000" height="544" rx="18" fill="#f0f5f8" />
+  <rect x="27" y="22" width="5" height="44" rx="2.5" fill="#008679" />
+  <text x="48" y="40" fill="#16354a" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="24" font-weight="700" text-anchor="start">开启 TCP 复用时的性能表现</text>
+  <text x="48" y="65" fill="#486179" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="16" font-weight="500" text-anchor="start">v2 线路   ·   TLS   ·   每端 2 核   ·   6 轮配对测试</text>
+  <rect x="715" y="36" width="17" height="12" rx="4" fill="#008579" />
+  <text x="740" y="48" fill="#008579" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="17" font-weight="650" text-anchor="start">rfrp 0.1.0</text>
+  <rect x="851" y="36" width="17" height="12" rx="4" fill="#7189a4" />
+  <text x="876" y="48" fill="#4a637e" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="17" font-weight="650" text-anchor="start">frp 0.72.0</text>
+  <rect x="22" y="85" width="471" height="124" rx="12" fill="#ffffff" />
+  <text x="42" y="116" fill="#16354a" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="19" font-weight="650" text-anchor="start">8 流随机数据</text>
+  <text x="332" y="116" fill="#506a80" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="16" font-weight="500" text-anchor="end">MiB/s</text>
+  <rect x="365" y="98" width="109" height="28" rx="14" fill="#d9f5ed" />
+  <text x="419" y="118" fill="#006e60" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="700" text-anchor="middle">+50.6%</text>
+  <rect x="42" y="139" width="319" height="14" rx="5" fill="#f1f5f9" />
+  <rect x="42" y="139" width="319.0" height="14" rx="5" fill="#008579" />
+  <text x="467" y="153" fill="#006e60" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="19" font-weight="700" text-anchor="end">1,316</text>
+  <rect x="42" y="171" width="319" height="14" rx="5" fill="#f1f5f9" />
+  <rect x="42" y="171" width="215.3" height="14" rx="5" fill="#8196ae" />
+  <text x="467" y="185" fill="#49627c" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="19" font-weight="700" text-anchor="end">888</text>
+  <rect x="507" y="85" width="471" height="124" rx="12" fill="#ffffff" />
+  <text x="527" y="116" fill="#16354a" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="19" font-weight="650" text-anchor="start">8 流日志 + Snappy</text>
+  <text x="817" y="116" fill="#506a80" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="16" font-weight="500" text-anchor="end">MiB/s</text>
+  <rect x="850" y="98" width="109" height="28" rx="14" fill="#d9f5ed" />
+  <text x="904" y="118" fill="#006e60" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="700" text-anchor="middle">+144.8%</text>
+  <rect x="527" y="139" width="319" height="14" rx="5" fill="#f1f5f9" />
+  <rect x="527" y="139" width="319.0" height="14" rx="5" fill="#008579" />
+  <text x="952" y="153" fill="#006e60" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="19" font-weight="700" text-anchor="end">2,984</text>
+  <rect x="527" y="171" width="319" height="14" rx="5" fill="#f1f5f9" />
+  <rect x="527" y="171" width="127.5" height="14" rx="5" fill="#8196ae" />
+  <text x="952" y="185" fill="#49627c" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="19" font-weight="700" text-anchor="end">1,193</text>
+  <rect x="22" y="222" width="471" height="124" rx="12" fill="#ffffff" />
+  <text x="42" y="253" fill="#16354a" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="19" font-weight="650" text-anchor="start">短连接请求量</text>
+  <text x="332" y="253" fill="#506a80" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="16" font-weight="500" text-anchor="end">次/秒</text>
+  <rect x="365" y="235" width="109" height="28" rx="14" fill="#d9f5ed" />
+  <text x="419" y="255" fill="#006e60" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="700" text-anchor="middle">+25.0%</text>
+  <rect x="42" y="276" width="319" height="14" rx="5" fill="#f1f5f9" />
+  <rect x="42" y="276" width="319.0" height="14" rx="5" fill="#008579" />
+  <text x="467" y="290" fill="#006e60" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="19" font-weight="700" text-anchor="end">1,203</text>
+  <rect x="42" y="308" width="319" height="14" rx="5" fill="#f1f5f9" />
+  <rect x="42" y="308" width="255.54" height="14" rx="5" fill="#8196ae" />
+  <text x="467" y="322" fill="#49627c" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="19" font-weight="700" text-anchor="end">963</text>
+  <rect x="507" y="222" width="471" height="124" rx="12" fill="#ffffff" />
+  <text x="527" y="253" fill="#16354a" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="19" font-weight="650" text-anchor="start">首字节 P99</text>
+  <text x="817" y="253" fill="#506a80" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="16" font-weight="500" text-anchor="end">µs</text>
+  <rect x="850" y="235" width="109" height="28" rx="14" fill="#d9f5ed" />
+  <text x="904" y="255" fill="#006e60" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="700" text-anchor="middle">−19.7%</text>
+  <rect x="527" y="276" width="319" height="14" rx="5" fill="#f1f5f9" />
+  <rect x="527" y="276" width="256.77" height="14" rx="5" fill="#008579" />
+  <text x="952" y="290" fill="#006e60" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="19" font-weight="700" text-anchor="end">956</text>
+  <rect x="527" y="308" width="319" height="14" rx="5" fill="#f1f5f9" />
+  <rect x="527" y="308" width="319.0" height="14" rx="5" fill="#8196ae" />
+  <text x="952" y="322" fill="#49627c" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="19" font-weight="700" text-anchor="end">1,187</text>
+  <rect x="22" y="359" width="471" height="124" rx="12" fill="#ffffff" />
+  <text x="42" y="390" fill="#16354a" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="19" font-weight="650" text-anchor="start">1 Gbit/s 双端 CPU</text>
+  <text x="332" y="390" fill="#506a80" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="16" font-weight="500" text-anchor="end">核</text>
+  <rect x="365" y="372" width="109" height="28" rx="14" fill="#d9f5ed" />
+  <text x="419" y="392" fill="#006e60" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="700" text-anchor="middle">−24.6%</text>
+  <rect x="42" y="413" width="319" height="14" rx="5" fill="#f1f5f9" />
+  <rect x="42" y="413" width="239.77" height="14" rx="5" fill="#008579" />
+  <text x="467" y="427" fill="#006e60" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="19" font-weight="700" text-anchor="end">0.354</text>
+  <rect x="42" y="445" width="319" height="14" rx="5" fill="#f1f5f9" />
+  <rect x="42" y="445" width="319.0" height="14" rx="5" fill="#8196ae" />
+  <text x="467" y="459" fill="#49627c" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="19" font-weight="700" text-anchor="end">0.470</text>
+  <rect x="507" y="359" width="471" height="124" rx="12" fill="#ffffff" />
+  <text x="527" y="390" fill="#16354a" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="19" font-weight="650" text-anchor="start">1 Gbit/s 双端 RSS</text>
+  <text x="817" y="390" fill="#506a80" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="16" font-weight="500" text-anchor="end">MiB</text>
+  <rect x="850" y="372" width="109" height="28" rx="14" fill="#d9f5ed" />
+  <text x="904" y="392" fill="#006e60" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="700" text-anchor="middle">−34.6%</text>
+  <rect x="527" y="413" width="319" height="14" rx="5" fill="#f1f5f9" />
+  <rect x="527" y="413" width="209.43" height="14" rx="5" fill="#008579" />
+  <text x="952" y="427" fill="#006e60" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="19" font-weight="700" text-anchor="end">37.2</text>
+  <rect x="527" y="445" width="319" height="14" rx="5" fill="#f1f5f9" />
+  <rect x="527" y="445" width="319.0" height="14" rx="5" fill="#8196ae" />
+  <text x="952" y="459" fill="#49627c" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="19" font-weight="700" text-anchor="end">56.6</text>
+  <text x="500" y="520" fill="#486179" font-family="Arial, 'Segoe UI', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="16" font-weight="500" text-anchor="middle">条形图显示各项指标的中位数，各项刻度独立。百分比为同轮相对变化的中位数，吞吐量按双向合计。</text>
+</svg>

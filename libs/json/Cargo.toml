@@ -1,0 +1,10 @@
+[package]
+name = "rfrp-json"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+publish = false
+
+[dependencies]
+serde = "1"
+serde_json = "1"

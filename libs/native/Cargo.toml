@@ -1,0 +1,56 @@
+[package]
+name = "rfrp-native"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+publish = false
+
+[features]
+identity-cli = ["dep:clap"]
+
+[dependencies]
+argon2 = "0.5"
+subtle = "2"
+gateway-core.workspace = true
+clap = { version = "4", optional = true, default-features = false, features = ["std", "help", "usage", "error-context"] }
+rcgen = { version = "0.13", features = ["x509-parser", "zeroize"] }
+time = "0.3"
+x509-parser = { version = "0.16", features = ["verify"] }
+zeroize = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+rfrp-http.workspace = true
+rfrp-config.workspace = true
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+rfrp-proxy.workspace = true
+rustls-native-certs = "0.8"
+base64 = "0.22"
+mercurio-scram = "0.2.1"
+anyhow = "1"
+futures = "0.3"
+hex = "0.4"
+hmac = "0.12"
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["net", "rt", "macros", "io-util", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+toml = "0.8"
+yasna = { version = "0.5", features = ["time"] }
+zstd = { version = "0.13", default-features = false }
+tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+
+[target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+pprof = { version = "0.15", default-features = false, features = ["prost-codec", "framehop-unwinder"] }
+backtrace = "0.3"
+flate2 = "1"
+url = "2"

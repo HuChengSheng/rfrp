@@ -1,0 +1,59 @@
+# Rust outputs. Cargo.lock is part of the application.
+target/
+**/*.rs.bk
+*.pdb
+*.exe
+/dist/
+/out/
+/build/
+
+# Frontend and local caches
+node_modules/
+/web/dist/
+*.tsbuildinfo
+__pycache__/
+*.py[cod]
+
+# Local settings, credentials and generated state
+.env
+.env.*
+!.env.example
+*.local
+*.local.toml
+*.pem
+*.key
+*.p12
+*.pfx
+*.log
+*.sock
+/config/
+/data/
+/logs/
+/secrets/
+rfrpc.toml
+rfrps.toml
+rfrpc.yaml
+rfrps.yaml
+rfrpc.yml
+rfrps.yml
+.rfrps-bootstrap
+.rfrps-admin-reset
+/frpc.toml
+/frps.toml
+rfrpc.json
+rfrps.json
+/frpc.json
+/frps.json
+
+# Private workspace material lives outside this repository.
+/tools/
+/reports/
+/AGENTS.md
+/Dockerfile.test
+
+# Editors and OS metadata
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.swp

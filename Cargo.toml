@@ -1,0 +1,23 @@
+[workspace]
+members = ["client", "server", "backup", "sdk/rust/client", "sdk/rust/server", "libs/*"]
+exclude = ["vendor/gtmpl-ng", "vendor/gtmpl_value_ng"]
+resolver = "2"
+
+[workspace.package]
+license = "MIT"
+
+[workspace.dependencies]
+frp-auth = { path = "libs/auth" }
+frp-wire = { path = "libs/wire" }
+gateway-core = { path = "libs/gateway" }
+rfrp-config = { path = "libs/config" }
+rfrp-http = { path = "libs/http" }
+rfrp-json = { path = "libs/json" }
+rfrp-native = { path = "libs/native" }
+rfrp-proxy = { path = "libs/proxy" }
+rfrp-client-state = { path = "libs/client-state" }
+rfrp-management = { path = "libs/management" }
+rfrp-client = { path = "sdk/rust/client" }
+rfrpc = { path = "client", default-features = false }
+rfrps = { path = "server", default-features = false }
+gtmpl-ng = { path = "vendor/gtmpl-ng", default-features = false }

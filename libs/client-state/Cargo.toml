@@ -1,0 +1,10 @@
+[package]
+name = "rfrp-client-state"
+description = "Client lifecycle types shared by the engine and local management tools"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

@@ -1,0 +1,563 @@
+{
+  "APIMetadata": {
+    "version": ""
+  },
+  "AuthClientConfig": {
+    "additionalScopes": "",
+    "method": "",
+    "oidc": "AuthOIDCClientConfig",
+    "token": "",
+    "tokenSource": "ValueSource"
+  },
+  "AuthOIDCClientConfig": {
+    "additionalEndpointParams": "",
+    "audience": "",
+    "clientID": "",
+    "clientSecret": "",
+    "insecureSkipVerify": "",
+    "proxyURL": "",
+    "scope": "",
+    "tokenEndpointURL": "",
+    "tokenSource": "ValueSource",
+    "trustedCaFile": ""
+  },
+  "AuthOIDCServerConfig": {
+    "audience": "",
+    "issuer": "",
+    "skipExpiryCheck": "",
+    "skipIssuerCheck": ""
+  },
+  "AuthServerConfig": {
+    "additionalScopes": "",
+    "method": "",
+    "oidc": "AuthOIDCServerConfig",
+    "token": "",
+    "tokenSource": "ValueSource"
+  },
+  "ClientCommonConfig": {
+    "auth": "AuthClientConfig",
+    "clientID": "",
+    "dnsServer": "",
+    "featureGates": "",
+    "includes": "",
+    "log": "LogConfig",
+    "loginFailExit": "",
+    "metadatas": "",
+    "metricsServer": "MetricsServerConfig",
+    "natHoleStunServer": "",
+    "serverAddr": "",
+    "serverPort": "",
+    "start": "",
+    "store": "StoreConfig",
+    "transport": "ClientTransportConfig",
+    "udpPacketSize": "",
+    "user": "",
+    "version": "",
+    "virtualNet": "VirtualNetConfig",
+    "webServer": "WebServerConfig"
+  },
+  "ClientConfig": {
+    "auth": "AuthClientConfig",
+    "clientID": "",
+    "dnsServer": "",
+    "featureGates": "",
+    "includes": "",
+    "log": "LogConfig",
+    "loginFailExit": "",
+    "metadatas": "",
+    "metricsServer": "MetricsServerConfig",
+    "natHoleStunServer": "",
+    "proxies": "[]TypedProxyConfig",
+    "serverAddr": "",
+    "serverPort": "",
+    "start": "",
+    "store": "StoreConfig",
+    "transport": "ClientTransportConfig",
+    "udpPacketSize": "",
+    "user": "",
+    "version": "",
+    "virtualNet": "VirtualNetConfig",
+    "visitors": "[]TypedVisitorConfig",
+    "webServer": "WebServerConfig"
+  },
+  "ClientTransportConfig": {
+    "connectServerLocalIP": "",
+    "dialServerKeepalive": "",
+    "dialServerTimeout": "",
+    "heartbeatInterval": "",
+    "heartbeatTimeout": "",
+    "poolCount": "",
+    "protocol": "",
+    "proxyURL": "",
+    "quic": "QUICOptions",
+    "tcpMux": "",
+    "tcpMuxKeepaliveInterval": "",
+    "tls": "TLSClientConfig",
+    "wireProtocol": ""
+  },
+  "DomainConfig": {
+    "customDomains": "",
+    "subdomain": ""
+  },
+  "ExecEnvVar": {
+    "name": "",
+    "value": ""
+  },
+  "ExecSource": {
+    "args": "",
+    "command": "",
+    "env": "[]ExecEnvVar"
+  },
+  "FileSource": {
+    "path": ""
+  },
+  "HTTP2HTTPPluginOptions": {
+    "hostHeaderRewrite": "",
+    "localAddr": "",
+    "requestHeaders": "HeaderOperations",
+    "type": ""
+  },
+  "HTTP2HTTPSPluginOptions": {
+    "hostHeaderRewrite": "",
+    "localAddr": "",
+    "requestHeaders": "HeaderOperations",
+    "type": ""
+  },
+  "HTTPHeader": {
+    "name": "",
+    "value": ""
+  },
+  "HTTPPluginOptions": {
+    "addr": "",
+    "name": "",
+    "ops": "",
+    "path": "",
+    "tlsVerify": ""
+  },
+  "HTTPProxyConfig": {
+    "annotations": "",
+    "customDomains": "",
+    "enabled": "",
+    "healthCheck": "HealthCheckConfig",
+    "hostHeaderRewrite": "",
+    "httpPassword": "",
+    "httpUser": "",
+    "loadBalancer": "LoadBalancerConfig",
+    "localIP": "",
+    "localPort": "",
+    "locations": "",
+    "metadatas": "",
+    "name": "",
+    "plugin": "TypedClientPluginOptions",
+    "requestHeaders": "HeaderOperations",
+    "responseHeaders": "HeaderOperations",
+    "routeByHTTPUser": "",
+    "subdomain": "",
+    "transport": "ProxyTransport",
+    "type": ""
+  },
+  "HTTPProxyPluginOptions": {
+    "httpPassword": "",
+    "httpUser": "",
+    "type": ""
+  },
+  "HTTPS2HTTPPluginOptions": {
+    "crtPath": "",
+    "enableHTTP2": "",
+    "hostHeaderRewrite": "",
+    "keyPath": "",
+    "localAddr": "",
+    "requestHeaders": "HeaderOperations",
+    "type": ""
+  },
+  "HTTPS2HTTPSPluginOptions": {
+    "crtPath": "",
+    "enableHTTP2": "",
+    "hostHeaderRewrite": "",
+    "keyPath": "",
+    "localAddr": "",
+    "requestHeaders": "HeaderOperations",
+    "type": ""
+  },
+  "HTTPSProxyConfig": {
+    "annotations": "",
+    "customDomains": "",
+    "enabled": "",
+    "healthCheck": "HealthCheckConfig",
+    "loadBalancer": "LoadBalancerConfig",
+    "localIP": "",
+    "localPort": "",
+    "metadatas": "",
+    "name": "",
+    "plugin": "TypedClientPluginOptions",
+    "subdomain": "",
+    "transport": "ProxyTransport",
+    "type": ""
+  },
+  "HeaderOperations": {
+    "set": ""
+  },
+  "HealthCheckConfig": {
+    "httpHeaders": "[]HTTPHeader",
+    "intervalSeconds": "",
+    "maxFailed": "",
+    "path": "",
+    "timeoutSeconds": "",
+    "type": ""
+  },
+  "LoadBalancerConfig": {
+    "group": "",
+    "groupKey": ""
+  },
+  "LogConfig": {
+    "disablePrintColor": "",
+    "level": "",
+    "maxDays": "",
+    "to": ""
+  },
+  "MetricsServerConfig": {
+    "addr": "",
+    "password": "",
+    "port": "",
+    "pprofEnable": "",
+    "tls": "TLSConfig",
+    "user": ""
+  },
+  "NatTraversalConfig": {
+    "disableAssistedAddrs": ""
+  },
+  "PortsRange": {
+    "end": "",
+    "single": "",
+    "start": ""
+  },
+  "ProxyBackend": {
+    "localIP": "",
+    "localPort": "",
+    "plugin": "TypedClientPluginOptions"
+  },
+  "ProxyBaseConfig": {
+    "annotations": "",
+    "enabled": "",
+    "healthCheck": "HealthCheckConfig",
+    "loadBalancer": "LoadBalancerConfig",
+    "localIP": "",
+    "localPort": "",
+    "metadatas": "",
+    "name": "",
+    "plugin": "TypedClientPluginOptions",
+    "transport": "ProxyTransport",
+    "type": ""
+  },
+  "ProxyTransport": {
+    "bandwidthLimit": "",
+    "bandwidthLimitMode": "",
+    "proxyProtocolVersion": "",
+    "useCompression": "",
+    "useEncryption": ""
+  },
+  "QUICOptions": {
+    "keepalivePeriod": "",
+    "maxIdleTimeout": "",
+    "maxIncomingStreams": ""
+  },
+  "SSHTunnelGateway": {
+    "authorizedKeysFile": "",
+    "autoGenPrivateKeyPath": "",
+    "bindPort": "",
+    "privateKeyFile": ""
+  },
+  "STCPProxyConfig": {
+    "allowUsers": "",
+    "annotations": "",
+    "enabled": "",
+    "healthCheck": "HealthCheckConfig",
+    "loadBalancer": "LoadBalancerConfig",
+    "localIP": "",
+    "localPort": "",
+    "metadatas": "",
+    "name": "",
+    "plugin": "TypedClientPluginOptions",
+    "secretKey": "",
+    "transport": "ProxyTransport",
+    "type": ""
+  },
+  "STCPVisitorConfig": {
+    "bindAddr": "",
+    "bindPort": "",
+    "enabled": "",
+    "name": "",
+    "plugin": "TypedVisitorPluginOptions",
+    "secretKey": "",
+    "serverName": "",
+    "serverUser": "",
+    "transport": "VisitorTransport",
+    "type": ""
+  },
+  "SUDPProxyConfig": {
+    "allowUsers": "",
+    "annotations": "",
+    "enabled": "",
+    "healthCheck": "HealthCheckConfig",
+    "loadBalancer": "LoadBalancerConfig",
+    "localIP": "",
+    "localPort": "",
+    "metadatas": "",
+    "name": "",
+    "plugin": "TypedClientPluginOptions",
+    "secretKey": "",
+    "transport": "ProxyTransport",
+    "type": ""
+  },
+  "SUDPVisitorConfig": {
+    "bindAddr": "",
+    "bindPort": "",
+    "enabled": "",
+    "name": "",
+    "plugin": "TypedVisitorPluginOptions",
+    "secretKey": "",
+    "serverName": "",
+    "serverUser": "",
+    "transport": "VisitorTransport",
+    "type": ""
+  },
+  "ServerConfig": {
+    "allowPorts": "[]PortsRange",
+    "auth": "AuthServerConfig",
+    "bindAddr": "",
+    "bindPort": "",
+    "custom404Page": "",
+    "detailedErrorsToClient": "",
+    "enablePrometheus": "",
+    "httpPlugins": "[]HTTPPluginOptions",
+    "kcpBindPort": "",
+    "log": "LogConfig",
+    "maxPortsPerClient": "",
+    "metricsServer": "MetricsServerConfig",
+    "natholeAnalysisDataReserveHours": "",
+    "proxyBindAddr": "",
+    "quicBindPort": "",
+    "sshTunnelGateway": "SSHTunnelGateway",
+    "subDomainHost": "",
+    "tcpmuxHTTPConnectPort": "",
+    "tcpmuxPassthrough": "",
+    "transport": "ServerTransportConfig",
+    "udpPacketSize": "",
+    "userConnTimeout": "",
+    "version": "",
+    "vhostHTTPPort": "",
+    "vhostHTTPSPort": "",
+    "vhostHTTPTimeout": "",
+    "webServer": "WebServerConfig"
+  },
+  "ServerTransportConfig": {
+    "heartbeatTimeout": "",
+    "maxPoolCount": "",
+    "quic": "QUICOptions",
+    "tcpKeepalive": "",
+    "tcpMux": "",
+    "tcpMuxKeepaliveInterval": "",
+    "tls": "TLSServerConfig"
+  },
+  "Socks5PluginOptions": {
+    "password": "",
+    "type": "",
+    "username": ""
+  },
+  "StaticFilePluginOptions": {
+    "httpPassword": "",
+    "httpUser": "",
+    "localPath": "",
+    "stripPrefix": "",
+    "type": ""
+  },
+  "StoreConfig": {
+    "path": ""
+  },
+  "TCPMuxProxyConfig": {
+    "annotations": "",
+    "customDomains": "",
+    "enabled": "",
+    "healthCheck": "HealthCheckConfig",
+    "httpPassword": "",
+    "httpUser": "",
+    "loadBalancer": "LoadBalancerConfig",
+    "localIP": "",
+    "localPort": "",
+    "metadatas": "",
+    "multiplexer": "",
+    "name": "",
+    "plugin": "TypedClientPluginOptions",
+    "routeByHTTPUser": "",
+    "subdomain": "",
+    "transport": "ProxyTransport",
+    "type": ""
+  },
+  "TCPProxyConfig": {
+    "annotations": "",
+    "enabled": "",
+    "healthCheck": "HealthCheckConfig",
+    "loadBalancer": "LoadBalancerConfig",
+    "localIP": "",
+    "localPort": "",
+    "metadatas": "",
+    "name": "",
+    "plugin": "TypedClientPluginOptions",
+    "remotePort": "",
+    "transport": "ProxyTransport",
+    "type": ""
+  },
+  "TLS2RawPluginOptions": {
+    "crtPath": "",
+    "keyPath": "",
+    "localAddr": "",
+    "type": ""
+  },
+  "TLSClientConfig": {
+    "certFile": "",
+    "disableCustomTLSFirstByte": "",
+    "enable": "",
+    "keyFile": "",
+    "serverName": "",
+    "trustedCaFile": "",
+    "useSystemCa": ""
+  },
+  "TLSConfig": {
+    "certFile": "",
+    "keyFile": "",
+    "serverName": "",
+    "trustedCaFile": "",
+    "useSystemCa": ""
+  },
+  "TLSServerConfig": {
+    "certFile": "",
+    "force": "",
+    "keyFile": "",
+    "serverName": "",
+    "trustedCaFile": "",
+    "useSystemCa": ""
+  },
+  "TypedClientPluginOptions": {
+    "http2http": "HTTP2HTTPPluginOptions",
+    "http2https": "HTTP2HTTPSPluginOptions",
+    "http_proxy": "HTTPProxyPluginOptions",
+    "https2http": "HTTPS2HTTPPluginOptions",
+    "https2https": "HTTPS2HTTPSPluginOptions",
+    "socks5": "Socks5PluginOptions",
+    "static_file": "StaticFilePluginOptions",
+    "tls2raw": "TLS2RawPluginOptions",
+    "unix_domain_socket": "UnixDomainSocketPluginOptions",
+    "virtual_net": "VirtualNetPluginOptions"
+  },
+  "TypedProxyConfig": {
+    "http": "HTTPProxyConfig",
+    "https": "HTTPSProxyConfig",
+    "stcp": "STCPProxyConfig",
+    "sudp": "SUDPProxyConfig",
+    "tcp": "TCPProxyConfig",
+    "tcpmux": "TCPMuxProxyConfig",
+    "udp": "UDPProxyConfig",
+    "xtcp": "XTCPProxyConfig"
+  },
+  "TypedVisitorConfig": {
+    "stcp": "STCPVisitorConfig",
+    "sudp": "SUDPVisitorConfig",
+    "xtcp": "XTCPVisitorConfig"
+  },
+  "TypedVisitorPluginOptions": {
+    "virtual_net": "VirtualNetVisitorPluginOptions"
+  },
+  "UDPProxyConfig": {
+    "annotations": "",
+    "enabled": "",
+    "healthCheck": "HealthCheckConfig",
+    "loadBalancer": "LoadBalancerConfig",
+    "localIP": "",
+    "localPort": "",
+    "metadatas": "",
+    "name": "",
+    "plugin": "TypedClientPluginOptions",
+    "remotePort": "",
+    "transport": "ProxyTransport",
+    "type": ""
+  },
+  "UnixDomainSocketPluginOptions": {
+    "type": "",
+    "unixPath": ""
+  },
+  "ValueSource": {
+    "exec": "ExecSource",
+    "file": "FileSource",
+    "type": ""
+  },
+  "VirtualNetConfig": {
+    "address": ""
+  },
+  "VirtualNetPluginOptions": {
+    "type": ""
+  },
+  "VirtualNetVisitorPluginOptions": {
+    "destinationIP": "",
+    "type": ""
+  },
+  "VisitorBaseConfig": {
+    "bindAddr": "",
+    "bindPort": "",
+    "enabled": "",
+    "name": "",
+    "plugin": "TypedVisitorPluginOptions",
+    "secretKey": "",
+    "serverName": "",
+    "serverUser": "",
+    "transport": "VisitorTransport",
+    "type": ""
+  },
+  "VisitorTransport": {
+    "useCompression": "",
+    "useEncryption": ""
+  },
+  "WebServerConfig": {
+    "addr": "",
+    "assetsDir": "",
+    "password": "",
+    "port": "",
+    "pprofEnable": "",
+    "tls": "TLSConfig",
+    "user": ""
+  },
+  "XTCPProxyConfig": {
+    "allowUsers": "",
+    "annotations": "",
+    "enabled": "",
+    "healthCheck": "HealthCheckConfig",
+    "loadBalancer": "LoadBalancerConfig",
+    "localIP": "",
+    "localPort": "",
+    "metadatas": "",
+    "name": "",
+    "natTraversal": "NatTraversalConfig",
+    "plugin": "TypedClientPluginOptions",
+    "secretKey": "",
+    "transport": "ProxyTransport",
+    "type": ""
+  },
+  "XTCPVisitorConfig": {
+    "bindAddr": "",
+    "bindPort": "",
+    "enabled": "",
+    "fallbackTimeoutMs": "",
+    "fallbackTo": "",
+    "keepTunnelOpen": "",
+    "maxRetriesAnHour": "",
+    "minRetryInterval": "",
+    "name": "",
+    "natTraversal": "NatTraversalConfig",
+    "plugin": "TypedVisitorPluginOptions",
+    "protocol": "",
+    "secretKey": "",
+    "serverName": "",
+    "serverUser": "",
+    "transport": "VisitorTransport",
+    "type": ""
+  }
+}

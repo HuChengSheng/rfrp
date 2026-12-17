@@ -1,0 +1,32 @@
+[package]
+name = "rfrp-http"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow = "1"
+async-compression = { version = "0.4", features = ["tokio", "gzip"] }
+base64 = "0.22"
+cap-std = "4"
+futures-util = "0.3"
+h2 = "0.4.21"
+http-serve = "=0.4.0-rc.2"
+httpdate = "1"
+mime_guess = "2"
+rfrp-proxy.workspace = true
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "http2", "client", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "http1"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12"] }
+percent-encoding = "2"
+rand = "0.8"
+tokio = { version = "1", features = ["io-util", "net", "sync", "time", "macros"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tower = { version = "0.5", default-features = false, features = ["timeout", "util"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
