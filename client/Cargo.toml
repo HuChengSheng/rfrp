@@ -15,6 +15,7 @@ default = ["standalone"]
 standalone = ["dep:clap", "dep:rpassword", "dep:toml_edit", "dep:rfrp-management", "rfrp-native/identity-cli", "tokio/signal"]
 
 [dependencies]
+portable-atomic.workspace = true
 rpassword = { version = "7", optional = true }
 toml_edit = { version = "0.22", optional = true }
 rfrp-json.workspace = true
@@ -65,7 +66,8 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 tun-rs = { version = "2.8.21", features = ["async_tokio"] }
 
-[target.'cfg(any(unix, all(windows, target_env = "gnu")))'.dependencies]
+# s2n-quic-platform uses native AtomicU64. Other targets use the Quinn provider.
+[target.'cfg(any(all(unix, target_has_atomic = "64"), all(windows, target_env = "gnu")))'.dependencies]
 s2n-quic = "1"
 
 [dev-dependencies]

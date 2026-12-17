@@ -2,7 +2,8 @@
 //! Only the new-source path reserves a slot. Established peers keep forwarding
 //! when another mapping in the same session has consumed the last slot.
 use serde_json::{json, Value};
-use std::sync::{Arc, atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed}};
+use portable_atomic::AtomicU64;
+use std::sync::{Arc, atomic::{AtomicUsize, Ordering::Relaxed}};
 
 #[derive(Clone, Copy)]
 pub(super) enum Discard {

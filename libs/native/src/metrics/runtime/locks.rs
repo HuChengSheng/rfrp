@@ -1,7 +1,8 @@
 //! Instance-local counters. Only the contended path reads the clock.
+use portable_atomic::AtomicU64;
 use std::{
     fmt::Write,
-    sync::{Arc, LockResult, Mutex, MutexGuard, TryLockError, atomic::{AtomicU64, Ordering::Relaxed}},
+    sync::{Arc, LockResult, Mutex, MutexGuard, TryLockError, atomic::Ordering::Relaxed},
     time::Instant,
 };
 

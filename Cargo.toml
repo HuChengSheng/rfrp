@@ -7,6 +7,7 @@ resolver = "2"
 license = "MIT"
 
 [workspace.dependencies]
+portable-atomic = "1.15"
 frp-auth = { path = "libs/auth" }
 frp-wire = { path = "libs/wire" }
 gateway-core = { path = "libs/gateway" }

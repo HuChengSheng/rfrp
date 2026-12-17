@@ -72,6 +72,7 @@ rfrps conn -p 6000 -j
 | Task | Guide |
 |---|---|
 | Build, run in Docker, map several ports or troubleshoot a connection | [Usage and CLI](docs/usage.md) |
+| Choose an archive or image and configure distribution | [Releases, Docker images and OBS](docs/releases.md) |
 | Configure TLS, credentials, allowed ports, compression or the dashboard | [Native configuration](docs/configuration.md) |
 | Keep an existing frp endpoint or use UDP, HTTP, STCP and XTCP | [frp compatibility](docs/frp.md) · [Upstream examples](docs/upstream/frp-v0.72.0.md) |
 | Compare throughput, latency, CPU time and memory | [Benchmarks](docs/performance.md) · [CSV](docs/tcp-results.csv) |

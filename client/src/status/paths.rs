@@ -5,11 +5,12 @@ use crate::xtcp_retry::Opening;
 use frp_wire::websocket::BoxedIo;
 use serde::Serialize;
 use serde_json::{json, Value};
+use portable_atomic::AtomicU64;
 use std::{
     io,
     ops::Bound::{Excluded, Unbounded},
     pin::Pin,
-    sync::{atomic::{AtomicU64, Ordering::Relaxed}, Arc, Mutex},
+    sync::{atomic::Ordering::Relaxed, Arc, Mutex},
     task::{Context, Poll},
     time::Duration,
 };

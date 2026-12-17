@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+portable-atomic.workspace = true
 rfrp-json.workspace = true
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

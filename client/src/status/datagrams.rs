@@ -3,8 +3,9 @@
 use super::Status;
 use crate::config::Visitor;
 use serde_json::{json, Value};
+use portable_atomic::AtomicU64;
 use std::{fmt::Write, ops::Bound::{Excluded, Unbounded},
-          sync::{Arc, atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed}}};
+          sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}}};
 
 pub(crate) const MAX_PEERS: usize = 128;
 pub(crate) const SESSION_MAX: usize = MAX_PEERS * frp_wire::session::capacity::ACTIVE_VISITORS;

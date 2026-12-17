@@ -4,11 +4,12 @@ mod daily;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
+use portable_atomic::{AtomicI64, AtomicU64};
 use std::{
     collections::HashMap,
     fmt::{self, Write as _},
     fs, io::{self, Write}, path::{Path, PathBuf},
-    sync::{Arc, Condvar, LazyLock, Mutex, Weak, atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering},
+    sync::{Arc, Condvar, LazyLock, Mutex, Weak, atomic::{AtomicUsize, Ordering},
            mpsc::{self, Receiver, RecvTimeoutError, SyncSender}},
     time::{Duration, SystemTime},
 };

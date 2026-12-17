@@ -6,6 +6,9 @@
 *.vue text eol=lf
 *.ts text eol=lf
 *.json text eol=lf
+*.py text eol=lf
+*.yml text eol=lf
+packaging/obs/* text eol=lf
 Makefile text eol=lf
 Dockerfile text eol=lf
 server/src/dashboard/assets/* text eol=lf

@@ -3,10 +3,11 @@
 use futures::{AsyncRead, AsyncWrite};
 use serde::Serialize;
 use serde_json::{json, Value};
+use portable_atomic::AtomicU64;
 use std::{
     io,
     pin::Pin,
-    sync::{atomic::{AtomicU64, Ordering::Relaxed}, Arc, Mutex},
+    sync::{atomic::Ordering::Relaxed, Arc, Mutex},
     task::{Context, Poll},
 };
 

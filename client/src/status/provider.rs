@@ -1,9 +1,10 @@
 //! XTCP provider counters belong to one local registration. Never retain
 //! peer endpoints, session IDs, raw transport errors or application payloads.
 use serde_json::{json, Value};
+use portable_atomic::AtomicU64;
 use std::{
     io, pin::Pin,
-    sync::{Arc, Mutex, atomic::{AtomicU64, Ordering::Relaxed}},
+    sync::{Arc, Mutex, atomic::Ordering::Relaxed},
     task::{Context, Poll},
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};

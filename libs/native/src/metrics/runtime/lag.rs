@@ -1,6 +1,7 @@
 //! A single timer per independent monitoring listener, polled by serve().
 //! Record a late wake once and skip missed intervals instead of catching up.
-use std::{fmt::Write, sync::atomic::{AtomicU64, Ordering::Relaxed}, time::Duration};
+use portable_atomic::AtomicU64;
+use std::{fmt::Write, sync::atomic::Ordering::Relaxed, time::Duration};
 use tokio::time::Instant;
 
 const INTERVAL: Duration = Duration::from_millis(250);

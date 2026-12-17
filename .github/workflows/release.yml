@@ -1,0 +1,224 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    if: github.event_name == 'workflow_dispatch' || !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.meta.outputs.matrix }}
+      version: ${{ steps.meta.outputs.version }}
+      rust: ${{ steps.meta.outputs.rust }}
+      stable: ${{ steps.meta.outputs.stable }}
+      platforms: ${{ steps.meta.outputs.platforms }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: meta
+        run: python3 -B packaging/release.py plan >> "$GITHUB_OUTPUT"
+
+  binaries:
+    needs: plan
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      PLATFORM: ${{ matrix.name }}
+      RUST_VERSION: ${{ needs.plan.outputs.rust }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Cross-build Linux and check both endpoints
+        if: matrix.kind == 'linux'
+        env:
+          BUILD_IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work "$BUILD_IMAGE" \
+            python3 -B packaging/release.py build "$PLATFORM" --setup
+      - name: Install Rust
+        if: contains(fromJSON('["darwin","windows","android"]'), matrix.kind)
+        run: |
+          if [[ "$PLATFORM" == windows_arm64 ]]; then
+            RUST_VERSION="$RUST_VERSION-aarch64-pc-windows-msvc"
+          fi
+          rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+          echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"
+      - name: Prepare Android NDK
+        if: matrix.kind == 'android'
+        run: |
+          rustup target add aarch64-linux-android
+          test -x "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang"
+          sudo apt-get update
+          sudo apt-get install -y libclang-dev clang cmake
+      - name: Build Windows
+        if: matrix.kind == 'windows'
+        run: python -B packaging/release.py build "$PLATFORM"
+      - name: Build macOS or Android
+        if: matrix.kind == 'darwin' || matrix.kind == 'android'
+        run: python3 -B packaging/release.py build "$PLATFORM"
+      - name: Build on FreeBSD
+        if: matrix.kind == 'freebsd'
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915
+        with:
+          usesh: true
+          prepare: pkg install -y rust python3 cmake pkgconf perl5
+          run: |
+            set -eu
+            CARGO_TARGET_DIR=$(mktemp -d /var/tmp/rfrp.XXXXXXXX)
+            export CARGO_TARGET_DIR
+            python3 -B packaging/release.py build freebsd_amd64
+      - name: Build on OpenBSD
+        if: matrix.kind == 'openbsd'
+        uses: vmactions/openbsd-vm@f1ca8bc8ecc5b6ef7218e5b914836e067e1546d3
+        with:
+          usesh: true
+          prepare: pkg_add rust python%3 cmake gmake
+          run: |
+            set -eu
+            export CARGO_BUILD_JOBS=2
+            CARGO_TARGET_DIR=$(mktemp -d /var/tmp/rfrp.XXXXXXXX)
+            export CARGO_TARGET_DIR
+            python3 -B packaging/release.py build openbsd_amd64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: package-${{ matrix.name }}
+          path: dist/rfrp_*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  source:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build offline source for stable releases
+        if: needs.plan.outputs.stable == 'true'
+        env:
+          RUST_VERSION: ${{ needs.plan.outputs.rust }}
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work \
+            -e SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
+            "rust:${RUST_VERSION}-bookworm" python3 -B packaging/obs_source.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: needs.plan.outputs.stable == 'true'
+        with:
+          name: package-obs
+          path: dist/*_obs.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  verify:
+    needs: [plan, binaries, source]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+      - name: Require complete archives and generate checksums
+        run: |
+          python3 -B packaging/release.py verify
+          python3 -B packaging/release.py images
+      - name: Check OBS source contents without connecting to OBS
+        if: needs.plan.outputs.stable == 'true'
+        env:
+          RELEASE_TAG: v${{ needs.plan.outputs.version }}
+        run: python3 -B packaging/submit_obs.py verify
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - name: Check both container entrypoints and all image platforms
+        env:
+          PLATFORMS: ${{ needs.plan.outputs.platforms }}
+        run: |
+          for role in rfrpc rfrps; do
+            docker buildx build -f packaging/Dockerfile --target "$role" --platform "$PLATFORMS" \
+              --output type=cacheonly dist/images
+            docker buildx build -f packaging/Dockerfile --target "$role" --platform linux/amd64 \
+              --load -t "local/$role:check" dist/images
+            docker run --rm --network none "local/$role:check" --version
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: verified-checksums
+          path: dist/rfrp_sha256_checksums.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [plan, verify]
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      packages: write
+    concurrency: publish-release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: verified-checksums
+          path: dist
+      - name: Verify downloaded files before publishing
+        run: |
+          (cd dist && sha256sum --check --strict rfrp_sha256_checksums.txt)
+          python3 -B packaging/release.py images
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Stage a release and publish versioned images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -B packaging/publish.py
+
+  obs:
+    needs: [plan, publish]
+    if: needs.plan.outputs.stable == 'true' && vars.OBS_ENABLED == 'true'
+    uses: ./.github/workflows/obs.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets:
+      OBS_USER: ${{ secrets.OBS_USER }}
+      OBS_PASSWORD: ${{ secrets.OBS_PASSWORD }}

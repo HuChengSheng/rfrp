@@ -9,6 +9,7 @@ publish = false
 identity-cli = ["dep:clap"]
 
 [dependencies]
+portable-atomic.workspace = true
 argon2 = "0.5"
 subtle = "2"
 gateway-core.workspace = true

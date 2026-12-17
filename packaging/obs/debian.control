@@ -1,0 +1,26 @@
+Source: rfrp
+Section: net
+Priority: optional
+Maintainer: rfrp contributors <10671852+HuChengSheng@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13), rustc (>= 1.95), cargo, g++, make, perl, cmake, pkg-config
+Standards-Version: 4.7.0
+Homepage: https://github.com/HuChengSheng/rfrp
+Rules-Requires-Root: no
+
+Package: rfrpc
+Architecture: amd64 arm64
+Depends: ${shlibs:Depends}, ${misc:Depends}, ca-certificates
+Description: rfrp tunnel client
+ Connect private services to a remote rfrp gateway.
+
+Package: rfrps
+Architecture: amd64 arm64
+Depends: ${shlibs:Depends}, ${misc:Depends}, ca-certificates
+Description: rfrp reverse proxy gateway
+ Accept tunnel clients and provide the embedded management console.
+
+Package: rfrp-backup
+Architecture: amd64 arm64
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: offline backup utility for rfrp
+ Back up and restore rfrp identities and configuration.

@@ -1,0 +1,55 @@
+"""Tag-only publisher. Upload archives to a draft before exposing versioned images."""
+import json
+import os
+import re
+import subprocess
+
+from release import OUT, matrix, required, run, version
+
+
+def gh_json(*args):
+    return json.loads(subprocess.check_output(["gh", *args], text=True))
+
+
+def main():
+    v = version()
+    tag = f"v{v}"
+    required(os.environ.get("GITHUB_EVENT_NAME") == "push" and
+             os.environ.get("GITHUB_REF") == f"refs/tags/{tag}", "Only a tag push can publish")
+    repo, sha = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"]
+    commit = gh_json("api", f"repos/{repo}/commits/{tag}")["sha"]
+    required(commit == sha, "The tag moved since this workflow started")
+    meta = matrix()
+    stable = meta["stable"] == "true"
+    images = [f"ghcr.io/{meta['owner']}/{role}" for role in ("rfrpc", "rfrps")]
+    assets = sorted(str(f) for f in OUT.iterdir() if f.is_file())
+    releases = gh_json("release", "list", "--limit", "100", "--json", "tagName,isDraft,isPrerelease")
+    existing = next((r for r in releases if r["tagName"] == tag), None)
+    latest = stable and all(
+        tuple(map(int, r["tagName"][1:].split("."))) <= tuple(map(int, v.split(".")))
+        for r in releases if not r["isDraft"] and not r["isPrerelease"]
+        and re.fullmatch(r"v\d+\.\d+\.\d+", r["tagName"]))
+    if existing is None:
+        notes = "## Container images\n\n" + "\n".join(f"- {img}:{v}" for img in images)
+        notes += f"\n\n[Platform and ABI notes](https://github.com/{repo}/blob/{tag}/docs/releases.md)"
+        run("gh", "release", "create", tag, "--draft", "--verify-tag", "--title", f"rfrp {tag}",
+            "--generate-notes", "--notes", notes, *([] if stable else ["--prerelease"]))
+    else:
+        required(existing["isDraft"], "Refusing to replace a published release")
+    run("gh", "release", "upload", tag, "--clobber", *assets)
+    for image in images:
+        role = image.rsplit("/", 1)[1]
+        run("docker", "buildx", "build", "--target", role, "--platform", meta["platforms"],
+            "--label", f"org.opencontainers.image.source=https://github.com/{repo}",
+            "--label", f"org.opencontainers.image.revision={sha}",
+            "--label", f"org.opencontainers.image.version={v}",
+            "--label", "org.opencontainers.image.licenses=MIT",
+            "-f", "packaging/Dockerfile", "-t", f"{image}:{v}", "--push", OUT / "images")
+    run("gh", "release", "edit", tag, "--draft=false", f"--latest={str(latest).lower()}")
+    if latest:
+        for image in images:
+            run("docker", "buildx", "imagetools", "create", "-t", f"{image}:latest", f"{image}:{v}")
+
+
+if __name__ == "__main__":
+    main()

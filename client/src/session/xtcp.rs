@@ -28,7 +28,7 @@ use tokio::{
     task::JoinSet,
     time::{sleep, timeout},
 };
-#[cfg(not(any(unix, all(windows, target_env = "gnu"))))]
+#[cfg(not(any(all(unix, target_has_atomic = "64"), all(windows, target_env = "gnu"))))]
 use tokio_rustls::rustls;
 use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 
@@ -1000,9 +1000,9 @@ pub(super) async fn provide(
 }
 
 enum Provider {
-    #[cfg(any(unix, all(windows, target_env = "gnu")))]
+    #[cfg(any(all(unix, target_has_atomic = "64"), all(windows, target_env = "gnu")))]
     Quic(s2n_quic::Connection),
-    #[cfg(not(any(unix, all(windows, target_env = "gnu"))))]
+    #[cfg(not(any(all(unix, target_has_atomic = "64"), all(windows, target_env = "gnu"))))]
     Quic(quinn::Connection),
     Kcp(kcp::Server),
 }
@@ -1011,7 +1011,7 @@ impl Provider {
     fn close_cause(&self, error: Option<&anyhow::Error>) -> &'static str {
         match self {
             Self::Kcp(conn) => conn.close_cause(),
-            #[cfg(any(unix, all(windows, target_env = "gnu")))]
+            #[cfg(any(all(unix, target_has_atomic = "64"), all(windows, target_env = "gnu")))]
             Self::Quic(conn) => {
                 if conn.query_event_context(|ctx: &quic_events::Close| ctx.idle).unwrap_or(false)
                     || matches!(error.and_then(|e| e.downcast_ref::<s2n_quic::connection::Error>()),
@@ -1019,7 +1019,7 @@ impl Provider {
                     "quic_idle_timeout"
                 } else if error.is_some() { "quic_error" } else { "quic_closed" }
             }
-            #[cfg(not(any(unix, all(windows, target_env = "gnu"))))]
+            #[cfg(not(any(all(unix, target_has_atomic = "64"), all(windows, target_env = "gnu"))))]
             Self::Quic(conn) => match conn.close_reason() {
                 Some(quinn::ConnectionError::TimedOut) => "quic_idle_timeout",
                 _ if error.is_some() => "quic_error",
@@ -1030,9 +1030,9 @@ impl Provider {
 
     async fn revoke(self) {
         match self {
-            #[cfg(any(unix, all(windows, target_env = "gnu")))]
+            #[cfg(any(all(unix, target_has_atomic = "64"), all(windows, target_env = "gnu")))]
             Self::Quic(conn) => conn.close(0u32.into()),
-            #[cfg(not(any(unix, all(windows, target_env = "gnu"))))]
+            #[cfg(not(any(all(unix, target_has_atomic = "64"), all(windows, target_env = "gnu"))))]
             Self::Quic(conn) => conn.close(0u8.into(), b"XTCP route withdrawn"),
             Self::Kcp(conn) => conn.revoke().await,
         }
@@ -1050,7 +1050,7 @@ impl Provider {
 
 // s2n maps an expired idle timer to a normal end of the incoming stream
 // list. Record the precise event on this connection, never on the listener.
-#[cfg(any(unix, all(windows, target_env = "gnu")))]
+#[cfg(any(all(unix, target_has_atomic = "64"), all(windows, target_env = "gnu")))]
 mod quic_events {
     use s2n_quic::provider::event::{events, Subscriber};
 
@@ -1072,7 +1072,7 @@ mod quic_events {
 
 // Official frpc 0.72.0 sends the UDP endpoint (including the port) as SNI.
 // s2n-tls accepts this on the dedicated single-certificate XTCP listener.
-#[cfg(any(unix, all(windows, target_env = "gnu")))]
+#[cfg(any(all(unix, target_has_atomic = "64"), all(windows, target_env = "gnu")))]
 async fn accept_peer(udp: UdpSocket, peer: SocketAddr, options: Options, seconds: Option<u32>) -> Result<s2n_quic::Connection> {
     use s2n_quic::provider::{io::tokio::Builder, tls::default::Server};
     udp.connect(peer).await?;
@@ -1109,14 +1109,14 @@ async fn accept_peer(udp: UdpSocket, peer: SocketAddr, options: Options, seconds
     Ok(conn)
 }
 
-#[cfg(any(unix, all(windows, target_env = "gnu")))]
+#[cfg(any(all(unix, target_has_atomic = "64"), all(windows, target_env = "gnu")))]
 async fn peer_stream(
     conn: &mut s2n_quic::Connection,
 ) -> Result<Option<s2n_quic::stream::BidirectionalStream>> {
     Ok(conn.accept_bidirectional_stream().await?)
 }
 
-#[cfg(not(any(unix, all(windows, target_env = "gnu"))))]
+#[cfg(not(any(all(unix, target_has_atomic = "64"), all(windows, target_env = "gnu"))))]
 async fn accept_peer(udp: UdpSocket, peer: SocketAddr, options: Options, seconds: Option<u32>) -> Result<quinn::Connection> {
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])?;
     let pk = rustls::pki_types::PrivatePkcs8KeyDer::from(cert.key_pair.serialize_der());
@@ -1145,7 +1145,7 @@ async fn accept_peer(udp: UdpSocket, peer: SocketAddr, options: Options, seconds
     Ok(conn)
 }
 
-#[cfg(not(any(unix, all(windows, target_env = "gnu"))))]
+#[cfg(not(any(all(unix, target_has_atomic = "64"), all(windows, target_env = "gnu"))))]
 async fn peer_stream(
     conn: &mut quinn::Connection,
 ) -> Result<Option<tokio::io::Join<quinn::RecvStream, quinn::SendStream>>> {
