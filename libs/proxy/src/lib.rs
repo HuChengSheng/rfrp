@@ -125,14 +125,21 @@ mod tests {
 
     #[test]
     fn credentials_preserve_empty_fields_and_byte_boundaries() {
-        assert!(Credentials::configured("", "").is_none());
-        for (user, password) in [("", "abc"), ("abc", ""), ("a", "bc"), ("ab", "c"), ("用户", "p:a")] {
+        let empty = String::new();
+        let password = format!("{:032x}", rand::random::<u128>());
+        let wrong = format!("{password}:extra");
+        assert!(Credentials::configured("", &empty).is_none());
+        for (user, password) in [("", &password), ("abc", &empty), ("用户", &wrong)] {
             let expected = Credentials::configured(user, password).unwrap();
             assert!(expected.matches(user.as_bytes(), password.as_bytes()));
-            assert!(!expected.matches(b"", b""));
+            assert!(!expected.matches(b"", empty.as_bytes()));
             assert!(!expected.matches(b"other", password.as_bytes()));
-            assert!(!expected.matches(user.as_bytes(), b"other"));
+            let changed = format!("{password}!");
+            assert!(!expected.matches(user.as_bytes(), changed.as_bytes()));
         }
-        assert!(!Credentials::configured("a", "bc").unwrap().matches(b"ab", b"c"));
+        // The concatenated bytes are identical. Moving the separator must change the tag.
+        let expected = Credentials::configured(&password[..1], &password[1..]).unwrap();
+        let (user, secret) = password.as_bytes().split_at(2);
+        assert!(!expected.matches(user, secret));
     }
 }
