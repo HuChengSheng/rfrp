@@ -119,8 +119,10 @@ pub(super) struct Accepted {
     pub stop: watch::Receiver<()>,
 }
 
+type IncomingVisitor = (Visitor, SocketAddr, Option<crate::ingress::Load>);
+
 impl Listener {
-    pub(super) fn poll_visitor(&mut self, cx:&mut TaskContext<'_>) -> Poll<Option<std::io::Result<(Visitor,SocketAddr,Option<crate::ingress::Load>)>>> {
+    pub(super) fn poll_visitor(&mut self, cx: &mut TaskContext<'_>) -> Poll<Option<std::io::Result<IncomingVisitor>>> {
         let mut load = None;
         let result = match self {
             Listener::Tcp(tcp) => std::task::ready!(tcp.socket().poll_accept(cx))

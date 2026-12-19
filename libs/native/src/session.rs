@@ -169,6 +169,7 @@ pub fn verify_server(config: &crate::config::ServerConfig) -> Result<()> {
 
 /// The owner of each guard is the corresponding live transport resource.
 /// Dropping a guard retires the matching management record.
+#[expect(clippy::too_many_arguments, reason = "observer callbacks extend the public event API through default methods")]
 pub trait Events: Send + Sync {
     fn session(&self, run: &str, agent: &str) -> Box<dyn Send>;
     fn session_with_pool(

@@ -331,7 +331,7 @@ async fn interruptible(service: impl std::future::Future<Output = Result<()>>) -
 
 #[cfg(feature = "standalone")]
 enum Prepared {
-    Native(rfrp_native::config::ClientConfig),
+    Native(Box<rfrp_native::config::ClientConfig>),
     Frp(Box<config::Config>, Option<tokio_rustls::TlsConnector>, PathBuf),
 }
 
@@ -358,7 +358,10 @@ async fn run_client(path: PathBuf, mode: Option<String>, options: ConfigOptions,
     let source = path.clone();
     let prepared = tokio::task::spawn_blocking(move || -> Result<Prepared> {
         match rfrp_config::select(mode.as_deref(), &source)? {
-            rfrp_config::Selection::Native(path) => Ok(Prepared::Native(rfrp_native::config::ClientConfig::load_with_policy(&path, options.exec)?)),
+            rfrp_config::Selection::Native(path) => {
+                let config = rfrp_native::config::ClientConfig::load_with_policy(&path, options.exec)?;
+                Ok(Prepared::Native(Box::new(config)))
+            }
             rfrp_config::Selection::Frp(path) => {
                 let mut config = config::Config::load(&path, options)?;
                 if let Some(store) = config.sources.as_ref().and_then(|s|s.path.as_deref()) {
@@ -380,7 +383,7 @@ async fn run_client(path: PathBuf, mode: Option<String>, options: ConfigOptions,
             }
             cfg.transport_tasks = shutdown;
             drop(startup);
-            return native_admin::run_ready(&path, cfg, None, signal).await;
+            return native_admin::run_ready(&path, *cfg, None, signal).await;
         }
         Prepared::Frp(mut config, connector, original) => {
             config.kcp_shutdown = shutdown;

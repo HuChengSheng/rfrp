@@ -34,14 +34,12 @@ pub(crate) fn definition(raw: &Value, kind: Kind, active: bool) -> Value {
     let typ = block["type"].as_str().unwrap_or_default().to_owned();
     if let Some(plugin) = block.get_mut("plugin").filter(|p| p.is_object()) {
         omit_empty_fields(plugin);
-        match plugin["type"].as_str() {
-            Some("https2http" | "https2https" | "http2http" | "http2https") => {
-                if active && matches!(plugin["type"].as_str(), Some("https2http" | "https2https")) {
-                    default_field(plugin, "enableHTTP2", true.into());
-                }
-                omit_empty_fields(object(plugin, "requestHeaders"));
+        let kind = plugin["type"].as_str();
+        if matches!(kind, Some("https2http" | "https2https" | "http2http" | "http2https")) {
+            if active && matches!(kind, Some("https2http" | "https2https")) {
+                default_field(plugin, "enableHTTP2", true.into());
             }
-            _ => {}
+            omit_empty_fields(object(plugin, "requestHeaders"));
         }
     } else { block["plugin"] = Value::Null; }
     if let Some(nat) = block.get_mut("natTraversal") { omit_empty_fields(nat); }

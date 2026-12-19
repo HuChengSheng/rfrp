@@ -32,9 +32,12 @@ pub(super) struct Indexes {
     ports_used: HashMap<String, usize>,
 }
 
-fn update<K: Eq + Hash, Q: Eq + Hash + ?Sized>(
-    index: &mut Index<K>, key: &Q, id: u64, opened: bool,
-) where K: std::borrow::Borrow<Q>, for<'a> &'a Q: Into<K> {
+fn update<K, Q>(index: &mut Index<K>, key: &Q, id: u64, opened: bool)
+where
+    K: Eq + Hash + std::borrow::Borrow<Q>,
+    Q: Eq + Hash + ?Sized,
+    for<'a> &'a Q: Into<K>,
+{
     if let Some(ids) = index.get_mut(key) {
         if opened {
             ids.insert(id);

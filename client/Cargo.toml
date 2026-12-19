@@ -64,7 +64,7 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 # Use Quinn where native AtomicU64 or the libc::max_align_t required by s2n-tls is unavailable.
 [target.'cfg(any(all(unix, target_has_atomic = "64", not(any(target_os = "openbsd", all(target_os = "freebsd", target_arch = "aarch64")))), all(windows, target_env = "gnu")))'.dependencies]
-s2n-quic = "1"
+s2n-quic = "1.93.0"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

@@ -25,7 +25,12 @@ defaults:
     shell: bash
 
 jobs:
+  quality:
+    if: github.event_name != 'push' || !github.event.deleted
+    uses: ./.github/workflows/ci.yml
+
   plan:
+    needs: quality
     if: >-
       (github.event_name == 'push' && !github.event.deleted) ||
       (github.event_name == 'workflow_dispatch' && (inputs.resume_tag == '' ||

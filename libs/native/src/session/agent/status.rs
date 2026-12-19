@@ -331,6 +331,7 @@ impl AgentStatus {
         self.0.state.lock().unwrap().phase = "registering";
     }
 
+    #[expect(clippy::too_many_arguments, reason = "publish the negotiated session and its status handles together at login")]
     pub(super) fn online(
         &self,
         agent: &Arc<super::Agent>,

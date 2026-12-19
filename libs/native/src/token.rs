@@ -30,7 +30,7 @@ pub fn validate(value: &str) -> Result<()> {
     );
     let bytes = value.as_bytes();
     let repeated = (1..=bytes.len() / 2)
-        .any(|n| bytes.len() % n == 0 && bytes[n..] == bytes[..bytes.len() - n]);
+        .any(|n| bytes.len().is_multiple_of(n) && bytes[n..] == bytes[..bytes.len() - n]);
     ensure!(!repeated && !value.chars().all(char::is_numeric),
         Hint("Connection Key cannot be all digits or a repeated pattern. Generate one with openssl rand -base64 32"));
     Ok(())

@@ -456,6 +456,7 @@ pub(crate) async fn relay_backend(
 }
 
 // Only the side whose idle timer fired sends FIN.
+#[expect(clippy::too_many_arguments, reason = "the shared packet loop takes separate socket, tunnel and per-flow policy inputs")]
 async fn relay_packets(
     mut input: Input<'_>,
     output: Output<'_>,

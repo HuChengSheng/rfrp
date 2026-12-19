@@ -23,9 +23,12 @@ pub fn normalize_store_entry(entry: &mut Value, visitor: bool) -> Result<()> {
     schema::store_entry(entry, visitor)
 }
 
+/// Proxies, visitors and any additional top-level fields in the Store.
+pub type StoreCollections = (Vec<Value>, Vec<Value>, serde_json::Map<String, Value>);
+
 /// Use the same Go field matching for the Store container as for its entries.
 /// Preserve unknown top-level members when another entry is saved.
-pub fn store_collections(doc: Value) -> Result<(Vec<Value>, Vec<Value>, serde_json::Map<String, Value>)> {
+pub fn store_collections(doc: Value) -> Result<StoreCollections> {
     let Value::Object(mut fields) = doc else { anyhow::bail!("expected Store object") };
     let mut take = |field: &str| -> Result<Vec<Value>> {
         let mut aliases = fields.keys().filter(|key| schema::matches_field(key, field));
@@ -211,21 +214,6 @@ pub fn trim_file_token(input: &[u8]) -> &[u8] {
     &rest[..rest.len() - (suffix.len() - suffix.trim_end().len())]
 }
 
-#[cfg(test)]
-mod tests {
-    use super::trim_file_token;
-
-    #[test]
-    fn file_token_trims_only_edge_whitespace() {
-        assert!(trim_file_token(b"").is_empty());
-        assert!(trim_file_token("\r\n\u{2003}\t".as_bytes()).is_empty());
-        assert_eq!(trim_file_token(b"  a b\r\n"), b"a b");
-        assert_eq!(trim_file_token(b" \xff \xfe "), b"\xff \xfe");
-        assert_eq!(trim_file_token(b"\xff "), b"\xff");
-        assert_eq!(trim_file_token(b" \xff"), b"\xff");
-    }
-}
-
 pub fn read_client_include<T: DeserializeOwned>(path: &Path, strict: bool) -> Result<T> {
     read_include_checked(path, strict, None)
 }
@@ -317,4 +305,19 @@ fn decode<T: DeserializeOwned>(source: String, path: &Path, role: Role, strict: 
     normalize(&mut value)?;
     serde_json::from_value(value)
         .map_err(|_| anyhow!("invalid YAML configuration fields in {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::trim_file_token;
+
+    #[test]
+    fn file_token_trims_only_edge_whitespace() {
+        assert!(trim_file_token(b"").is_empty());
+        assert!(trim_file_token("\r\n\u{2003}\t".as_bytes()).is_empty());
+        assert_eq!(trim_file_token(b"  a b\r\n"), b"a b");
+        assert_eq!(trim_file_token(b" \xff \xfe "), b"\xff \xfe");
+        assert_eq!(trim_file_token(b"\xff "), b"\xff");
+        assert_eq!(trim_file_token(b" \xff"), b"\xff");
+    }
 }

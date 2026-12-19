@@ -20,16 +20,22 @@ REPO = "https://github.com/HuChengSheng/rfrp"
 
 
 def check_consumers(folder):
-    for name in PACKAGES:
+    def check_tree(name, forbidden, *features):
         tree = subprocess.check_output(["cargo", "tree", "--locked", "-p", name,
-                                        "--edges", "normal", "--prefix", "none"], cwd=folder, text=True)
+                                        *features, "--edges", "normal", "--prefix", "none"], cwd=folder, text=True)
         deps = {line.split()[0] for line in tree.splitlines() if line.strip()}
-        forbidden = {"clap", "rfrp-management", "rfrpc", "rfrps"}
-        if name == "rfrp-server":
-            forbidden.update(("s2n-quic", "hickory-resolver", "ntlmclient"))
-        else:
-            forbidden.update(("rfrp-server", "russh"))
-        required(not deps.intersection(forbidden), f"{name} contains {deps.intersection(forbidden)}")
+        blocked = deps.intersection(forbidden)
+        required(not blocked, f"{' '.join([name, *features])} contains {sorted(blocked)}")
+
+    cli = {"clap", "rfrp-management", "rfrpc", "rfrps"}
+    client_only = {"s2n-quic", "ntlmclient"}
+    server_only = {"rfrp-server", "russh"}
+    check_tree("rfrp-client", cli | server_only)
+    check_tree("rfrp-server", cli | client_only)
+    # Both engines compile the shared DNS resolver. The server's in-process
+    # transport dependency on rfrp-client must still work without either engine.
+    check_tree("rfrp-client", cli | client_only | server_only | {"hickory-resolver"},
+               "--no-default-features")
     subprocess.run(["cargo", "test", "--locked", "--doc", "-p", "rfrp-client", "-p", "rfrp-server"],
                    cwd=folder, check=True)
     subprocess.run(["cargo", "build", "--locked", "--examples", "-p", "rfrp-client", "-p", "rfrp-server"],

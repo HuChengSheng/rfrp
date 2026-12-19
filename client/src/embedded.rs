@@ -156,7 +156,7 @@ impl Client {
             let (mut config, startup) = load(&path, None)?;
             if let Some(link) = link {
                 let identity = link.identity();
-                ensure!(config.user == &*identity.user && config.client_id == &*identity.client_id,
+                ensure!(config.user == *identity.user && config.client_id == *identity.client_id,
                     "virtual client identity mismatch");
                 ensure!(config.protocol() == "tcp" && config.transport.gateway_proxy.is_none()
                     && config.transport.connect_server_local_ip.is_empty(),

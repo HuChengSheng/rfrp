@@ -241,6 +241,30 @@ impl SshRequest {
     }
 }
 
+async fn relay_web(
+    stream: Inbound,
+    work: impl AsyncRead + AsyncWrite + Unpin,
+    progress: &codec::RelayProgress,
+) -> Result<()> {
+    match stream {
+        Inbound::Tcp(socket) => codec::relay_tcp(socket, work, progress, 32768, 32768).await,
+        Inbound::Http { socket, .. } => {
+            codec::relay_tcp(socket, work, progress, 32768, 32768).await
+        }
+        Inbound::Connect(pending) => {
+            codec::relay_tcp(pending.accept().await?, work, progress, 32768, 32768).await
+        }
+        Inbound::Tls(socket, prefix) => {
+            let (read, write) = socket.into_split();
+            let source = tokio::io::join(std::io::Cursor::new(prefix).chain(read), write);
+            codec::relay_tcp(source, work, progress, 32768, 32768).await
+        }
+        Inbound::TcpProbe { .. } => {
+            unreachable!("probe handled before forwarding")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,29 +313,5 @@ mod tests {
         assert!(!matches_bind("localhost", public));
         assert!(matches_bind("", public));
         assert!(!matches_bind("example.net", public));
-    }
-}
-
-async fn relay_web(
-    stream: Inbound,
-    work: impl AsyncRead + AsyncWrite + Unpin,
-    progress: &codec::RelayProgress,
-) -> Result<()> {
-    match stream {
-        Inbound::Tcp(socket) => codec::relay_tcp(socket, work, progress, 32768, 32768).await,
-        Inbound::Http { socket, .. } => {
-            codec::relay_tcp(socket, work, progress, 32768, 32768).await
-        }
-        Inbound::Connect(pending) => {
-            codec::relay_tcp(pending.accept().await?, work, progress, 32768, 32768).await
-        }
-        Inbound::Tls(socket, prefix) => {
-            let (read, write) = socket.into_split();
-            let source = tokio::io::join(std::io::Cursor::new(prefix).chain(read), write);
-            codec::relay_tcp(source, work, progress, 32768, 32768).await
-        }
-        Inbound::TcpProbe { .. } => {
-            unreachable!("probe handled before forwarding")
-        }
     }
 }

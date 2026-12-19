@@ -67,7 +67,7 @@ fn decode(packet: &[u8], use_advertised: bool) -> Result<Binding> {
     );
     let size = u16::from_be_bytes([packet[2], packet[3]]) as usize;
     ensure!(
-        size % 4 == 0 && packet.len() == 20 + size,
+        size.is_multiple_of(4) && packet.len() == 20 + size,
         "invalid STUN message size"
     );
     let mut attrs = &packet[20..];

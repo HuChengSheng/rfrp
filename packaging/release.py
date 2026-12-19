@@ -196,7 +196,7 @@ def package(name):
         for src, dst in LICENSES.items():
             (stage / dst).parent.mkdir(exist_ok=True)
             shutil.copyfile(src, stage / dst)
-        for doc in ["README.md", "README_zh.md"]:
+        for doc in ["README.md", "README_zh.md", "SECURITY.md", "SECURITY_zh.md"]:
             shutil.copyfile(doc, stage / doc)
         shutil.copytree("docs", stage / "docs")
         path = OUT / archive_name(name)

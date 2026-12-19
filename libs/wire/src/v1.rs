@@ -214,7 +214,7 @@ mod tests {
             buf.extend_from_slice(&((FRAME_LIMIT + 1) as u64).to_be_bytes());
             let err = receive(&mut Cursor::new(buf)).await.unwrap_err();
             assert!(err.to_string().contains("exceeds limit"));
-            assert!(receive(&mut Cursor::new([b'o'])).await.is_err());
+            assert!(receive(&mut Cursor::new(b"o")).await.is_err());
         });
     }
 

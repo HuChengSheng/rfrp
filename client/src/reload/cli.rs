@@ -197,31 +197,6 @@ fn parse(args: &[String]) -> Result<Parsed<'_>> {
     }))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn global_options_work_on_either_side_of_status() {
-        for line in [
-            "-c agent.toml st -n demo --mode=native",
-            "--mode=native --config=agent.toml status --name demo",
-            "st --mode native -c=agent.toml --name=demo",
-        ] {
-            let args: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
-            let Parsed::Run(cmd) = parse(&args).unwrap() else { panic!("{line}") };
-            assert!(cmd.query == Some(ReadQuery::Status));
-            assert_eq!(cmd.file, Some("agent.toml"));
-            assert_eq!(cmd.mode, Some("native"));
-            assert_eq!(cmd.name, Some("demo"));
-        }
-        for line in ["-c a st --config=b", "--mode=native st --mode frp", "--config= st"] {
-            let args: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
-            assert!(parse(&args).is_err(), "{line}");
-        }
-    }
-}
-
 fn native_grace(value: &str) -> Result<u32> {
     let hint = "--grace requires positive seconds or a duration such as 500ms, 30s or 2m";
     let millis = if !value.is_empty() && value.bytes().all(|c| c.is_ascii_digit()) {
@@ -547,4 +522,29 @@ fn print_status(groups: rfrp_management::Status, kind: Option<&str>, json_output
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn global_options_work_on_either_side_of_status() {
+        for line in [
+            "-c agent.toml st -n demo --mode=native",
+            "--mode=native --config=agent.toml status --name demo",
+            "st --mode native -c=agent.toml --name=demo",
+        ] {
+            let args: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
+            let Parsed::Run(cmd) = parse(&args).unwrap() else { panic!("{line}") };
+            assert!(cmd.query == Some(ReadQuery::Status));
+            assert_eq!(cmd.file, Some("agent.toml"));
+            assert_eq!(cmd.mode, Some("native"));
+            assert_eq!(cmd.name, Some("demo"));
+        }
+        for line in ["-c a st --config=b", "--mode=native st --mode frp", "--config= st"] {
+            let args: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
+            assert!(parse(&args).is_err(), "{line}");
+        }
+    }
 }

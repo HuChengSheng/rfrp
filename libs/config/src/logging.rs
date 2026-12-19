@@ -154,7 +154,7 @@ impl Log {
     pub fn event(&self, level: Level, args: fmt::Arguments<'_>) {
         self.enqueue(level, false, || {
             let mut text = Line(String::new());
-            if text.write_fmt(args).is_err() { text.0.push_str("…"); }
+            if text.write_fmt(args).is_err() { text.0.push('…'); }
             text.0
         })
     }
@@ -179,9 +179,37 @@ fn emit(file: &mut Option<daily::FileSink>, record: Record, keep: i64) -> io::Re
     } else {
         let mut console = io::stdout().lock();
         if record.color {
-            write!(console, "{}{}\x1b[0m\n", record.level.color(), plain.trim_end_matches('\n'))?;
+            writeln!(console, "{}{}\x1b[0m", record.level.color(), plain.trim_end_matches('\n'))?;
         } else { console.write_all(plain.as_bytes())?; }
         console.flush()
+    }
+}
+
+fn worker(receiver: Receiver<Record>, state: Arc<Stats>, mut file: Option<daily::FileSink>) {
+    let mut last_error = None;
+    loop {
+        let keep = state.keep.load(Ordering::Relaxed);
+        let result = match receiver.recv_timeout(Duration::from_secs(1)) {
+            Ok(record) => {
+                state.queued.fetch_sub(1, Ordering::Relaxed);
+                let lost = if record.rendered { 0 } else { state.lost.swap(0, Ordering::Relaxed) };
+                if lost > 0 {
+                    let notice = Record { time: record.time, level: Level::Warn, color: record.color, rendered: false,
+                        text: format!("log queue full: dropped {lost} records") };
+                    let _ = emit(&mut file, notice, keep);
+                }
+                emit(&mut file, record, keep)
+            }
+            Err(RecvTimeoutError::Timeout) => file.as_mut().map_or(Ok(()), |f| f.emit(keep, None)),
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        if let Err(err) = result {
+            state.errors.fetch_add(1, Ordering::Relaxed);
+            if last_error.is_none_or(|t: std::time::Instant| t.elapsed() >= Duration::from_secs(30)) {
+                let _ = writeln!(io::stderr(), "log writer failed: {err}");
+                last_error = Some(std::time::Instant::now());
+            }
+        }
     }
 }
 
@@ -217,33 +245,5 @@ mod tests {
         let last = records.last().unwrap();
         assert_eq!(last.level, Level::Warn);
         assert!(last.text.starts_with(r"line\n") && last.text.ends_with('…') && last.text.len() <= MAX_TEXT);
-    }
-}
-
-fn worker(receiver: Receiver<Record>, state: Arc<Stats>, mut file: Option<daily::FileSink>) {
-    let mut last_error = None;
-    loop {
-        let keep = state.keep.load(Ordering::Relaxed);
-        let result = match receiver.recv_timeout(Duration::from_secs(1)) {
-            Ok(record) => {
-                state.queued.fetch_sub(1, Ordering::Relaxed);
-                let lost = if record.rendered { 0 } else { state.lost.swap(0, Ordering::Relaxed) };
-                if lost > 0 {
-                    let notice = Record { time: record.time, level: Level::Warn, color: record.color, rendered: false,
-                        text: format!("log queue full: dropped {lost} records") };
-                    let _ = emit(&mut file, notice, keep);
-                }
-                emit(&mut file, record, keep)
-            }
-            Err(RecvTimeoutError::Timeout) => file.as_mut().map_or(Ok(()), |f| f.emit(keep, None)),
-            Err(RecvTimeoutError::Disconnected) => break,
-        };
-        if let Err(err) = result {
-            state.errors.fetch_add(1, Ordering::Relaxed);
-            if last_error.is_none_or(|t: std::time::Instant| t.elapsed() >= Duration::from_secs(30)) {
-                let _ = writeln!(io::stderr(), "log writer failed: {err}");
-                last_error = Some(std::time::Instant::now());
-            }
-        }
     }
 }

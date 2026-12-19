@@ -383,6 +383,7 @@ impl Directory {
             .position(|target| state.rules.authorized(target, visitor).is_none()))
     }
 
+    #[expect(clippy::too_many_arguments, reason = "dispatch binds the tunnel to its access lease and path policy in one operation")]
     pub fn dispatch(
         &self,
         target: Target,

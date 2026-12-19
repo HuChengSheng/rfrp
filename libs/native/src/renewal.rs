@@ -70,7 +70,7 @@ pub(super) fn verify_issuer(cert: &X509Certificate<'_>, ca: &[u8]) -> Result<()>
 
 fn decode(encoded: &str) -> Result<Vec<u8>> {
     ensure!(encoded.len() <= 8192, "device certificate delivery too large");
-    Ok(STANDARD.decode(encoded).context("invalid renewal encoding")?)
+    STANDARD.decode(encoded).context("invalid renewal encoding")
 }
 
 fn check_pair(old: &X509Certificate<'_>, next: &X509Certificate<'_>) -> Result<()> {

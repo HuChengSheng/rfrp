@@ -1,0 +1,34 @@
+name: Cargo Audit
+
+on:
+  schedule:
+    - cron: "23 2 * * 1" # Mondays at 02:23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check Cargo.lock against RustSec advisories
+        run: |
+          test -f Cargo.lock
+          test ! -L Cargo.lock
+          test -s Cargo.lock
+          docker run --rm -i --workdir /tmp \
+            --mount "type=bind,source=$PWD/Cargo.lock,target=/audit/Cargo.lock,readonly" \
+            rust:1.97.1-bookworm bash -euo pipefail <<'AUDIT'
+          version=0.23.0
+          archive="cargo-audit-x86_64-unknown-linux-gnu-v$version"
+          curl --fail --silent --show-error --location --proto '=https' --retry 3 --max-time 90 \
+            "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v$version/$archive.tgz" -o audit.tgz
+          echo "b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  audit.tgz" | sha256sum --check -
+          tar -xzf audit.tgz --strip-components=1 "$archive/cargo-audit"
+          ./cargo-audit audit --file /audit/Cargo.lock
+          AUDIT

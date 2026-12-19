@@ -32,7 +32,7 @@ fn parse_ip(host: &str) -> Result<IpAddr> {
         let ip = ip.parse().context("invalid scoped IPv6 address")?;
         return Ok(IpAddr::V6(ip));
     }
-    Ok(host.parse().context("invalid IP address in StartWorkConn")?)
+    host.parse().context("invalid IP address in StartWorkConn")
 }
 
 impl Version {

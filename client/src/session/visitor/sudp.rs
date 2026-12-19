@@ -56,6 +56,7 @@ fn reply_to(peers: &mut Peers, key: &Endpoint, stats: &VisitorStats) -> Option<S
     Some(*origin)
 }
 
+#[expect(clippy::too_many_arguments, reason = "the first SUDP packet borrows the receive buffer and transfers its existing source lease")]
 async fn forward(
     socket: &UdpSocket,
     work: WorkStream<Stream>,

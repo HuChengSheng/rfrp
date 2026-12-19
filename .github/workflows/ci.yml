@@ -1,0 +1,57 @@
+name: Rust CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+  pull_request:
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Checks to run
+        type: choice
+        options: [all, test, clippy]
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.suite || 'all' }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    container: rust:1.97.1-bookworm
+    timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /usr/local/cargo/registry/index
+            /usr/local/cargo/registry/cache
+            target/debug
+          key: rust-linux-amd64-1.97.1-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+      - name: Test the workspace and documentation
+        if: inputs.suite != 'clippy'
+        run: cargo test --workspace --locked
+      - name: Lint all workspace targets
+        if: inputs.suite != 'test'
+        run: |
+          rustup component add clippy
+          cargo clippy --workspace --all-targets --locked -- -D warnings

@@ -152,6 +152,7 @@ enum Incoming {
     Visitor(Stream, crate::stcp::Admission, Addresses),
 }
 
+#[expect(clippy::too_many_arguments, reason = "per-stream admission borrows session identity, visitor limits and authorization hooks")]
 async fn incoming_header(
     mut inbound: Inbound, run: &str, cfg: &Config, private: &crate::stcp::Listeners, user: &str,
     visitor_slots: &Arc<Semaphore>,
@@ -408,6 +409,7 @@ async fn run(
     Ok(())
 }
 
+#[expect(clippy::too_many_arguments, reason = "the control loop owns the admitted streams but borrows the session guard across handoff")]
 async fn serve(
     (stream, first): (Stream, First), mut incoming: mpsc::Receiver<Inbound>,
     cfg: &Config, services: Services, client_id: Arc<str>, stats: Arc<admin::SessionStats>,
@@ -555,11 +557,11 @@ async fn serve(
             Some(request) = accepted_tcp.recv() => {
                 // Reap completed tasks even when a burst wins the select repeatedly.
                 while tcp_flows.len() >= MAX_FLOWS && tcp_flows.try_join_next().is_some() {}
-                if tcp_flows.len() < MAX_FLOWS && !draining() && request.dial.alive.has_changed().is_ok() {
-                    if proxies.entries.get(&request.dial.name).is_some_and(|proxy|
-                        request.dial.registration.get().is_some_and(|r| r.id == proxy.active.id())) {
-                        tcp_flows.spawn(request.relay(control_owner.clone(), tcp_tls_mux));
-                    }
+                if tcp_flows.len() < MAX_FLOWS && !draining() && request.dial.alive.has_changed().is_ok()
+                    && proxies.entries.get(&request.dial.name).is_some_and(|proxy|
+                        request.dial.registration.get().is_some_and(|r| r.id == proxy.active.id()))
+                {
+                    tcp_flows.spawn(request.relay(control_owner.clone(), tcp_tls_mux));
                 }
             }
             Some(done) = tcp_flows.join_next(), if !tcp_flows.is_empty() => {

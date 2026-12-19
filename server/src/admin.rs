@@ -628,7 +628,7 @@ impl State {
             certificates: Arc::new(Certificates {
                 transport,
                 vhost,
-                web: web.and_then(|w| w.certificate.clone()),
+                web: web.and_then(|w| w.certificate),
                 metrics: metrics.and_then(|m| m.certificate().cloned()),
             }),
             ..Self::default()
@@ -745,6 +745,7 @@ impl State {
         }
         self.record(kind, entry, client_id.clone(), None)
     }
+    #[expect(clippy::too_many_arguments, reason = "session accounting records negotiated pool and transport values separately from the login request")]
     pub fn frp_session(&self, run_id: &str, client_id: &Arc<str>, pool_count: usize, pool_limit: i64, login: &Value,
                        format: frp_wire::session::Format, control_aead: Option<&str>, peer: SocketAddr,
                        ingress: crate::transport::Ingress) -> (Guard, Arc<SessionStats>) {
@@ -816,6 +817,7 @@ impl State {
         self.record_with_activity(Kind::Connection(binding.kind().into()),row,client.clone(),None,Activity::Traffic(progress,Default::default()))
     }
 
+    #[expect(clippy::too_many_arguments, reason = "registration records both the requested mapping and the effective listener, owner and traffic meter")]
     pub fn mapping(&self, run_id:&str, client_id: &Arc<str>, name:&str, port:Option<u16>, kind:ProxyType, domains:&[String], locations:&[String], http_policy:Option<Value>, group:&str, metas:&Value, annotations:Option<BTreeMap<String, String>>, transport:Value, request:&Value, user:&str, meter:Option<&dashboard::TrafficMeter>)->Guard{
         let mut entry=json!({"run_id":run_id,"name":name,"port":port,"domains":domains,"locations":locations,"transport":transport});
         if kind == ProxyType::Tcpmux { entry["multiplexer"]=json!("httpconnect"); }

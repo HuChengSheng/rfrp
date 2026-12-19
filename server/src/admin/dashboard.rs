@@ -166,6 +166,7 @@ impl History {
         }
     }
 
+    #[expect(clippy::too_many_arguments, reason = "history combines the assigned session identity and observed peer with the client's login fields")]
     pub(super) fn login(&mut self, id: u64, key: String, client: &str, run: &str, login: &Value, wire: &str, peer: SocketAddr) {
         let now = Utc::now().timestamp();
         let user = text(login, "user");
@@ -211,6 +212,7 @@ impl History {
         }
     }
 
+    #[expect(clippy::too_many_arguments, reason = "history pins the authenticated owner and assigned port independently of the proxy request")]
     pub(super) fn mapping(&mut self, id: u64, user: &str, client: &str, name: &str, port: Option<u16>, kind: ProxyType, req: &Value) -> u64 {
         self.observed_types.insert(kind.as_str());
         let now = Utc::now().timestamp();

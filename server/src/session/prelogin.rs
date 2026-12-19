@@ -69,6 +69,7 @@ pub(crate) async fn multiplexed(
 
 /// Non-multiplexed control, work and visitor sockets share the first frame
 /// decoder. Only a control login creates a session and a bounded queue.
+#[expect(clippy::too_many_arguments, reason = "only a login exchanges the handshake permit for session capacity, while other sockets route by security identity")]
 pub(crate) async fn independent(
     mut stream: Stream, endpoints: Addresses, security: Security, cfg: &Config,
     services: Services, ingress: Ingress, handshake: OwnedSemaphorePermit, capacity: Arc<Semaphore>,
@@ -166,7 +167,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn stalled_rejection_writes_are_bounded() {
         for format in [Format::V1, Format::V2Binary] {
-            for kind in [b'1', b's', b'3'] {
+            for kind in *b"1s3" {
                 let (_peer, server) = tokio::io::duplex(1);
                 let server: BoxedIo = Box::new(server);
                 let mut stream = Stream::Right(server.compat());

@@ -114,6 +114,10 @@ Native clients use [automatic Zstandard compression](docs/configuration.md#compr
 | Compare throughput, latency, CPU time and memory | [Benchmarks](docs/performance.md) · [CSV](docs/tcp-results.csv) |
 | Embed either endpoint in Rust | [Client SDK and examples](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/client/README.md) · [Server SDK and examples](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/server/README.md) · [rfrp-client](https://crates.io/crates/rfrp-client) · [rfrp-server](https://crates.io/crates/rfrp-server) |
 
+## Security
+
+See the [security policy](SECURITY.md) for supported versions and how to report a vulnerability privately.
+
 ## License
 
 rfrp is available under the [MIT License](LICENSE). The bundled frp reference retains its [Apache 2.0 license](docs/upstream/LICENSE).

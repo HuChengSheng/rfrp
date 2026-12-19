@@ -181,6 +181,7 @@ impl NativeListener {
     }
 }
 
+#[expect(clippy::large_enum_variant, reason = "avoid a heap allocation for each incoming QUIC handshake before admission")]
 enum Incoming {
     Tcp(TcpStream),
     Quic(quinn::Incoming),
@@ -440,6 +441,7 @@ impl Gateway {
         }
     }
 
+    #[expect(clippy::too_many_arguments, reason = "the control loop borrows the live lease, standby pool and relay tasks for one session")]
     async fn control(
         &self,
         wire: Wire,
@@ -534,15 +536,13 @@ impl Gateway {
                 result = &mut renewal, if !renewal.is_terminated() => {
                     send(&mut writer, &Message::OidcExpiry { expires: result? }).await?;
                 }
-                message = messages.next() => match {
-                    let Some(message) = message else { return Ok(()) };
-                    message?
-                } {
-                    Message::Pong {} => {}
-                    Message::Drain {} if phase == Phase::Serving => {
+                message = messages.next() => match message.transpose()? {
+                    None => return Ok(()),
+                    Some(Message::Pong {}) => {}
+                    Some(Message::Drain {}) if phase == Phase::Serving => {
                         phase = Phase::Withdrawing;
                     }
-                    Message::OidcRenew { token } => {
+                    Some(Message::OidcRenew { token }) => {
                         let session = oidc.context("unexpected OIDC renewal")?;
                         let now = tokio::time::Instant::now();
                         ensure!(renewal.is_terminated() && last_renewal.is_none_or(|at| now.duration_since(at) >= Duration::from_millis(500)),
@@ -550,21 +550,21 @@ impl Gateway {
                         last_renewal = Some(now);
                         renewal = session.renew(zeroize::Zeroizing::new(token)).boxed().fuse();
                     }
-                    Message::CheckedTcp {id,connected} => {
+                    Some(Message::CheckedTcp {id,connected}) => {
                         // An expired probe can finish after its client reconnects
                         // or its mapping is removed. Never reuse a probe ID.
                         if let Some(reply) = probes.remove(&id) {
                             let _ = reply.send(connected);
                         }
                     }
-                    Message::PoolLimitAck { revision } => {
+                    Some(Message::PoolLimitAck { revision }) => {
                         let change = limiting.take().context("unexpected pool limit acknowledgement")?;
                         ensure!(revision == change.revision, "wrong pool limit acknowledgement");
                         pool.confirm_limit(revision);
                         lease.gate.lock().unwrap().changing = false;
                         let _ = change.ack.send(());
                     }
-                    Message::Services { revision, mut services, compression, pool_count }
+                    Some(Message::Services { revision, mut services, compression, pool_count })
                         if phase == Phase::Serving && (dynamic_services || pool.dynamic()) && confirmation.is_none() => {
                         ensure!(revision > service_revision, "stale service revision");
                         Offer::resolve(&mut services, compression);
@@ -632,18 +632,18 @@ impl Gateway {
                             backend_reports: self.cfg.accept_backend_reports && offers.iter().any(|s| s.report_backend),
                         }).await?;
                     }
-                    Message::ServicesAck { revision } if confirmation.is_some() => {
+                    Some(Message::ServicesAck { revision }) if confirmation.is_some() => {
                         ensure!(revision == service_revision, "wrong service confirmation");
                         pool.confirm(revision);
                         self.cfg.logger.info("services_applied", Fields { revision: Some(revision), ..Fields::session(run) });
                         confirmation = None;
                     }
-                    Message::PortsAck { revision } => {
+                    Some(Message::PortsAck { revision }) => {
                         let (update, stops) = applying.take().context("unexpected port acknowledgement")?;
                         ensure!(revision == update.revision, "wrong port acknowledgement");
                         let _ = update.ack.send(stops);
                     }
-                    _ => bail!("unexpected client control message"),
+                    Some(_) => bail!("unexpected client control message"),
                 },
                 Some(change) = lease.limits.recv(), if dynamic_limit && limiting.is_none()
                     && applying.is_none() && confirmation.is_none() => {

@@ -114,6 +114,10 @@ rfrps conn -p 6000 -j
 | 对照吞吐、延迟、CPU 和内存 | [性能说明](docs/performance_zh.md) · [CSV 数据](docs/tcp-results.csv) |
 | 在 Rust 应用中嵌入客户端或网关 | [客户端 SDK 与示例](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/client/README_zh.md) · [服务端 SDK 与示例](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/server/README_zh.md) · [rfrp-client](https://crates.io/crates/rfrp-client) · [rfrp-server](https://crates.io/crates/rfrp-server) |
 
+## 安全
+
+请参阅[安全政策](SECURITY_zh.md)，了解受支持的版本和私下报告漏洞的方式。
+
 ## 许可证
 
 rfrp 使用 [MIT 许可证](LICENSE)。随附的 frp 使用说明保留其 [Apache 2.0 许可证](docs/upstream/LICENSE)。

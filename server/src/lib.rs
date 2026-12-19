@@ -178,6 +178,7 @@ async fn handle(
     handle_stream(stream, endpoints, acceptor, cfg, services, handshake, capacity, transport::Protocol::Tcp).await
 }
 
+#[expect(clippy::too_many_arguments, reason = "the stream handler takes ownership of the handshake permit separately from the session capacity")]
 async fn handle_stream(socket: impl frp_wire::websocket::TransportIo + 'static, endpoints: transport::Addresses,
     acceptor: TlsAcceptor, cfg: Arc<Config>, services: session::Services,
     handshake: tokio::sync::OwnedSemaphorePermit, capacity: Arc<Semaphore>,

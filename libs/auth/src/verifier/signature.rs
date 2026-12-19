@@ -108,13 +108,13 @@ impl Key {
                 (Some(SigningAlgorithm::Es512), PublicKey::P521(public))
             }
             ("EC", Some(curve @ ("P-256" | "P-384"))) => {
-                let (alg, width) = if curve == "P-256" {
+                let (alg, width): (_, usize) = if curve == "P-256" {
                     (Algorithm::ES256, 32)
                 } else {
                     (Algorithm::ES384, 48)
                 };
                 let (x, y) = (self.x?, self.y?);
-                let encoded_width = (width * 8 + 5) / 6;
+                let encoded_width = (width * 8).div_ceil(6);
                 if x.len() != encoded_width || y.len() != encoded_width {
                     return None;
                 }

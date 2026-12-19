@@ -47,6 +47,7 @@ impl Active {
         Ok(())
     }
 
+    #[expect(clippy::too_many_arguments, reason = "route updates borrow session handles and the exclusive control writer only during apply")]
     pub(super) async fn apply(&mut self, next: Arc<Routes>, config: &Config, run_id: &str,
                               open: &Opener, nat: &xtcp::Control, format: Format, writer: &mut ControlWriter) -> Result<()> {
         let order = crate::config::visitor_order(&next.visitors)?;
@@ -188,8 +189,8 @@ impl Active {
                     rewired.insert(name);
                     continue;
                 }
-                if !successor_replaced {
-                    if old == cfg || running.update_policy(old, cfg).await { continue; }
+                if !successor_replaced && (old == cfg || running.update_policy(old, cfg).await) {
+                    continue;
                 }
             }
             if let Some(mut visitor) = self.visitors.remove(name) {

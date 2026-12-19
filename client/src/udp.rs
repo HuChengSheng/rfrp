@@ -32,6 +32,7 @@ impl Report {
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "each UDP peer task owns its queue endpoints and source lease for the socket lifetime")]
 async fn peer_worker(
     target: SocketAddr,
     peer: Endpoint,
@@ -110,6 +111,7 @@ async fn peer_worker(
     Ok(())
 }
 
+#[expect(clippy::too_many_arguments, reason = "the UDP work stream pins backend and wire settings while sharing the provider budget")]
 pub async fn forward(
     work: frp_wire::work_v1::WorkStream<Stream>,
     target: SocketAddr,

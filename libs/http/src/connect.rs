@@ -31,13 +31,15 @@ pub fn basic(user: &[u8], password: &[u8]) -> Result<HeaderValue> {
     Ok(header)
 }
 
+type Challenge<'a> = dyn Fn(&hyper::HeaderMap) -> Result<HeaderValue> + Sync + 'a;
+
 pub async fn tunnel(
     socket: BoxedIo,
     host: &str,
     port: u16,
     user_agent: &'static str,
     initial: Option<HeaderValue>,
-    challenge: Option<&(dyn Fn(&hyper::HeaderMap) -> Result<HeaderValue> + Sync)>,
+    challenge: Option<&Challenge<'_>>,
 ) -> Result<BoxedIo> {
     let authority = match host.parse::<IpAddr>() {
         Ok(ip) => std::net::SocketAddr::new(ip, port).to_string(),

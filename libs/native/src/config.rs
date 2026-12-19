@@ -621,10 +621,11 @@ impl ServerConfig {
                 viewer.validate(&web.user, &web.password).map_err(|_| invalid("web.viewer",
                     "set nonempty web.viewer.user and web.viewer.password distinct from the main console credentials. Use a username without ':' or control characters"))?;
             }
-            if self.accept_backend_reports && (!web.user.is_empty() || !web.password.is_empty()) {
-                if web.user.trim().is_empty() || (web.password.trim().is_empty() && web.password_hash.is_none()) {
-                    return Err(invalid("accept_backend_reports", "native backend reports require both web.user and web.password or web.password_hash for authenticated Web access"));
-                }
+            if self.accept_backend_reports
+                && (!web.user.is_empty() || !web.password.is_empty())
+                && (web.user.trim().is_empty() || (web.password.trim().is_empty() && web.password_hash.is_none()))
+            {
+                return Err(invalid("accept_backend_reports", "native backend reports require both web.user and web.password or web.password_hash for authenticated Web access"));
             }
             for (field, file) in [("web.cert_file", &mut web.cert_file), ("web.key_file", &mut web.key_file)] {
                 if let Some(file) = file {
@@ -1369,6 +1370,8 @@ pub(crate) fn host(endpoint: &str) -> Result<&str> {
 
 fn default_local_status() -> bool { true }
 
+type TargetChanges = (Compression, usize, Vec<std::sync::Arc<Service>>, Vec<crate::private::Access>);
+
 impl ClientConfig {
     // Validate the candidate before comparing it with the running client.
     // Do not open a connection or execute a credential helper during a preview.
@@ -1414,14 +1417,12 @@ impl ClientConfig {
     /// Merge the selected root and its declared fragments with the reviewed Store snapshot.
     /// Plugin dependencies still require separate authorization at startup.
     pub(crate) fn target_changes(&self, file: &Path, canonical: &Path, active: &[std::sync::Arc<Service>],
-        store: Option<&store::Snapshot>)
-        -> Result<(Compression, usize, Vec<std::sync::Arc<Service>>, Vec<crate::private::Access>)> {
+        store: Option<&store::Snapshot>) -> Result<TargetChanges> {
         source::reload(file, canonical, |next| self.prepare_changes(next, file, active, store))
     }
 
     fn prepare_changes(&self, mut next: Self, file: &Path, active: &[std::sync::Arc<Service>],
-        store: Option<&store::Snapshot>)
-        -> Result<(Compression, usize, Vec<std::sync::Arc<Service>>, Vec<crate::private::Access>)> {
+        store: Option<&store::Snapshot>) -> Result<TargetChanges> {
         check_native(next.schema_version, next.mode.as_deref())?;
         if self.store_file != next.store_file { return Err(reload::restart("store_file")); }
         next.check_entry_counts()?;
@@ -1509,11 +1510,9 @@ impl ClientConfig {
             let current = active.iter().find(|a| a.name == b.name);
             let setting = checks.validate(&mut b, i, self.transport.encryption, self.auth.is_none() && self.tls.is_some(),
                 current.map(|s| s.as_ref()))?;
-            if !self.dynamic_services {
-                if active[i].name != b.name || active[i].port != b.port {
-                    return Err(anyhow::Error::new(Hint("start rfrpc with dynamic_services = true to change service names, order or ports"))
-                        .context(field(if active[i].name != b.name { "name" } else { "port" })));
-                }
+            if !self.dynamic_services && (active[i].name != b.name || active[i].port != b.port) {
+                return Err(anyhow::Error::new(Hint("start rfrpc with dynamic_services = true to change service names, order or ports"))
+                    .context(field(if active[i].name != b.name { "name" } else { "port" })));
             }
             let template = current.map(|s| s.as_ref()).or_else(||
                 self.services.iter().find(|s| i < file_services && !self.dynamic_plugins && s.name == b.name));

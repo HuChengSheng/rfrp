@@ -15,32 +15,6 @@ struct Entry {
     port: u16,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ssh_reservations_only_exclude_tcp() {
-        let cfg=ServerConfig::parse(std::path::Path::new("rfrps.toml"),r#"
-            [auth]
-            method="token"
-            token="sample-internal-test-key"
-            [ssh]
-            listen="127.0.0.1:2222"
-            host_key_file="host"
-            [[ssh.users]]
-            name="studio"
-            public_key_file="studio.pub"
-            ports=[6000]
-        "#).unwrap();
-        let allocator=Allocator::new(7443,&cfg);
-        for port in [2222,6000] {
-            assert!(allocator.reserved(ServiceKind::Tcp,port));
-            assert!(!allocator.reserved(ServiceKind::Udp,port));
-        }
-    }
-}
-
 impl Entry {
     fn matches(&self, owner: &str, offer: &Offer) -> bool {
         self.kind == offer.kind && self.owner == owner && self.name == offer.name
@@ -129,5 +103,31 @@ impl Allocator {
             }
         }
         bail!("no port available for automatic assignment")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ssh_reservations_only_exclude_tcp() {
+        let cfg=ServerConfig::parse(std::path::Path::new("rfrps.toml"),r#"
+            [auth]
+            method="token"
+            token="sample-internal-test-key"
+            [ssh]
+            listen="127.0.0.1:2222"
+            host_key_file="host"
+            [[ssh.users]]
+            name="studio"
+            public_key_file="studio.pub"
+            ports=[6000]
+        "#).unwrap();
+        let allocator=Allocator::new(7443,&cfg);
+        for port in [2222,6000] {
+            assert!(allocator.reserved(ServiceKind::Tcp,port));
+            assert!(!allocator.reserved(ServiceKind::Udp,port));
+        }
     }
 }

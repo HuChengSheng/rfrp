@@ -166,6 +166,7 @@ async fn caller_reset(socket: &TcpStream) -> std::io::Result<()> {
     }).await
 }
 
+#[expect(clippy::too_many_arguments, reason = "visitor setup borrows the route and its fallback separately from session transport and resource limits")]
 pub(super) fn start(config: &Config, routes: &crate::config::Routes, cfg: &Visitor, successor: Option<&Running>, run_id: &str,
                     opens: &Opener, nat: &super::xtcp::Control, format: frp_wire::session::Format,
                     capacity: Arc<Semaphore>, backends: &Arc<super::SessionProxies>,

@@ -155,88 +155,6 @@ fn accepts_ticket(ticket: &str, generation: u64) -> bool {
         prefix.parse::<u64>().ok() == Some(generation))
 }
 
-#[cfg(test)]
-mod port_tests {
-    use super::*;
-
-    #[test]
-    fn login_limit_counts_serialized_bytes_including_escapes() {
-        let cfg: ClientConfig = toml::from_str("server='localhost:7443'").unwrap();
-        let mut message = login(&cfg, &[], Compression::Auto, &cfg.access, 0);
-        let Message::Login { access, .. } = &mut message else { unreachable!() };
-        for i in 0..MAX_SERVICES {
-            access.push(crate::private::Target {
-                provider: "p".repeat(128),
-                service: format!("s{i}"),
-                protocol: crate::private::Protocol::Tcp,
-            });
-        }
-        let remaining = MAX_MESSAGE - serde_json::to_vec(&message).unwrap().len();
-        let Message::Login { access, .. } = &mut message else { unreachable!() };
-        // Exercise the byte limit independently of the 128-byte field constraint.
-        access[0].service.push_str(&"x".repeat(remaining));
-        assert_eq!(serde_json::to_vec(&message).unwrap().len(), MAX_MESSAGE);
-        check_login_size(&message).unwrap();
-        let Message::Login { access, .. } = &mut message else { unreachable!() };
-        access[0].service.replace_range(..1, "\\");
-        assert_eq!(serde_json::to_vec(&message).unwrap().len(), MAX_MESSAGE + 1);
-        assert!(check_login_size(&message).is_err());
-    }
-
-    #[test]
-    fn only_automatic_services_receive_one_nonzero_port_each() {
-        let service = |name: &str, port, kind| Offer {
-            direct: false,
-            name: name.into(), port, kind, assigned: None, https_input: None,
-            compression: Some(Compression::Auto), report_backend: false,
-            request_source: false,
-        };
-        let batch = [
-            service("private", 0, ServiceKind::Ptcp),
-            service("a", 0, ServiceKind::Tcp),
-            service("fixed", 6000, ServiceKind::Tcp),
-            service("b", 0, ServiceKind::Udp),
-        ];
-        for bad in [vec![], vec![6001], vec![0, 6000], vec![6000, 6001], vec![6001, 6002, 6003]] {
-            assert!(resolve_ports(&mut batch.clone(), bad, &[]).is_err());
-        }
-        let mut live = batch.clone();
-        assert_eq!(resolve_ports(&mut live, vec![6001, 6001], &[]).unwrap(), [0, 6001, 6000, 6001]);
-        assert_eq!(serde_json::to_value(&live).unwrap(), serde_json::to_value(&batch).unwrap());
-        assert!(resolve_ports(&mut batch.clone(), vec![6002, 6001], &live).is_err());
-        let mut unexpected = serde_json::to_value(&batch[1]).unwrap();
-        unexpected["assigned"] = 6000.into();
-        assert!(serde_json::from_value::<Offer>(unexpected).is_err());
-    }
-
-    #[test]
-    fn stale_assignment_cannot_claim_a_recreated_service() {
-        assert!(accepts_ticket("0:pending", 0));
-        assert!(!accepts_ticket("0:pending", 2));
-        assert!(accepts_ticket("2:fresh", 2));
-        for ticket in ["2:", "2", "unversioned", "x:pending", "1:late"] {
-            assert!(!accepts_ticket(ticket, 2));
-        }
-    }
-
-    #[test]
-    fn validate_dynamic_grants_and_default_frames() {
-        let ports: Vec<_> = (1..=64).collect();
-        assert_eq!(active_mask(&ports, &[64, 1]).unwrap(), (1 << 63) | 1);
-        assert_eq!(active_mask(&ports, &[]).unwrap(), 0);
-        assert!(active_mask(&ports, &[2, 2]).is_err());
-        assert!(active_mask(&ports, &[65]).is_err());
-        assert_eq!(active_mask(&[53, 80, 53], &[53]).unwrap(), 5);
-        assert_eq!(active_mask(&[0, 80, 0], &[]).unwrap(), 5);
-        assert_eq!(active_mask(&[0, 80, 0], &[80]).unwrap(), 7);
-        assert!(active_mask(&[0, 80], &[0]).is_err());
-        let login = Message::Login { version: VERSION, multiplex: false, services: vec![], access: vec![], dynamic_ports: false,
-            dynamic_services: false, pool_count: None, dynamic_pool_limit: false, compression: Compression::Auto, auto_renew_device: false };
-        assert_eq!(serde_json::to_value(login).unwrap(),
-                   serde_json::json!({"type":"login","version":VERSION,"services":[]}));
-    }
-}
-
 impl Agent {
     async fn dial(&self) -> Result<Wire> {
         let Some(streams) = &self.streams else { return Ok(self.connect_gateway().await?.0); };
@@ -767,6 +685,7 @@ impl Agent {
         }
     }
 
+    #[expect(clippy::too_many_arguments, reason = "a work ticket must retain the mapping and compression selected before a reload")]
     async fn forward(
         self: Arc<Self>,
         run: &str,
@@ -1099,5 +1018,87 @@ async fn run_client(config: Arc<ClientConfig>, status: Option<AgentStatus>, mut 
         }
         tokio::time::sleep(delay + Duration::from_millis(u64::from(rand::random::<u8>()))).await;
         delay = (delay * 2).min(Duration::from_secs(30));
+    }
+}
+
+#[cfg(test)]
+mod port_tests {
+    use super::*;
+
+    #[test]
+    fn login_limit_counts_serialized_bytes_including_escapes() {
+        let cfg: ClientConfig = toml::from_str("server='localhost:7443'").unwrap();
+        let mut message = login(&cfg, &[], Compression::Auto, &cfg.access, 0);
+        let Message::Login { access, .. } = &mut message else { unreachable!() };
+        for i in 0..MAX_SERVICES {
+            access.push(crate::private::Target {
+                provider: "p".repeat(128),
+                service: format!("s{i}"),
+                protocol: crate::private::Protocol::Tcp,
+            });
+        }
+        let remaining = MAX_MESSAGE - serde_json::to_vec(&message).unwrap().len();
+        let Message::Login { access, .. } = &mut message else { unreachable!() };
+        // Exercise the byte limit independently of the 128-byte field constraint.
+        access[0].service.push_str(&"x".repeat(remaining));
+        assert_eq!(serde_json::to_vec(&message).unwrap().len(), MAX_MESSAGE);
+        check_login_size(&message).unwrap();
+        let Message::Login { access, .. } = &mut message else { unreachable!() };
+        access[0].service.replace_range(..1, "\\");
+        assert_eq!(serde_json::to_vec(&message).unwrap().len(), MAX_MESSAGE + 1);
+        assert!(check_login_size(&message).is_err());
+    }
+
+    #[test]
+    fn only_automatic_services_receive_one_nonzero_port_each() {
+        let service = |name: &str, port, kind| Offer {
+            direct: false,
+            name: name.into(), port, kind, assigned: None, https_input: None,
+            compression: Some(Compression::Auto), report_backend: false,
+            request_source: false,
+        };
+        let batch = [
+            service("private", 0, ServiceKind::Ptcp),
+            service("a", 0, ServiceKind::Tcp),
+            service("fixed", 6000, ServiceKind::Tcp),
+            service("b", 0, ServiceKind::Udp),
+        ];
+        for bad in [vec![], vec![6001], vec![0, 6000], vec![6000, 6001], vec![6001, 6002, 6003]] {
+            assert!(resolve_ports(&mut batch.clone(), bad, &[]).is_err());
+        }
+        let mut live = batch.clone();
+        assert_eq!(resolve_ports(&mut live, vec![6001, 6001], &[]).unwrap(), [0, 6001, 6000, 6001]);
+        assert_eq!(serde_json::to_value(&live).unwrap(), serde_json::to_value(&batch).unwrap());
+        assert!(resolve_ports(&mut batch.clone(), vec![6002, 6001], &live).is_err());
+        let mut unexpected = serde_json::to_value(&batch[1]).unwrap();
+        unexpected["assigned"] = 6000.into();
+        assert!(serde_json::from_value::<Offer>(unexpected).is_err());
+    }
+
+    #[test]
+    fn stale_assignment_cannot_claim_a_recreated_service() {
+        assert!(accepts_ticket("0:pending", 0));
+        assert!(!accepts_ticket("0:pending", 2));
+        assert!(accepts_ticket("2:fresh", 2));
+        for ticket in ["2:", "2", "unversioned", "x:pending", "1:late"] {
+            assert!(!accepts_ticket(ticket, 2));
+        }
+    }
+
+    #[test]
+    fn validate_dynamic_grants_and_default_frames() {
+        let ports: Vec<_> = (1..=64).collect();
+        assert_eq!(active_mask(&ports, &[64, 1]).unwrap(), (1 << 63) | 1);
+        assert_eq!(active_mask(&ports, &[]).unwrap(), 0);
+        assert!(active_mask(&ports, &[2, 2]).is_err());
+        assert!(active_mask(&ports, &[65]).is_err());
+        assert_eq!(active_mask(&[53, 80, 53], &[53]).unwrap(), 5);
+        assert_eq!(active_mask(&[0, 80, 0], &[]).unwrap(), 5);
+        assert_eq!(active_mask(&[0, 80, 0], &[80]).unwrap(), 7);
+        assert!(active_mask(&[0, 80], &[0]).is_err());
+        let login = Message::Login { version: VERSION, multiplex: false, services: vec![], access: vec![], dynamic_ports: false,
+            dynamic_services: false, pool_count: None, dynamic_pool_limit: false, compression: Compression::Auto, auto_renew_device: false };
+        assert_eq!(serde_json::to_value(login).unwrap(),
+                   serde_json::json!({"type":"login","version":VERSION,"services":[]}));
     }
 }

@@ -203,6 +203,8 @@ fn offered(list: &Value, value: &str) -> bool {
         .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(value)))
 }
 
+pub type Control<S> = (Reader<ReadHalf<S>>, Writer<WriteHalf<S>>);
+
 pub struct Negotiation {
     pub format: Format,
     crypto: Option<(Algorithm, [u8; 32])>,
@@ -223,7 +225,7 @@ impl Negotiation {
         io: S,
         key: &[u8],
         client: bool,
-    ) -> Result<(Reader<ReadHalf<S>>, Writer<WriteHalf<S>>)> {
+    ) -> Result<Control<S>> {
         if self.format == Format::V1 {
             let (r, w) = v1::control(io, key);
             return Ok((Reader::Legacy(r), Writer::Legacy(w)));
@@ -242,10 +244,12 @@ impl Negotiation {
     }
 }
 
+#[expect(clippy::large_enum_variant, reason = "Keep the v1 cipher state inline for the lifetime of the control reader")]
 pub enum Reader<R> {
     Legacy(v1::ControlReader<R>),
     Protected(record::Reader<R>),
 }
+#[expect(clippy::large_enum_variant, reason = "Keep the v1 cipher state inline for the lifetime of the control writer")]
 pub enum Writer<W> {
     Legacy(v1::ControlWriter<W>),
     Protected(record::Writer<W>),

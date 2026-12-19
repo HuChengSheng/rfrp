@@ -101,37 +101,7 @@ async fn render_list(
     }).await.unwrap_or_else(|_| failure(StatusCode::INTERNAL_SERVER_ERROR, "dashboard query failed"))
 }
 
-#[cfg(test)]
-mod stats_lifecycle {
-    use super::*;
-
-    #[tokio::test]
-    async fn cancelled_request_keeps_its_render_slot_until_worker_exits() {
-        let slots = Arc::new(Semaphore::new(1));
-        let (started, active) = tokio::sync::oneshot::channel();
-        let (release, done) = std::sync::mpsc::channel();
-        let request = tokio::spawn({
-            let slots = slots.clone();
-            async move {
-                render_list(&slots, move || {
-                    started.send(()).unwrap();
-                    done.recv_timeout(Duration::from_secs(3)).unwrap();
-                    reply(StatusCode::OK, Bytes::new())
-                }).await
-            }
-        });
-        timeout(Duration::from_secs(2), active).await.unwrap().unwrap();
-        request.abort();
-        assert!(request.await.unwrap_err().is_cancelled());
-        assert_eq!(slots.available_permits(), 0);
-        let mut waiting = Box::pin(render_list(&slots, || reply(StatusCode::OK, Bytes::new())));
-        assert!(futures::poll!(&mut waiting).is_pending());
-        release.send(()).unwrap();
-        assert_eq!(timeout(Duration::from_secs(2), waiting).await.unwrap().status(), StatusCode::OK);
-        assert_eq!(slots.available_permits(), 1);
-    }
-}
-
+#[expect(clippy::too_many_arguments, reason = "request authorization uses per-connection addresses and TLS state alongside shared dashboard resources")]
 async fn handle(req: Request<Incoming>, state: &State, info: &Arc<Value>, auth: Option<&auth::Console>,
                 assets: Option<&DashboardAssets>,
                 local: SocketAddr, peer: std::net::IpAddr, secure: bool, slots: &Arc<Semaphore>, history: &console::Samples) -> Result<Reply, Infallible> {
@@ -378,5 +348,36 @@ pub async fn serve(web: Option<Listener>, state: State, info: Value) -> Result<(
             }
             Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod stats_lifecycle {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelled_request_keeps_its_render_slot_until_worker_exits() {
+        let slots = Arc::new(Semaphore::new(1));
+        let (started, active) = tokio::sync::oneshot::channel();
+        let (release, done) = std::sync::mpsc::channel();
+        let request = tokio::spawn({
+            let slots = slots.clone();
+            async move {
+                render_list(&slots, move || {
+                    started.send(()).unwrap();
+                    done.recv_timeout(Duration::from_secs(3)).unwrap();
+                    reply(StatusCode::OK, Bytes::new())
+                }).await
+            }
+        });
+        timeout(Duration::from_secs(2), active).await.unwrap().unwrap();
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        assert_eq!(slots.available_permits(), 0);
+        let mut waiting = Box::pin(render_list(&slots, || reply(StatusCode::OK, Bytes::new())));
+        assert!(futures::poll!(&mut waiting).is_pending());
+        release.send(()).unwrap();
+        assert_eq!(timeout(Duration::from_secs(2), waiting).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(slots.available_permits(), 1);
     }
 }
