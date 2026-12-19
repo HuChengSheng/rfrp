@@ -20,6 +20,7 @@ public_key_file = "studio.pub"
 site = 10080
 secure = 10443
 shell = 10022
+# With -R 10600:127.0.0.1:9000, the access client reaches TCP 9000 via SSH.
 private = 10600
 
 [[routes]]

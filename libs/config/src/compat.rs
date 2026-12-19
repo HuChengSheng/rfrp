@@ -186,8 +186,13 @@ impl<T> AuthConfig<T> {
 
     /// Offline verify stops after validation. Only a service startup calls this.
     pub async fn load_startup_token(&mut self) -> Result<()> {
-        if let Some(helper) = self.startup_exec.take() {
-            self.token = helper.read().await?;
+        self.load_startup_token_until(std::future::pending()).await
+    }
+
+    pub async fn load_startup_token_until(&mut self, stop: impl std::future::Future<Output = ()>) -> Result<()> {
+        if let Some(helper) = &self.startup_exec {
+            self.token = helper.read_until(stop).await?;
+            self.startup_exec = None;
         }
         Ok(())
     }

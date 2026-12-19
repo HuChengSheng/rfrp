@@ -1,8 +1,6 @@
 //! The kernel owns the connected subnet route. Each authenticated work stream
 //! owns an exact peer route inside that subnet for the lifetime of the stream.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use anyhow::Context;
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use ipnet::IpNet;
 use serde::Deserialize;
 use std::{collections::HashMap, net::IpAddr, sync::{Arc, Mutex}};
@@ -62,7 +60,6 @@ impl Controller {
         Ok(Arc::new(Self { device, network, routes: Table::default() }))
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub async fn pump(&self) -> Result<()> {
         let mut buf = [0; 65536];
         loop {
@@ -76,9 +73,6 @@ impl Controller {
             }
         }
     }
-
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    pub async fn pump(&self) -> Result<()> { anyhow::bail!("VirtualNet TUN unavailable") }
 
     pub async fn bridge(&self, work: impl AsyncRead + AsyncWrite + Unpin, peer: Option<IpAddr>) -> Result<()> {
         let (send, mut outgoing) = mpsc::channel::<Vec<u8>>(32);
@@ -98,7 +92,6 @@ impl Controller {
                     ensure!(r.owns(), "VirtualNet route superseded");
                     if src != r.peer { continue; }
                 } else { lease = Some(self.routes.claim(src, &send, false)?); }
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 ensure!(self.device.send(&packet).await? == size, "short VirtualNet TUN write");
             }
             #[allow(unreachable_code)] Ok::<(), anyhow::Error>(())

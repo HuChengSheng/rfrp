@@ -307,11 +307,15 @@ impl Account {
         .authorize(exec)
     }
 
-    pub(super) async fn resolve_command(&mut self, exec: ExecPolicy) -> Result<()> {
+    pub(super) async fn resolve_command(
+        &mut self,
+        exec: ExecPolicy,
+        stop: impl std::future::Future<Output = ()>,
+    ) -> Result<()> {
         if self.enabled() && self.command() {
             let bytes = Zeroizing::new(
                 self.helper(exec)?
-                    .read()
+                    .read_until(stop)
                     .await
                     .context("read token_command")?,
             );

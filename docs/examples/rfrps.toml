@@ -1,4 +1,6 @@
-# Native gateway for the current source. Generate connection.key before starting.
+# Native gateway for the current source. Generate connection.key once in a
+# private directory and use the same key on the client. See configuration.md.
+# Verify: rfrps verify -c rfrps.toml. Start: rfrps -c rfrps.toml.
 # This pair is safe for a single-host test. Use dedicated copies for deployment.
 schema_version = 1
 mode = "native"
@@ -13,10 +15,12 @@ method = "token"
 # Omit the direct method and token_file to run with named accounts only.
 # This token grants global access within the port policy below.
 token_file = "connection.key"
-# Grant only the ports you intend to publish. Ranges such as "6010-6015" are inclusive.
+# The policy covers both TCP and UDP. Ranges such as "6010-6015" are inclusive.
+# Preview policy edits with rfrps reload users --dry-run -j.
 allow_ports = ["6000"]
 
-# Optional named account on current source builds. Use an independent token.
+# Optional named account. Use an independent token. The effective grant is
+# the intersection of both allowlists. Set auth.name = "office" on the client.
 # [auth.users.office]
 # token_file = "office.token"
 # allow_ports = ["6000"]
@@ -62,7 +66,8 @@ format = "json"
 # enabled = true
 # listen = "127.0.0.1:9091"
 
-# Optional dashboard. Supply your own credentials before enabling it.
+# Optional dashboard. Set a unique password before enabling this section.
+# Keep it separate from the tunnel token. Without this section use rfrps status.
 # An address outside loopback also requires web.cert_file and web.key_file.
 # [web]
 # listen = "127.0.0.1:7500"

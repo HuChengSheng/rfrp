@@ -4,13 +4,13 @@
 
 在网关使用 **`rfrps.toml`**，在内网服务一侧使用 **`rfrpc.toml`**。客户端主动连接网关，网关监听已授权的业务端口。STCP、XTCP 及与官方 frp 对接请看 [frp 兼容配置](frp_zh.md)。
 
-**版本说明**　以下分片配置、环境变量、原生 UDP、PTCP、PUDP、VNET、SSH 反向转发、共享 HTTP/HTTPS 入口、TCPMUX、负载均衡、PROXY 协议、带宽限制、内置后端简写、Unix 套接字、TLS 转明文、自定义连接密钥、权限警告及控制台更新适用于当前源码。已发布的 v0.1.1 仅支持原生 TCP，UDP 需用兼容模式。请同时构建并更新两端。
+**版本说明**　以下示例适用于当前源码。网关和所有原生客户端请使用同一版本构建。v0.1.1 的原生模式仅支持 TCP，协议与当前版本不兼容，请同步升级原生通信各端。[frp 兼容模式](frp_zh.md)仍可单独使用。
 
-[分片与变量](#分片配置与环境变量) · [网关](#网关) · [SSH](#ssh-反向转发) · [客户端](#客户端) · [Store](#持久化动态映射) · [端口映射](#端口映射) · [私有服务](#私有-tcp-和-udp) · [虚拟网络](#虚拟网络) · [共享入口](#共享-http-和-https-端口) · [负载均衡](#负载均衡与健康检查) · [TCPMUX](#共享-tcp-入口) · [限速](#带宽限制) · [内置后端](#内置后端) · [传输](#传输) · [认证](#连接密钥与-tls) · [隧道账户](#隧道账户) · [设备授权](#设备授权) · [仪表盘](#管理页面与凭据) · [日志](#日志) · [重载](#重载)
+[分片与变量](#分片配置与环境变量) · [网关](#网关) · [SSH](#ssh-反向转发) · [客户端](#客户端) · [Store](#持久化动态映射) · [端口映射](#端口映射) · [私有服务](#私有-tcp-和-udp) · [虚拟网络](#虚拟网络) · [共享入口](#共享-http-和-https-端口) · [负载均衡](#负载均衡与健康检查) · [TCPMUX](#共享-tcp-入口) · [限速](#带宽限制) · [内置后端](#内置后端) · [传输](#传输) · [认证](#连接密钥与-tls) · [隧道账户](#隧道账户) · [混合认证](#token-与-mtls-混合示例) · [OIDC](#原生-oidc-和外部凭据命令) · [设备授权](#设备授权) · [仪表盘](#管理页面与凭据) · [Prometheus](#prometheus-指标) · [日志](#日志) · [重载](#重载)
 
 ## 运行示例
 
-自动生成配置请看[快速开始](../README_zh.md#快速开始)。手动配置时，将带英文注释的 [rfrps.toml](examples/rfrps.toml) 和 [rfrpc.toml](examples/rfrpc.toml) 放入**新建的私有目录**。这组示例仅供本机访问。下面的命令直接下载同一组文件。早期压缩包未附带的示例可从主分支获取。
+自动生成配置请看[快速开始](../README_zh.md#快速开始)。想同时试用 TCP 和 UDP，可运行[自带后端的本机演示](examples/README_zh.md#运行本机演示)。手动配置 TCP 时，优先使用与程序同一份源码中的 [rfrps.toml](examples/rfrps.toml) 和 [rfrpc.toml](examples/rfrpc.toml)。这组示例仅供本机访问。以下命令从主分支下载两份文件到**新建的私有目录**。
 
 ```sh
 mkdir -m 700 rfrp-local && cd rfrp-local
@@ -24,11 +24,13 @@ rfrps verify -c rfrps.toml
 rfrpc verify -c rfrpc.toml
 ```
 
-在该目录分终端运行以下命令。可以使用现有的 8080 HTTP 服务，也可按示例单独提供一个空目录。不要将存放密钥的目录用作网站根目录。
+在该目录分终端运行。若已有 8080 服务，可跳过第一个终端。使用示例后端时，转发请求应返回 `Hello through rfrp`。只提供 `public` 子目录的内容，避免暴露密钥。
 
 ```sh
 # Terminal 1. Skip if you already have an app on 8080.
-mkdir public && python3 -m http.server 8080 --bind 127.0.0.1 --directory public
+mkdir public
+printf 'Hello through rfrp\n' > public/index.html
+python3 -m http.server 8080 --bind 127.0.0.1 --directory public
 # Terminal 2
 rfrps -c rfrps.toml
 # Terminal 3
@@ -42,7 +44,7 @@ curl -fsS http://127.0.0.1:6000/
 
 ## 配置文件选择
 
-- `-c FILE` 加载已有文件。不带参数时，两端分别在工作目录查找与程序同名的 `.toml`、`.yaml`、`.yml` 或 `.json`。有多个候选文件时用 `-c` 选择。空文件、不可读文件和非法配置会导致启动失败。目录应归运行用户或 root 所有，且其他用户不可写。
+- `-c 文件` 或 `--config 文件` 指定已有配置。查询客户端状态时，`rfrpc -c client.toml st` 和 `rfrpc st -c client.toml` 等效。无参数时，程序在工作目录按自身名称查找 `.toml`、`.yaml`、`.yml` 或 `.json` 文件。发现多份配置需明确指定路径。空文件、不可读的文件或无效配置会阻止启动。请使用服务账户或 root 拥有的私有目录。
 - 没有配置时，网关首次运行生成 `rfrps.toml`。客户端执行 `rfrpc -s HOST -m 6000:8080`，注册成功后生成 `rfrpc.toml`。快捷覆盖和保存使用 TOML。原生配置使用 UTF-8，最大 4 MiB，拒绝未知字段。
 - 顶层字段必须放在第一个表头之前。表格中的 `auth.method` 指 `[auth]` 下的 `method`。每个 `[[services]]` 都开始一条新映射。凭据、证书和静态目录的相对路径从配置文件所在目录解析。日志路径从进程工作目录解析。
 
@@ -84,7 +86,7 @@ port = 18080
 target = { env = "RFRP_BACKEND" }
 ```
 
-在 [split 示例目录](examples/split/) 保留 `rules/` 子目录。示例包含[网关配置](examples/split/gateway.toml)和 [HTTP 路由](examples/split/rules/http.toml)。确认本机 8080 有可用的 HTTP 服务，在同一终端运行以下命令。最后一条命令请等客户端上线后再执行。
+复制[分片示例](examples/split/)，保留 `rules/` 目录。[网关](examples/split/gateway.toml)读取 [HTTP 路由](examples/split/rules/http.toml)，[客户端](examples/split/client.toml)读取[站点配置](examples/split/rules/site.toml)。先在本机 8080 端口启动 HTTP 服务，再在**同一终端**执行以下命令，让两个进程使用同一份临时密钥。
 
 ```sh
 export RFRP_KEY="$(openssl rand -base64 32)"
@@ -92,8 +94,16 @@ export RFRP_BACKEND=127.0.0.1:8080
 rfrps verify -c gateway.toml
 rfrpc verify -c client.toml
 rfrps -c gateway.toml &
+gateway_pid=$!
 rfrpc -c client.toml &
-curl -H 'Host: site.example.test' http://127.0.0.1:18080/
+client_pid=$!
+# Wait for registration, then check the route and the selected service.
+curl -fsS --retry 6 --retry-connrefused --retry-delay 1 -H 'Host: site.example.test' http://127.0.0.1:18080/
+rfrpc -c client.toml st -n site
+# Stop only this demo before trying the next one.
+kill "$client_pid" "$gateway_pid"
+wait "$client_pid" "$gateway_pid"
+unset RFRP_KEY RFRP_BACKEND
 ```
 
 `{ env = "变量名" }` 读取单个完整值，字符串中的 `${NAME}` 会原样保留。变量名用英文字母、数字和下划线，不能以数字开头，最多 128 字节。值须为非空、无控制字符的 UTF-8 文本，最长 4096 字节。端口变量写十进制数字。变量缺失或类型错误时校验失败。
@@ -109,11 +119,11 @@ curl -H 'Host: site.example.test' http://127.0.0.1:18080/
 
 连接密钥请使用专用的 `auth.token_env` 或 `auth.token_file`。普通字段可能出现在状态或日志里，切勿引用密钥。运行中的进程使用自己的环境，修改终端或容器的环境变量后需要重启。不要把变量值写进仓库。
 
-分片修改沿用[重载规则](#重载)。客户端可用 `rfrpc reload -c client.toml --dry-run` 预览，网关设备授权可用 `rfrps reload grants --dry-run`。配置错误时保留旧状态，在与服务相同的环境中执行 `verify -c 主文件` 获取详情。TOML 字段错误可定位到分片自身的行号和条目。可在已监听端口上[在线更新共享路由](#在线更新共享路由)。客户端可[重载私有访问入口](#重载私有访问入口)。
+分片修改沿用[重载规则](#重载)。客户端可用 `rfrpc reload -c client.toml --dry-run` 预览，网关设备授权可用 `rfrps reload grants --dry-run`。配置错误时保留旧状态，在与服务相同的环境中执行 `verify -c 主文件` 获取详情。TOML、JSON 和 YAML 都会定位分片及分片内的字段，能确定位置时同时显示行、列。可在已监听端口上[在线更新共享路由](#在线更新共享路由)。客户端可[重载私有访问入口](#重载私有访问入口)。
 
-客户端重载报错时，`includes[0]` 表示第一个分片。例如 `includes[0] at line 11, column 6 [services[1].port]` 指向该分片第二条服务的入口端口。通过 `count` 展开的服务会定位到原始声明。`Store services[0].port` 指 Store 中第一条服务的端口，可用 `rfrpc store ls` 核对它与文件映射是否冲突。JSON 和 YAML 字段错误可能只显示字段名。
+客户端重载报错时，`includes[0]` 表示第一个分片。例如 `includes[0] at line 11, column 6 [services[1].port]` 指向该分片第二条服务的入口端口。通过 `count` 展开的服务会定位到原始声明。`Store services[0].port` 指 Store 中第一条服务的端口，可用 `rfrpc store ls` 核对它与文件映射是否冲突。字段缺失时，可能显示其所在表的位置。
 
-`rfrp-backup` 格式 1 暂不支持分片配置。请将主文件、全部分片与所需凭据一并备份，并单独管理运行环境。
+[备份配置](usage_zh.md#linux-离线备份)时，请一并保存主文件、全部分片与所需凭据，保留相对路径结构。在新主机上还需恢复目录外的文件和环境变量。
 
 ## 网关
 
@@ -145,6 +155,7 @@ curl -H 'Host: site.example.test' http://127.0.0.1:18080/
 
 ```sh
 umask 077
+set -C
 openssl rand -base64 32 > connection.key
 ssh-keygen -t ed25519 -N '' -f gateway_ssh_key
 ssh-keygen -t ed25519 -N '' -f studio
@@ -171,8 +182,10 @@ ssh -NT -i ./studio -p 2222 -o IdentitiesOnly=yes \
 
 ```sh
 umask 077
+set -C
 openssl rand -base64 32 > laptop.key
 rfrps verify -c routes.toml
+rfrpc verify -c access.toml
 rfrps -c routes.toml
 ```
 
@@ -193,7 +206,7 @@ ssh -NT -i ./studio -p 2222 -o IdentitiesOnly=yes \
 | TCPMUX | 18081，`CONNECT shell.example.test:22` | 22 |
 | 私有 TCP | 仅允许 `laptop` 访问 `ssh:studio` 的 `private`，无公网业务端口 | 9000 |
 
-用 `curl -H 'Host: site.example.test' http://127.0.0.1:18080/` 验证 HTTP。私有访问端运行 `rfrpc -c access.toml`，再用应用连接 `127.0.0.1:16000`。分机时将 `laptop.key` 安全交给访问端，并调整连接地址。SSH 提供端仅需自己的 SSH 私钥及已验证的网关主机公钥。
+用 `curl -fsS -H 'Host: site.example.test' http://127.0.0.1:18080/` 检查公开路由。测试私有访问时保留 `-R 10600:127.0.0.1:9000`，在 SSH 客户端的 TCP 9000 端口运行服务，在 laptop 上执行 `rfrpc -c access.toml`。如果转发 HTTP，在 laptop 上执行 `curl -fsS http://127.0.0.1:16000/`。分机部署请调整地址，只向网关和 laptop 分发 `laptop.key`。提供端仅需自己的 SSH 私钥和已核实的网关主机公钥。
 
 私有访问端通过 TLS 1.3 连接网关，网关通过已有 SSH 通道转发。标准 OpenSSH 不参与 rfrp 的局域网探测、打洞或 QUIC 对端认证，所以 `path = "auto"` 直接中转，`rfrpc info` 记录 `ssh_relay_only`。`"relay"` 显式指定中转。`"direct"` 禁止中转，因此配置检查会拒绝该组合。需要直连时，请在提供端运行 `rfrpc`，按[私有 TCP 直连](#可选的私有-tcp-直连)配置两端和网关。两段加密都在网关终止，需要端到端保密时请使用应用层加密。
 
@@ -228,10 +241,10 @@ ssh -NT -i ./studio -p 2222 -o IdentitiesOnly=yes \
 | `store_file` | 未设置 | 启用[动态映射持久化](#持久化动态映射)，需开启 `dynamic_services`。路径相对于主配置。 |
 | `dynamic_backends` | `false` | 依赖 `local_reload`。允许更新后端类型、凭据和参数。新增服务同时开启 `dynamic_services`。也可用 `dynamic_plugins`，两者选一。 |
 | `dynamic_pool` | `false` | 依赖 `local_reload`。允许客户端重载预热连接请求数。 |
-| `dynamic_pool_limit` | `false` | 接受网关在线调整预热上限，所有在线客户端都需开启。 |
+| `dynamic_pool_limit` | `false` | 接受网关在线调整连接池上限。仍在接收新请求的客户端都需要开启。 |
 | `dynamic_ports` | `false` | 开启后未授权端口进入暂停状态。默认未授权的固定端口会使整批注册失败。恢复设备授权可重新启用对应端口。自动分配使用 `services.port = 0`。 |
 | `reload_ca_on_reconnect` | `false` | 仅双向 TLS。重新登录前重读 CA 文件，读取失败则稍后重试。 |
-| `auto_renew_device` | `false` | 仅双向 TLS。接收并安装经验证的新设备证书后重连，需要可写的证书位置。 |
+| `auto_renew_device` | `false` | 仅适用于独立或具名 mTLS 账户。用 `tls.ca_file` 指定可信的签发 CA，确保证书所在目录可写。安装经验证的新设备证书后客户端会重连。 |
 | `services` | `[]` | 每个会话最多 64 条映射。空列表不开放业务端口。 |
 | `access` | `[]` | 在本机回环地址访问授权的 PTCP 或 PUDP 服务，或连接虚拟网络对端。 |
 | `vnet.address` | 未设置 | 本机虚拟地址及前缀。仅 VNET 使用。 |
@@ -304,13 +317,15 @@ path = "auto"
 | `services.listen` | 公开映射与 `port` 二选一 | `":6000"` 申请网关的 6000 端口。监听 IP 由 `proxy_bind` 决定。 |
 | `services.port` | 与 `listen` 同义 | 指定 1–65535 中已授权的端口，独占 TCP 或 UDP 入口也可填 `0` 自动申请。TCP 和 UDP 可以使用同一个端口号。私有服务省略这两个字段。 |
 | `services.count` | 省略 | [连续端口映射](#连续端口映射)。仅独占 TCP/UDP，每个会话展开后合计最多 64 条。 |
-| `services.target` | VNET 省略 | 可达的 `主机:端口`、`http://主机:端口`、`https://主机:端口` 或 `unix:/路径`。IPv6 使用方括号。HTTP 地址不带用户、路径和查询参数。UDP 只接受 `主机:端口`。 |
+| `services.target` | VNET、静态文件和正向代理省略 | 可达的 `主机:端口`、`http://主机:端口`、`https://主机:端口` 或 `unix:/路径`。IPv6 使用方括号。HTTP 地址不带用户、路径和查询参数。UDP 只接受 `主机:端口`。 |
 | `services.cert_file`、`services.key_file` | 无 | 由客户端解密访问者 TLS 时同时提供 PEM 证书链和私钥。 |
 | `services.ca_file` | 系统信任根 | 仅用于验证 `https://` 后端的自定义 PEM 根证书。 |
 | `services.compression` | 继承 | `"auto"`、`"on"` 或 `"off"`。显式填写会覆盖客户端默认值。 |
 | `services.bandwidth_limit` | 不限速 | 该服务所有连接的双向共享额度，如 `"2 MiB/s"`。 |
 | `services.proxy_protocol` | 关闭 | 向支持 [PROXY 协议](#向后端传递来源地址)的后端传递来源地址。 |
 | `services.report_backend` | `false` | 仅直接 TCP 或 UDP 目标，要求双向 TLS 设备授权及网关开启 `accept_backend_reports`。可能暴露内网地址。 |
+| `services.direct` | `false` | 允许[私有 TCP](#可选的私有-tcp-直连) 或[虚拟网络](#虚拟网络)直连，网关规则也必须允许。 |
+| `services.peer` | 仅 VNET | 必填，对端的虚拟 IP，不含子网前缀。对端客户端必须使用该地址。 |
 | `services.http`、`services.files`、`services.forward` | 无 | 可选 HTTP 设置、静态文件或正向代理，三选一。原有 `[services.plugin]` 写法仍可单独使用。 |
 
 ### 连续端口映射
@@ -426,13 +441,42 @@ rfrpc -c provider.toml
 rfrpc -c access.toml
 
 # An existing HTTP app on the provider's 127.0.0.1:8080 is enough for this check.
-curl http://127.0.0.1:16000/
+curl -fsS http://127.0.0.1:16000/
 rfrpc st -c access.toml -t ptcp
 rfrps proxies -t pudp
+# Shows active flows only. A short HTTP request may have finished already.
 rfrps conn -t ptcp -j
 ```
 
-UDP 示例还需在提供端运行监听 UDP 8080 的服务，访问端的应用向 `127.0.0.1:16000` 发送数据报。每个来源独立转发，支持空包和最大 65,507 字节的数据报。空闲 30 秒后回收。PTCP 支持半关闭。
+TCP 和 UDP 可以同时使用 8080 端口。验证 PUDP 时，在提供端运行第一段命令，在访问端运行第二段命令。如果已有 UDP 回显服务监听 8080 端口，跳过第一段即可。
+
+```sh
+# Provider. Start this one-shot UDP echo service next to the HTTP app.
+python3 - <<'PY'
+import socket
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.settimeout(60)
+    sock.bind(("127.0.0.1", 8080))
+    data, peer = sock.recvfrom(65535)
+    sock.sendto(data, peer)
+PY
+```
+
+```sh
+# Access client. Run within 60 seconds and check the returned bytes.
+python3 - <<'PY'
+import socket
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.settimeout(5)
+    sock.connect(("127.0.0.1", 16000))
+    sock.send(b"rfrp UDP")
+    if sock.recv(65535) != b"rfrp UDP":
+        raise SystemExit("Unexpected UDP response")
+    print("UDP round trip OK")
+PY
+```
+
+每个 UDP 来源使用独立的关联，空闲超时为 30 秒，支持空数据报和最大 65,507 字节的载荷。PTCP 保留 TCP 半关闭语义。
 
 两个客户端分别决定自己到网关这一段的[压缩策略](#压缩)。例如，访问端使用 `auto`，提供端为服务设置 `off`，网关会将收到的压缩帧解压后转发给提供端，并按 `auto` 处理返回访问端的数据。两段策略相同时，网关可直接转发原帧。PTCP 直连后，两端都按访问端的策略收发。直连失败回退中转时，两段各自沿用原策略。PUDP 始终中转。
 
@@ -498,7 +542,7 @@ rfrpc info -c access.toml -j
 
 多网卡无需额外开关。配置 `transport.source_ip` 后只使用该源地址，实际出口取决于系统路由。网关和授权对端可能获知部分内网地址或映射地址。需要避免交换地址时，选择 `path = "relay"`。网关的直连协商总时限为 8 秒。控制流损坏或协商超时会关闭本次请求。
 
-**升级提示**　此功能改变了开发版原生直连的协商报文。请将网关、提供端和访问端更新到同一构建。分步升级时可先将访问端切到 `relay`，三端更新完毕后再恢复 `auto` 或 `direct`。显式 frp 模式不受影响。
+**升级提示**　网关、提供端和访问端请使用同一版本的原生程序。指定 `relay` 可以跳过直连探测，仍然要求各端原生协议兼容。
 
 在访问端执行 `rfrpc info -c access.toml -j` 查看 `access[].routing`。完成选路后，`last_path` 显示 `lan`（局域网直连）、`direct`（映射直连）、`relay`（中转）或 `refused`（拒绝）。`direct` 总数包含 `lan`，主动选择仅中转不会增加 `fallback`。`last_failure` 可区分 `disabled`（未启用）、`mapping_changed`（映射变化）、`discovery`（观测失败）、`handshake`（握手失败）、`address_family`（地址族不匹配）和 `cooldown`（冷却中）。网关只统计实际中转的业务流量，提供端统计已完成的传输，包含直连流量。
 
@@ -511,7 +555,7 @@ rfrpc info -c access.toml -j
 1. 按[私有 TCP 和 UDP](#私有-tcp-和-udp) 的步骤生成 `studio.key` 和 `laptop.key`。网关保存两份密钥，每个客户端只保存自己的密钥。
 2. 分别复制下表中的三份示例，将所需密钥放在对应配置旁。修改**两个客户端**的 `gateway.example.net`，选择与网关、本机网卡和现有路由均不重叠的网段。
 3. 分别执行 `rfrps verify -c gateway.toml`、`rfrpc verify -c provider.toml` 和 `rfrpc verify -c access.toml`。离线检查不会创建网卡。检查通过后，去掉 `verify` 启动对应进程。
-4. 执行 `rfrpc info -c access.toml -j` 查看 `vnet.online_peers` 和 `vnet.peer_errors`。在 laptop 上访问 `10.223.189.1` 的服务，studio 也能主动访问 `10.223.189.2`。在网关执行 `rfrps conn -t vnet` 查看链路归属。
+4. 运行 `rfrpc info -c access.toml -j`，查看 `vnet.online_peers` 和 `vnet.peer_errors`。若防火墙允许 ICMP，在 laptop 执行 `ping -c 3 10.223.189.1`，在 studio 执行 `ping -c 3 10.223.189.2`。否则访问绑定到对端虚拟地址的业务服务。网关上用 `rfrps conn -t vnet` 查看归属。
 
 | 文件 | 配置 |
 |---|---|
@@ -1087,15 +1131,16 @@ compression = "auto"
 |---|---|---|
 | `auth.name` | 仅客户端 | 精确选择一个账户，省略表示请求全局授权。 |
 | `auth.method` | 有 Token 凭据时默认 `token` | 可选 `token`、`mtls` 或 `oidc`。Token 的四种来源只选一种。 |
-| `auth.token_file` | 密钥文件 | `"connection.key"`。普通文件内仅放一行密钥，末尾可有 LF 或 CRLF，不能用符号链接。 |
+| `auth.token_file` | 密钥文件 | `"connection.key"`。普通文件内仅放一行密钥，末尾可有 LF 或 CRLF，不能用符号链接。客户端重连时重新读取。网关通过 `rfrps reload users` 应用变更。 |
 | `auth.token` | 内联密钥 | 直接填写网关生成的连接密钥。此时整份配置都需保密。 |
 | `auth.token_env` | 环境变量 | `"RFRP_KEY"`。配置中只填变量名，变量值须满足下方连接密钥规则。 |
 | `auth.token_command` | 外部命令 | 用数组填写程序绝对路径和参数。必须显式授权。 |
 | `auth.allow_ports` | 仅网关，`["1024-65535"]` | 最多 1024 个字符串，例如 `["6000", "6010-6015"]`。端口 1–65535，范围含两端。`[]` 拒绝公开端口。控制端口、已启用的管理页和监控端口保留，还需确保业务端口未被占用。 |
 | `auth.users.NAME` | 仅网关 | 最多 1024 个具名账户，凭据字段与全局授权相同。已启用的账户之间不能共用密钥、证书指纹或 OIDC 主体。 |
-| `enabled` | 网关账户，默认 `true` | 设为 `false` 禁用该账户。 |
+| `enabled` | 网关账户，默认 `true` | 设为 `false` 可禁用此账户。`[auth]` 下的 `enabled` 只控制全局授权，具名账户各自设置。 |
 | `allow_ports` | 具名账户默认继承全局 | 取该列表与 `auth.allow_ports` 的交集，忽略超出部分并警告。交集为空或填写 `[]` 时仍可登录，但不允许公开映射。私有访问仍需额外授权。 |
 | `cert_file`、`fingerprint` | 网关的 mTLS 账户 | 客户端的一张公开 PEM 叶证书或其 SHA-256 指纹，二选一。 |
+| `previous_fingerprint`、`previous_der`、`renewal_der` | 具名 mTLS 账户 | `rfrps id renew-device` 成组生成的临时交付字段。参见[账户证书续期](#token-与-mtls-混合示例)。 |
 | `auth.cert_file`、`auth.key_file` | mTLS 账户客户端 | 客户端证书链与私钥。 |
 | `subject` | 网关的 OIDC 账户 | 配置的签发者下唯一的签名主体 `sub`。 |
 | `tls.mode` | 账户自备证书时填 `"file"` | Token 自动证书时两端省略整个 `[tls]`。独立 mTLS 设备授权省略 `mode`。 |
@@ -1164,13 +1209,13 @@ allow_ports = []
 
 在私有目录分别运行 `openssl rand -base64 32 > office.token` 和 `openssl rand -base64 32 > home.token`，每个客户端只接收自己的密钥。自动 TLS 下运行 `rfrpc -s gateway.example.net --user office --key-file office.token -m 6000:8080`。首次注册成功后保存 `auth.name`、密钥文件路径和映射。省略 `--user` 时复用已有配置。首次连接时若未配置账户名，客户端会请求全局授权。本例未设置全局凭据，因此会拒绝该请求。
 
-- **全局授权**使用 `[auth]` 下直接配置的凭据。单独设置 `allow_ports` 只限定可用端口，不开启全局授权。
+- **全局授权**使用 `[auth]` 下直接配置的凭据。单独设置 `allow_ports` 只限定可用端口，不开启全局授权。 启动时需要提供凭据或配置具名账户。如果暂不允许任何账户接入，可只在 `[auth]` 下设置 `enabled = false`。
 - **具名授权**使用 `[auth.users.NAME]` 中的独立凭据。客户端填写 `auth.name` 后，只验证指定账户，认证失败不会回退到全局授权。名称区分大小写，允许 1–64 个 ASCII 字母、数字、点、下划线或连字符。TOML 中含点的名称需加引号。
 - 自动 TLS 在证明密钥时已经使用账户名，请选用非敏感别名。需要在发送账户名之前验证网关时，请配置可信证书。
 - 账户之间权限隔离。同一账户可连接多台实例 ID 不同的设备。共享路由使用 `user`，私有规则填写账户名。复用旧账户名前请先核对引用它的授权。
-- 混合入口参见[网关](examples/accounts/rfrps.toml)、[office 证书客户端](examples/accounts/office.toml)和 [home 密钥客户端](examples/accounts/home.toml)。两个客户端都要验证网关。网关仅持有 office 的公开叶证书，也可用 `fingerprint` 替代该账户的 `cert_file`。执行 `openssl x509 -in office.crt -noout -fingerprint -sha256`，只复制等号后的值。`office.key` 留在客户端。更换客户端证书时同步更新网关的绑定。
+- 若各账户需要不同的认证方式，参见 [Token 与 mTLS 混合示例](#token-与-mtls-混合示例)。
 
-禁用账户时把对应网关表的内容改为 `enabled = false`。轮换密钥时分别部署新的独立凭据，应用网关变更并重启客户端。提交前核对 `data.changes` 和 `retiredSessions`。
+禁用账户时把对应网关表的内容改为 `enabled = false`。轮换文件密钥时，先将新的独立密钥部署到对应客户端和网关，再重载网关用户。密钥变更会断开旧会话，客户端重连时重新读取文件。使用内联、环境变量或命令凭据的客户端需重启。提交前核对 `data.changes` 和 `retiredSessions`。
 
 ```sh
 rfrps get users
@@ -1190,16 +1235,59 @@ rfrps info -j
 
 `rfrps users --user=` 查询全局授权，其 JSON 记录为 `user: null`。账户列表和会话详情最多显示 64 段有效端口范围，`allow_ports_truncated` 表示是否截断。网关仍执行完整范围。客户端详情、映射与事件页显示登录时确认的账户和认证方式。
 
-**为账户签发证书**　按[设备签发流程](#设备授权)操作，在 `rfrps id issue` 上增加 `--user`，并指定 `--name office`。将生成的 `grant.toml` 中的 `[auth.users.office]` 表放入网关配置。客户端在 `[auth]` 下填写已签发的证书和本地私钥。续签时保持账户名及端口不变，客户端开启 `auto_renew_device = true` 并指定 `tls.ca_file`。签发端运行 `rfrps id renew-device` 并通过 `--grant` 指定授权文件。将网关对应账户替换为 `renewal.toml` 的内容后重载用户。客户端使用新证书重连后，将交付条目替换为新的 `grant.toml` 并再次重载用户。
+### Token 与 mTLS 混合示例
+
+将[网关](examples/accounts/rfrps.toml)、[office 客户端](examples/accounts/office.toml)和 [home 客户端](examples/accounts/home.toml)的配置复制到**新建的私有目录**。本机演示沿用[运行示例](#运行示例)中的 HTTP 应用，监听 `127.0.0.1:8080`。两个客户端都连接本机回环地址，按 `gateway.example.net` 校验网关证书，无需修改 DNS。
+
+```sh
+umask 077
+set -C
+rfrps id init --server-name gateway.example.net --out issuer
+rfrpc id req --name office --out device
+# Local lab only. Across hosts verify the CSR digest independently.
+digest=$(openssl req -in device/agent.csr -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1)
+rfrps id issue --user --name office --ca issuer --csr device/agent.csr \
+  --csr-sha256 "$digest" --ports 6000 --out issued
+cp issuer/gateway.pem server.crt
+cp issuer/gateway-key.pem server.key
+cp issuer/ca.pem ca.crt
+cp issued/agent.pem office.crt
+cp device/agent-key.pem office.key
+openssl rand -base64 32 > home.token
+rfrps verify -c rfrps.toml
+rfrpc id check -c office.toml --grant issued/grant.toml
+rfrpc verify -c office.toml
+rfrpc verify -c home.toml
+```
+
+网关已经用 `office.crt` 中的公开叶证书绑定 `office` 账户。保留 `issued/grant.toml` 用于核验和续期，直接追加会造成账户重复。也可以将 `cert_file` 换为 `fingerprint`，执行 `openssl x509 -in office.crt -noout -fingerprint -sha256`，只复制 `=` 右侧的指纹值。
+
+```sh
+# Start the gateway and each client in separate terminals.
+rfrps -c rfrps.toml
+rfrpc -c office.toml
+rfrpc -c home.toml
+
+# After both clients connect, check each account and its allowed port.
+rfrps users
+rfrpc -c office.toml st -n web
+rfrpc info --config=home.toml -j
+curl -fsS http://127.0.0.1:6000/
+curl -fsS http://127.0.0.1:7000/
+```
+
+分机部署时，修改网关 `listen` 和两个客户端的 `server`。CA 私钥离线保管，网关私钥只留在网关，office 私钥只留在 office 客户端。`home.token` 仅分发给网关和 home 客户端。两个客户端都需要网关 CA。跨设备传输证书签名请求时，参阅[设备授权注意事项](#设备授权)。
+
+**账户证书续期**　保持账户名和端口不变，客户端开启 `auto_renew_device = true` 并指定 `tls.ca_file`。签发端执行 `rfrps id renew-device`，通过 `--grant issued/grant.toml` 指定授权文件。用生成的 `renewal.toml` 替换网关上的账户条目并[重载用户](#隧道账户)。客户端使用新证书重连后，将交付条目替换为新的 `grant.toml` 并再次重载用户。
 
 ### 原生 OIDC 和外部凭据命令
 
-适用于 v0.1.1 之后的当前源码。可从[网关配置](examples/oidc/rfrps.toml)和[客户端配置](examples/oidc/rfrpc.toml)开始。普通部署保留默认的 Connection Key 即可，无需准备身份服务。
+使用[网关](examples/oidc/rfrps.toml)和[客户端](examples/oidc/rfrpc.toml)模板前，请准备可用的 HTTPS 身份服务。将 `gateway.example.net`、`id.example.net`、证书路径和令牌声明值改成实际配置。示例只在网关回环地址监听业务端口。没有身份服务的部署可直接使用 Connection Key。
 
 1. 为网关准备证书，两端设置 `tls.mode = "file"`。客户端用 `tls.ca_file` 或 `tls.use_system_ca` 验证网关。OIDC 要求 TLS 1.3，TCP、WS、WSS 和 QUIC 都自动使用复用。显式关闭加密或设置 `multiplex = false` 会报错。
 2. 网关的 `auth.oidc.issuer` 填 HTTPS 签发者地址，`audience` 填期望的受众。服务发现和公钥下载均使用 HTTPS。在 `[auth.users.studio]` 设置 `method = "oidc"` 并将 `subject` 设为签名主体 `sub`。客户端填写 `auth.name = "studio"`。
 3. 客户端从下表选择一种令牌来源。文件相对路径以配置目录为准。仅允许可信用户修改凭据文件和可执行程序。
-4. 使用 `rfrps verify -c rfrps.toml` 和 `rfrpc verify -c rfrpc.toml` 离线检查配置和本地文件。网关在登录时验证签名和声明。用 `-c` 分别启动后，执行 `rfrpc info -c rfrpc.toml -j` 查看在线令牌到期时间 `oidc_expires_at`（Unix 秒）、续期成功次数 `oidc_refreshes` 和失败次数 `oidc_refresh_failures`。
+4. 使用 `rfrps verify -c rfrps.toml` 和 `rfrpc verify -c rfrpc.toml` 离线检查配置和本地文件。网关在登录时验证签名和声明。用 `-c` 分别启动后，执行 `rfrpc info -c rfrpc.toml -j` 查看在线令牌到期时间 `oidc_expires_at`（Unix 秒）、续期成功次数 `oidc_refreshes` 和失败次数 `oidc_refresh_failures`。 若客户端 8080 端口提供 HTTP 服务，在网关运行 `curl -fsS http://127.0.0.1:6000/` 检查映射。
 
 | 客户端 `[auth.oidc]` 字段 | 使用说明 |
 |---|---|
@@ -1219,11 +1307,11 @@ method = "token"
 token_command = ["/usr/local/bin/rfrp-credential", "connection-key"]
 ```
 
-共享密钥命令在配置它的每一端启动时各执行一次，变更后需要重启。使用 OIDC 时可在 `[auth.oidc]` 下设置 `token_command = ["/usr/local/bin/rfrp-credential", "access-token"]`，并省略 `auth.token`、`auth.token_file`、`auth.token_env` 和 `auth.token_command`。
+使用共享密钥时，每个启用的凭据在启动时执行一次对应命令。修改命令需要重启。客户端在等待启动密钥期间收到关闭信号，会取消正在执行的命令。使用 OIDC 时，在 `[auth.oidc]` 下配置 `token_command = ["/usr/local/bin/rfrp-credential", "access-token"]`，不设置 `auth.token`、`auth.token_file`、`auth.token_env` 和 `auth.token_command`。
 
 ## 设备授权
 
-按设备授权时，使用[双向 TLS 网关](examples/mtls/rfrps.toml)和[双向 TLS 客户端](examples/mtls/rfrpc.toml)替换 Token 示例。以下单机练习使用新建的私有目录和 `edge.test` 证书，生产部署需换成真实网关名称。
+将 [mTLS 网关](examples/mtls/rfrps.toml)和 [mTLS 客户端](examples/mtls/rfrpc.toml)配置复制到新建的私有目录。本机演示使用独立的 `[[grants]]` 授权，签发时省略 `--user`，配置中省略 `[auth]`。部署时请将 `edge.test` 换成实际的网关名称。
 
 ```sh
 umask 077
@@ -1231,13 +1319,24 @@ umask 077
 rfrps id init --server-name edge.test --out issuer
 # On the client
 rfrpc id req --name studio --out device
-# On the issuer, replace CSR_DIGEST with the independently verified DER SHA-256.
-rfrps id issue --ca issuer --csr device/agent.csr --csr-sha256 CSR_DIGEST --name studio --ports 6000 --out issued
+# Local lab only. Across hosts verify the CSR digest independently.
+digest=$(openssl req -in device/agent.csr -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1)
+rfrps id issue --name studio --ca issuer --csr device/agent.csr \
+  --csr-sha256 "$digest" --ports 6000 --out issued
+cp issuer/gateway.pem issuer/gateway-key.pem issuer/ca.pem .
+cp issued/agent.pem device/agent-key.pem .
+# Append once, only to a fresh copy of the gateway example.
+cat issued/grant.toml >> rfrps.toml
+rfrpc id check -c rfrpc.toml --grant issued/grant.toml
+rfrps verify -c rfrps.toml
+rfrpc verify -c rfrpc.toml
 ```
 
-1. 只把 `agent.csr` 交给签发端，通过独立可信渠道核对 `id req` 输出的 64 位十六进制摘要。`ca-key.pem` 离线保管，`agent-key.pem` 留在设备。
-2. 把 `issuer/gateway.pem`、`issuer/gateway-key.pem` 和 `issuer/ca.pem` 放在网关配置旁。把 `issued/grant.toml` **完整追加一次**到网关配置。无授权时设备无法接入。
-3. 将 `issued/agent.pem`、`issued/ca.pem` 放在设备私钥和客户端配置旁。按实际授权路径执行 `rfrpc id check -c rfrpc.toml --grant issued/grant.toml`。启动前校验两端配置。
+在两个终端分别启动 `rfrps -c rfrps.toml` 和 `rfrpc -c rfrpc.toml`。若 8080 端口提供 HTTP 服务，用 `curl -fsS http://127.0.0.1:6000/` 检查转发。分机部署时，先调整监听和连接地址，按以下原则分发文件。
+
+1. 只向签发端发送 `agent.csr`，通过独立的可信渠道确认 `id req` 打印的 64 位十六进制摘要，将核实过的摘要传给 `--csr-sha256`。`ca-key.pem` 离线保管，`agent-key.pem` 保留在设备上。
+2. 将网关证书、私钥和 CA 放在网关配置旁。每条授权只追加一次。没有授权时设备无法接入。
+3. 将 `issued/agent.pem` 和 `issued/ca.pem` 放在客户端私钥和配置旁，按上面的步骤检查授权并校验两端配置。
 
 | `[[grants]]` 字段 | 填写规则 |
 |---|---|
@@ -1249,11 +1348,19 @@ rfrps id issue --ca issuer --csr device/agent.csr --csr-sha256 CSR_DIGEST --name
 | `renewal_der` | 新证书编码。三个续签字段需与新指纹一起使用，或全部省略。 |
 | `verifier_file` | 仅明文 SCRAM，使用此项时不填 `fingerprint`。 |
 
-在签发端查看 `rfrps id renew-device --help`。到续签期后用生成的 `renewal.toml` 替换旧授权，重载授权表。交付期间保持设备名和端口不变。客户端需预先启用 `auto_renew_device = true`。安装并重连后，改用新的 `grant.toml` 结束交付。
+续签时请保留原始证书签名请求以及只包含该设备的授权文件。提前在客户端开启 `auto_renew_device = true`，确保证书目录可写。
+
+```sh
+# Run on the issuer with the original CSR, current leaf and single-device grant.
+rfrps id renew-device --ca issuer --grant issued/grant.toml \
+  --current issued/agent.pem --csr device/agent.csr --out next -j
+```
+
+默认只在证书剩余有效期不超过 30 天时续签。签发成功后，用 `next/renewal.toml` 替换旧授权并[重载授权表](#重载)。交付期间保持设备名和端口不变。设备使用新证书重连后，再用 `next/grant.toml` 替换临时条目并再次重载授权表。具名账户请按[账户证书续期](#token-与-mtls-混合示例)操作。
 
 ### 明文 SCRAM
 
-**业务数据将以明文传输。** 仅在有独立保护的网络使用。用 `rfrps id scram --name studio --ports 6000 --out credentials` 生成凭据。两端移除 `[auth]`、`[tls]`，在 `[transport]` 下设置 `encryption = "off"`。网关追加 `grant.toml`，将 `verifier.json` 放在配置旁。客户端省略 `client_id`、`server_name`，增加以下表。
+**这种方式不会加密业务流量。** 仅在另有保护的网络中使用。运行 `rfrps id scram --name studio --ports 6000 --out credentials` 生成凭据。为明文 TCP 准备独立的配置，两端都省略 `[auth]`、`[tls]`、证书续期及 TLS 重载选项，在 `[transport]` 下设置 `encryption = "off"`。将生成的 `grant.toml` 追加到网关配置一次，把 `verifier.json` 放在配置旁。客户端省略 `client_id` 和 `server_name`，将 `password.txt` 放在配置旁并添加下表。
 
 ```toml
 [scram]
@@ -1354,7 +1461,7 @@ max_days = 7
 
 ## 重载
 
-客户端必须在**启动时**开启相应开关。修改原配置，先校验，再预览，最后用返回的编号应用。本机命令需使用运行服务的同一用户。预览失效时重新核对。
+客户端必须在**启动时**开启相应开关。修改原配置，先校验，再预览，最后用返回的编号应用。本机命令需使用运行服务的同一用户。预览失效时重新核对。 [客户端排空](usage_zh.md#排空与停止客户端)期间禁止新的重载和 Store 写入。执行 `rfrpc info -c rfrpc.toml -j` 查看 `phase` 和 `drain_streams`。若登录失败，查看 `last_failure.code` 和 `last_failure.hint`。
 
 ```sh
 rfrpc verify -c rfrpc.toml

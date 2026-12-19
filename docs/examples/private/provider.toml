@@ -22,5 +22,6 @@ target = "127.0.0.1:8080"
 
 [[services]]
 name = "echo"
+# Run a UDP service here. The web backend above uses TCP on the same number.
 type = "pudp"
 target = "127.0.0.1:8080"

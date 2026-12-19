@@ -1,4 +1,5 @@
-server = "gateway.example.net:7443"
+# Dial the local gateway but verify the name on its certificate.
+server = "127.0.0.1:7443"
 server_name = "gateway.example.net"
 client_id = "desktop-01"
 
@@ -8,6 +9,7 @@ mode = "file"
 ca_file = "ca.crt"
 
 [auth]
+# This account may publish only port 6000 in the sample.
 name = "office"
 method = "mtls"
 cert_file = "office.crt"

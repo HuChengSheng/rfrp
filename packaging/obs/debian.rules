@@ -11,18 +11,15 @@ override_dh_auto_configure:
 
 override_dh_auto_build:
 	tar -xf crates.tar
-	cargo build --frozen --release --bin rfrpc --bin rfrps --bin rfrp-backup
+	cargo build --frozen --release --bin rfrpc --bin rfrps
 
 override_dh_auto_test:
 	target/release/rfrpc --version
 	target/release/rfrps --version
-	target/release/rfrp-backup --help
 
 override_dh_auto_install:
-	set -e; for name in rfrpc rfrps; do \
-	    install -Dm755 target/release/$$name debian/$$name/usr/bin/$$name; \
-	    install -Dm755 target/release/rfrp-backup debian/$$name/usr/lib/$$name/rfrp-backup; \
-	done
+	install -Dm755 target/release/rfrpc debian/rfrpc/usr/bin/rfrpc
+	install -Dm755 target/release/rfrps debian/rfrps/usr/bin/rfrps
 
 override_dh_auto_clean:
 	cargo clean --offline

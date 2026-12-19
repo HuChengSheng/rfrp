@@ -1,0 +1,13 @@
+# Native SDK example. Run the matching native_server example first.
+server = "127.0.0.1:7443"
+client_id = "demo-laptop" # Instance label, separate from the account name.
+
+[auth]
+name = "demo"
+token_file = "native.key" # Relative to this file. Use the same key on both ends.
+
+# The tunnel uses TLS 1.3 and automatic compression by default.
+[[services]]
+name = "web"
+port = 6000 # TCP listener on the gateway.
+target = "127.0.0.1:8080" # HTTP service on the client host.

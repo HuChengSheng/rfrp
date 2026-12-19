@@ -12,7 +12,8 @@ name = "studio"
 method = "oidc"
 
 [auth.oidc]
-# Supply a short-lived signed JWT access token. Replace the file atomically.
+# Supply a signed JWT access token with typ=at+jwt, aud=rfrp and sub=device-a.
+# Replace it atomically before expiry. An ID token cannot open a tunnel.
 token_file = "access.jwt"
 
 # Alternatively remove token_file and enable these client credentials.

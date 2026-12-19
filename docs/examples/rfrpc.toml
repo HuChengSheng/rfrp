@@ -1,27 +1,30 @@
-# Native TCP client for the current source. Start a local HTTP app on 127.0.0.1:8080.
+# Native TCP client for the current source. Pair with the adjacent rfrps.toml.
+# Verify: rfrpc verify -c rfrpc.toml. Start: rfrpc -c rfrpc.toml.
+# Test with a local HTTP app on 127.0.0.1:8080 and curl http://127.0.0.1:6000/.
 schema_version = 1
 mode = "native"
 # Replace the loopback address with the gateway DNS name or IP on a second host.
 server = "127.0.0.1:7443"
-# Use a different stable ID on each client sharing the Connection Key.
+# This stable label identifies the instance. Only auth.name selects an account.
 client_id = "studio"
 
 # Allow same-user status checks and target changes. Enable only the permissions you need.
 local_status = true
 local_reload = true
 dynamic_services = true
-# Current source builds only. Save CLI-managed mappings separately from this file.
-# Relative paths use the directory containing this configuration. Create the directory first.
+# Optional: save CLI-managed mappings separately. The directory containing
+# routes.store must be writable. For a working example see dual/client.toml.
 # store_file = "routes.store"
 # Keep changes to client pool size, plugins and gateway policy opt-in.
 dynamic_pool = false
-dynamic_plugins = false
+dynamic_backends = false
 dynamic_pool_limit = false
 dynamic_ports = false
 
 [auth]
 method = "token"
-# For a named account, set name and change token_file to its own token.
+# For named access, also enable auth.users.office on the gateway, uncomment
+# name below and REPLACE connection.key with the independent office.token.
 # name = "office"
 # The file must contain the gateway Connection Key, not the dashboard password.
 token_file = "connection.key"
@@ -38,7 +41,8 @@ protocol = "tcp"
 encryption = "required"
 # Omit compression for automatic Zstandard. Set "off" to disable it for this client.
 # compression = "auto"
-# TCP, WS and WSS. QUIC already multiplexes. Remove pool_count for on-demand streams.
+# TCP, WS and WSS can opt in to multiplexing. QUIC always multiplexes.
+# Set pool_count = 0 to open work streams only on demand.
 # multiplex = true
 pool_count = 1
 
@@ -69,11 +73,22 @@ target = "127.0.0.1:8080"
 # data that mixes secrets with untrusted input. Use "on" to try every eligible block.
 # compression = "off"
 
-# To add a second service, also grant port 6001 on the gateway and restart it.
+# To add a second service, grant 6001 on the gateway and apply the account
+# policy first. Then preview this edit with rfrpc reload --dry-run -j.
 # [[services]]
 # name = "docs"
 # listen = ":6001"
 # target = "127.0.0.1:8081"
-# On Linux a Unix socket can replace the target above. Use one target only.
+
+# Alternatively, add UDP on the SAME gateway port as TCP. Use a UDP
+# backend on 127.0.0.1:8080 and publish 6000/udp separately in Docker.
+# [[services]]
+# name = "echo"
+# type = "udp"
+# port = 6000
+# target = "127.0.0.1:8080"
+# compression = "off"
+
+# Linux TCP only: replace the web service's target with ONE of these values.
 # target = "unix:@echo"    # Abstract socket in the client's network namespace.
 # target = "unix:./@echo"  # File named @echo beside this configuration.

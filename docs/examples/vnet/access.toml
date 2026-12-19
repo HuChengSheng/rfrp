@@ -7,6 +7,7 @@ name = "laptop"
 token_file = "laptop.key"
 
 [vnet]
+# Use a different host or network namespace from the provider.
 address = "10.223.189.2/24"
 
 [[access]]
@@ -17,3 +18,4 @@ service = "office"
 peer = "10.223.189.1"
 # Auto is the default. The example uses relay until both sides enable direct.
 # Set path to "direct" to forbid relay, or "relay" to skip direct probes.
+# path = "auto"

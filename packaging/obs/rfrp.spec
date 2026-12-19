@@ -18,26 +18,21 @@ BuildRequires:  pkgconfig
 ExclusiveArch:  x86_64 aarch64
 
 %description
-Client, gateway and backup utility for rfrp.
+Client and gateway for rfrp.
 
 %package -n rfrpc
 Summary:        rfrp tunnel client
 Requires:       ca-certificates
-Requires(post): /usr/sbin/alternatives
-Requires(preun): /usr/sbin/alternatives
 
 %description -n rfrpc
-Connect private services to a remote rfrp gateway. Includes rfrp-backup.
+Connect private services to a remote rfrp gateway.
 
 %package -n rfrps
 Summary:        rfrp reverse proxy gateway
 Requires:       ca-certificates
-Requires(post): /usr/sbin/alternatives
-Requires(preun): /usr/sbin/alternatives
 
 %description -n rfrps
 Accept tunnel clients and provide the embedded management console.
-Includes the rfrp-backup utility.
 
 %prep
 %setup -q
@@ -45,44 +40,33 @@ tar -xf crates.tar
 
 %build
 export CARGO_HOME="$PWD/.cargo-home"
-cargo build --frozen --release -j %{_smp_build_ncpus} --bin rfrpc --bin rfrps --bin rfrp-backup
+cargo build --frozen --release -j %{_smp_build_ncpus} --bin rfrpc --bin rfrps
 
 %check
 target/release/rfrpc --version
 target/release/rfrps --version
-target/release/rfrp-backup --help
 
 %install
 install -d %{buildroot}%{_bindir}
 install -m 0755 target/release/rfrpc target/release/rfrps %{buildroot}%{_bindir}/
-for role in rfrpc rfrps; do
-    install -Dm 0755 target/release/rfrp-backup %{buildroot}%{_libexecdir}/$role/rfrp-backup
-done
 
+# Older packages only unregistered their own candidate on final removal.
 %post -n rfrpc
-/usr/sbin/alternatives --install %{_bindir}/rfrp-backup rfrp-backup %{_libexecdir}/rfrpc/rfrp-backup 10
-
-%preun -n rfrpc
-if [ "$1" -eq 0 ]; then
+if [ "$1" -gt 1 ] && grep -Fxq '%{_libexecdir}/rfrpc/rfrp-backup' /var/lib/alternatives/rfrp-backup 2>/dev/null; then
     /usr/sbin/alternatives --remove rfrp-backup %{_libexecdir}/rfrpc/rfrp-backup
 fi
 
 %post -n rfrps
-/usr/sbin/alternatives --install %{_bindir}/rfrp-backup rfrp-backup %{_libexecdir}/rfrps/rfrp-backup 20
-
-%preun -n rfrps
-if [ "$1" -eq 0 ]; then
+if [ "$1" -gt 1 ] && grep -Fxq '%{_libexecdir}/rfrps/rfrp-backup' /var/lib/alternatives/rfrp-backup 2>/dev/null; then
     /usr/sbin/alternatives --remove rfrp-backup %{_libexecdir}/rfrps/rfrp-backup
 fi
 
 %files -n rfrpc
 %license LICENSE licenses/*
 %{_bindir}/rfrpc
-%{_libexecdir}/rfrpc/
 
 %files -n rfrps
 %license LICENSE licenses/*
 %{_bindir}/rfrps
-%{_libexecdir}/rfrps/
 
 %changelog

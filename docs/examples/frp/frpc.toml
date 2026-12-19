@@ -1,0 +1,19 @@
+# Official frpc v0.72.0 or rfrpc --mode frp. Run from the example directory.
+serverAddr = "127.0.0.1"
+serverPort = 7000
+auth.method = "token"
+auth.tokenSource.type = "file"
+auth.tokenSource.file.path = "frp.token"
+
+# Dial loopback and verify the certificate's DNS name. Keep gateway.key private.
+transport.tls.enable = true
+transport.tls.trustedCaFile = "gateway.crt"
+transport.tls.serverName = "localhost"
+transport.wireProtocol = "v2"
+
+[[proxies]]
+name = "web"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8080
+remotePort = 6000

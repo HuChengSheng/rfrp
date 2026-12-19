@@ -1,3 +1,4 @@
+# Standalone device grants use [tls] and no [auth] or client_id.
 # The gateway certificate must cover server_name, even when dialing an IP.
 mode = "native"
 server = "127.0.0.1:7443"
@@ -9,6 +10,7 @@ auto_renew_device = false
 dynamic_ports = true
 
 [tls]
+# Keep agent-key.pem on this device. Install only its matching issued certificate.
 cert_file = "agent.pem"
 key_file = "agent-key.pem"
 ca_file = "ca.pem"

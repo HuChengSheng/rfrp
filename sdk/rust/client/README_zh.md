@@ -1,12 +1,17 @@
 # rfrp-client
 
-[English](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/client/README.md) · [API 文档](https://docs.rs/rfrp-client) · [示例](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/client/examples) · [项目主页](https://github.com/HuChengSheng/rfrp)
+[English](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/client/README.md) · [已发布 API](https://docs.rs/rfrp-client) · [示例](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/client/examples) · [项目主页](https://github.com/HuChengSheng/rfrp)
 
-在 Rust 应用内连接网关，将本地服务映射到网关端口。宿主应用管理 Tokio 运行时和退出信号，客户端在后台处理重连。连接网络网关时只需要客户端 SDK。
+在 Tokio 应用中将本地服务映射到网关。客户端应用只需依赖客户端 SDK。宿主提供 Tokio 运行时并管理退出。两种模式都读取已有的可信配置文件，嵌入式宿主不能通过 SDK 执行外部凭据命令。
+
+| 模式 | 入口 | 对端 |
+|---|---|---|
+| 原生 | `NativeClient::start` | 使用同一份源码构建的 rfrp。此接口请使用本地路径依赖。 |
+| frp | `Client::start_frp` | 官方 frp v0.72.0 或运行兼容模式的 rfrp。v0.1.1 SDK 已提供此接口。 |
 
 ## 添加依赖
 
-使用 Rust 1.97.1 或兼容工具链，并准备 C/C++ 编译器、CMake 和 Perl。本地开发可以使用 `rfrp-client = { path = "/path/to/rfrp/sdk/rust/client" }`。从 [crates.io](https://crates.io/crates/rfrp-client) 安装时，在宿主项目的 Cargo.toml 中添加以下依赖。使用 `Client` 时请保留默认的 `client` 特性。
+示例使用 Rust 1.97.1、C/C++ 编译器、CMake 和 Perl。从 [crates.io](https://crates.io/crates/rfrp-client) 安装时，在宿主的 `Cargo.toml` 中添加以下依赖。请保留已发布包默认启用的 `client` 特性，以便编译客户端引擎。
 
 ```toml
 [dependencies]
@@ -15,58 +20,94 @@ anyhow = "1"
 tokio = { version = "1", features = ["macros", "rt", "signal", "time", "net"] }
 ```
 
-## 原生客户端
+**使用原生模式时**，将 `rfrp-client` 所在行改为 `rfrp-client = { path = "/path/to/rfrp/sdk/rust/client" }`，并替换为本机源码路径。v0.1.1 尚未提供这里的原生接口和协议。以下命令使用当前源码中的示例。
 
-当前源码新增 `NativeClient`，需通过上面的本地路径依赖使用。读取已有的 `rfrpc.toml`。宿主拥有 Tokio 运行时，不启动 CLI 和管理监听。`status()` 查看当前状态，开启 `local_reload` 后支持 `reload(true, None)` 预览和 `reload(false, Some(id))` 应用。
+## 运行原生示例
 
-`service.health().await` 额外向当前网关查询已注册服务的路由健康状态。结果中读取 `services[i].route_health.state`。网关返回共享路由数据时，`routes_revision` 表示网关路由版本。查询失败时显示 `unavailable`，不会主动探测应用。普通 `status()` 保持本地读取。
+[客户端示例](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/client/examples/native_client.rs)和[网关示例](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/server/examples/native_server.rs)将 TCP 连接从 `127.0.0.1:6000` 转发到 `127.0.0.1:8080`。[网关配置](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/server/examples/native_server.toml)只允许映射 6000 端口。[客户端配置](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/client/examples/native_client.toml)使用 `demo` 账户认证，`demo-laptop` 是实例标识。
 
-当前源码可通过 `auth.name` 选择具名隧道账户，在 `[auth]` 下填写相应凭据。省略名称时请求全局授权。`client_id` 标识运行实例。切换账户或凭据后请重新创建客户端。SDK 禁止执行外部凭据命令。
-
-如需在线增删或更换 PTCP、PUDP 本地入口，在启动前同时设置 `local_reload = true` 和 `dynamic_services = true`。预览中的 `access_changes` 列出受影响的入口。应用时网关会核对访问权限，移除或替换的入口会关闭已有连接。
-
-在客户端顶层启用 `local_reload = true`、`dynamic_services = true` 和 `store_file = "routes.store"`。调用 `service.store()?` 读取持久版本和条目。使用 `StoreEdit::Add`、`StoreEdit::Set` 或 `StoreEdit::Remove` 构造修改，`service.edit_store(change, Some(revision), true).await?` 预览，最后一个参数传 `false` 时应用。按需使用 `StoreEntry::Service` 或 `StoreEntry::Access`。宿主负责提供可写目录。
-
-在原生模式中省略 `transport.compression` 等同于 `auto`。构造 `StoreEntry::Service` 时，传入 `compression: None` 继承客户端默认值。使用 `compression: Some(Compression::Auto)` 可让服务保持自动压缩，即使客户端默认值后来改为 `off`。混有密钥和外部输入的敏感业务建议使用 `Some(Compression::Off)`。直连由访问端的传输配置决定压缩方式。详见[压缩策略与重载](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration_zh.md#压缩)。
-
-控制连接和工作连接默认使用 TLS 1.3，转发 HTTP 也不改变此设置。仅在另有保护的网络中，才考虑在两端显式配置 `transport.encryption = "off"` 并使用独立的 SCRAM 凭据启用明文传输。
-
-使用当前源码时，可在两端的 `[transport]` 表中设置 `protocol = "quic"`，并放通网关 UDP 端口，默认 7443。QUIC 始终使用 TLS 1.3 和独立双向流，明文 SCRAM 仅适用于 TCP。
-
-```rust
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> anyhow::Result<()> {
-let service = rfrp_client::NativeClient::start("rfrpc.toml").await?;
-tokio::signal::ctrl_c().await?;
-service.close().await?;
-Ok(())
-}
-```
-
-## 在本机运行兼容模式
-
-下面的示例使用 frp 格式的配置，要求 TLS 和非空 Token 或 OIDC。原生快捷启动配置使用另一套协议。本例将网关的 6000 端口映射到客户端本机的 8080 端口。
-
-1. 参考[本机联调指南](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp_zh.md)，在私有工作目录中生成 `frp.token`、`gateway.crt` 和 `gateway.key`。私钥只交给网关。在本机 8080 端口启动测试服务。
-2. 本机联调时，将测试凭据放在工作目录中，在仓库根目录用两个终端先运行[网关](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/server)，再运行[客户端](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/client)。以下命令启动客户端示例。
+在仓库根目录使用类 Unix 终端，准备 OpenSSL、Python 3，并使用 Cargo 默认构建目录。以下命令创建私有目录并打印路径。HTTP 服务只公开 `www` 子目录。如果已有服务监听 8080 端口，可跳过最后一条命令。
 
 ```sh
-cargo run -p rfrp-client --example client -- sdk/rust/client/examples/frpc.toml
+(
+set -e
+cargo build --locked -p rfrp-client -p rfrp-server --examples
+umask 077
+demo=$(mktemp -d)
+ln -s "$PWD/target/debug/examples/native_server" "$PWD/target/debug/examples/native_client" "$demo/"
+cp sdk/rust/server/examples/native_server.toml sdk/rust/client/examples/native_client.toml "$demo/"
+cd "$demo"
+openssl rand -hex 32 > native.key
+mkdir www
+printf 'hello from the SDK\n' > www/index.html
+pwd
+python3 -m http.server 8080 --bind 127.0.0.1 --directory www
+)
 ```
 
-3. 如果后端提供 HTTP 服务，访问 `http://127.0.0.1:6000/` 验证映射。按 Ctrl+C 先停止客户端，再停止网关。
+另开三个终端，分别切换到 `pwd` 输出的目录。
 
-## frpc.toml 配置
+1. 运行 `./native_server`。网关控制端口为 TCP 7443。
+2. 运行 `./native_client`，等待出现 `web :6000 running`。
+3. 运行 `curl --noproxy '*' http://127.0.0.1:6000/`。示例页面返回 `hello from the SDK`。
 
-[示例配置](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/client/examples/frpc.toml)使用相对路径。从凭据所在目录启动程序，或在配置中填写绝对路径。跨主机部署时，请调整网关地址、证书名称和访问控制。
+按 Ctrl+C 依次停止客户端、网关和 HTTP 服务。两端都可通过第一个参数指定配置文件路径。原生模式的 `token_file` 相对于配置文件所在目录解析。请妥善保管 `native.key`。
+
+示例使用 TLS 1.3 和网关内存证书。转发 HTTP 不会改变隧道加密设置。两端的 `transport.protocol` 可选 `tcp`、`websocket`、`wss` 和 `quic`。QUIC 使用 UDP，始终启用复用。明文传输仅适用于 TCP，要求两端显式设置 `transport.encryption = "off"` 并配置独立 SCRAM 凭据。详见[原生配置](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration_zh.md)。
+
+## 原生客户端生命周期
+
+[`NativeClient::start(path).await?`](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/client/examples/native_client.rs) 读取已有配置并启动后台任务。请保留句柄。SDK 不生成配置、不接管退出信号，也不开启本地 CLI 管理监听。示例由宿主处理 Ctrl+C。
+
+| 任务 | 宿主调用 |
+|---|---|
+| 检查注册 | `client.status()` 读取本地状态。确认 `phase == "online"` 且目标服务的 `status == "running"`。出现 `suspended` 时检查端口授权。 |
+| 查看路由 | `client.health().await` 另向网关查询路由决策，读取 `services[i].route_health.state` 和可选的 `routes_revision`。查询不可用时不能据此判定后端故障。 |
+| 重载配置 | 启动前设置 `local_reload = true`。编辑原文件，核对 `client.reload(true, None).await?` 的结果，将其中的 `preview_id` 字符串传给 `client.reload(false, Some(id)).await?`。切换账户或启动凭据时重新创建客户端。 |
+| 持久化映射 | 启用 `local_reload`、`dynamic_services`，将 `store_file = "routes.store"` 放在可写目录下。用 `client.store()?` 获取 `revision`，调用 `client.edit_store(change, Some(revision), true).await?` 预览。再次提交相同变更时将最后一个参数改为 `false` 以应用。 |
+| 关闭 | `client.close().await?` 停止重连并等待后台任务退出。直接释放句柄只发起取消。 |
+
+`StoreEdit::Add` 和 `StoreEdit::Set` 接受 `StoreEntry::Service` 或 `StoreEntry::Access`，`StoreEdit::Remove` 按名称删除。PTCP 和 PUDP 访问入口的动态变更显示在 `access_changes` 中。删除或替换入口会关闭其已有连接。
+
+省略 `transport.compression` 时默认为 `auto`。服务的 `compression: None` 继承客户端默认值，`Some(Compression::Auto)` 在默认值改变后仍保留自动压缩。混合密钥和外部输入的服务建议使用 `Some(Compression::Off)`。详见[压缩](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration_zh.md#压缩)与[重载设置](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration_zh.md#重载)。
+
+## 运行 frp 兼容示例
+
+先停止原生客户端和网关，释放 6000 端口。保留或重新启动 8080 端口的 HTTP 服务。回到仓库根目录，另建私有工作目录并生成 [frp 本机联调凭据](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp_zh.md#在一台机器上试通)。
+
+```sh
+(
+set -e
+cargo build --locked -p rfrp-client -p rfrp-server --examples
+umask 077
+demo=$(mktemp -d)
+ln -s "$PWD/target/debug/examples/server" "$PWD/target/debug/examples/client" "$demo/"
+cp sdk/rust/server/examples/frps.toml sdk/rust/client/examples/frpc.toml "$demo/"
+cd "$demo"
+openssl rand -hex 32 > frp.token
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 7 \
+  -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost" \
+  -addext "basicConstraints=CA:FALSE" -keyout gateway.key -out gateway.crt
+pwd
+)
+```
+
+在两个终端中分别切换到新输出的目录。先运行 `./server`，再运行 `http_proxy= ./client`，本机联调时跳过环境中的出口代理。控制端口为 7000。访问同一地址的 6000 端口验证结果。先停止客户端，再停止网关。
+
+两端都要求 TLS 及非空 Token 或 OIDC 认证。客户端需要指定可信 CA 或使用系统根证书验证网关。此例信任 `localhost` 对应的 `gateway.crt`。私钥 `gateway.key` 只保存在网关上。frp 模式中凭据的相对路径从进程工作目录解析。
+
+### frpc.toml
 
 ```toml
+# frp mode. Run the server example before starting this client.
 serverAddr = "127.0.0.1"
 serverPort = 7000
 auth.method = "token"
 auth.tokenSource.type = "file"
+# frp mode resolves credential paths from the process working directory.
 auth.tokenSource.file.path = "frp.token"
 transport.tls.enable = true
+# Trust the demo certificate and check its DNS name, even on loopback.
 transport.tls.trustedCaFile = "gateway.crt"
 transport.tls.serverName = "localhost"
 transport.wireProtocol = "v2"
@@ -75,13 +116,13 @@ transport.wireProtocol = "v2"
 name = "web"
 type = "tcp"
 localIP = "127.0.0.1"
-localPort = 8080
-remotePort = 6000
+localPort = 8080 # Service on the client host.
+remotePort = 6000 # Listener on the gateway.
 ```
 
-## 嵌入客户端
+### 嵌入客户端
 
-将以下代码放入宿主项目的 `src/main.rs`，把 `frpc.toml` 放到工作目录，或通过第一个命令行参数指定配置文件路径。
+将以下代码放入宿主项目的 `src/main.rs`，并把 `frpc.toml` 放到工作目录，或通过第一个参数指定配置文件路径。
 
 ```rust
 use rfrp_client::Client;
@@ -89,8 +130,11 @@ use std::time::Duration;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
-    let path = std::env::args_os().nth(1).unwrap_or_else(|| "frpc.toml".into());
+    let path = std::env::args_os()
+        .nth(1)
+        .unwrap_or_else(|| "frpc.toml".into());
     let mut client = Client::start_frp(path).await?;
+    // A local revision can be applied before the gateway accepts the mapping.
     tokio::time::timeout(Duration::from_secs(15), client.wait_applied(1)).await??;
     println!("Local revision {} applied", client.revision());
     println!("Proxy status: {}", client.status());
@@ -101,12 +145,10 @@ async fn main() -> anyhow::Result<()> {
 }
 ```
 
-## 生命周期与故障排查
-
-- 保留 `Client` 句柄。释放句柄会取消会话，`close().await` 会等待后台任务退出。`drain(grace).await` 先撤销映射，再等待已分配的流结束，返回 `Drained`、`TimedOut` 或 `Disconnected`。
-- `wait_applied(1)` 确认首份配置已在本地应用。网关异步注册映射。用 `status()` 查看注册失败原因，用 `control_session()` 查看认证和重连状态。端口已监听但访问失败时，检查本地 8080 服务。
-- `update(path)` 重新加载路由，`replace_routes(proxies, visitors)` 在内存中替换整组路由。使用返回的修订号等待应用完成。更改认证或传输参数后需要重建客户端。
-- 进程内连接使用 `start_virtual`，身份必须与连接器匹配。证书校验失败时，检查 CA、主机名和证书有效期。保持管理端口、指标端口、Store 和 VirtualNet 关闭。
+- `wait_applied(1)` 确认初始路由已在本地应用。网关注册异步完成，`status()` 可查看注册拒绝，`control_session()` 可查看登录和重连错误。
+- `update(path)` 允许修改 `proxies`、`visitors`、`includes` 和 `start`。`replace_routes(proxies, visitors)` 在内存中替换全部路由。将返回的修订号传给 `wait_applied`。
+- `drain(grace)` 撤销路由并等待已分配的流结束，返回 `Drained`、`TimedOut` 或 `Disconnected`。需要立即取消并等待任务退出时调用 `close()`。
+- `start_virtual` 要求用户名和客户端 ID 与连接器一致，使用 TCP 帧，不配置代理或绑定源 IP。仍需验证 TLS。嵌入式 frp 客户端请关闭 `rfrpLocalStatus`、`webServer`、`metricsServer`、Store 和 VirtualNet。
 
 ## 许可证
 

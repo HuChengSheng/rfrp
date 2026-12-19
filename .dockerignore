@@ -4,7 +4,6 @@
 !LICENSE
 !client/**
 !server/**
-!backup/**
 !sdk/**
 !libs/**
 !vendor/**

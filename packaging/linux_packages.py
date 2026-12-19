@@ -40,9 +40,9 @@ def build(fmt):
             cmd = ["dpkg-deb", "-c"] if fmt == "deb" else ["rpm", "-qpl"]
             listing = subprocess.check_output([*cmd, package], text=True)
             files = [line.split()[-1].removeprefix(".") for line in listing.splitlines()]
-            required(f"/usr/bin/{role}" in files and
-                     any(name.endswith(f"/{role}/rfrp-backup") for name in files),
-                     f"Missing program or backup in {filename}")
+            programs = [path for path in files if path.startswith("/usr/bin/") and not path.endswith("/")]
+            required(programs == [f"/usr/bin/{role}"] and not any(
+                path.endswith("/rfrp-backup") for path in files), f"Unexpected program list in {filename}")
             shutil.copyfile(package, OUT / filename)
 
 

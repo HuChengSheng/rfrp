@@ -221,14 +221,22 @@ impl Auth {
     }
 
     pub async fn load_startup_token(&mut self) -> Result<()> {
+        self.load_startup_token_until(std::future::pending()).await
+    }
+
+    pub async fn load_startup_token_until(
+        &mut self,
+        stop: impl std::future::Future<Output = ()>,
+    ) -> Result<()> {
+        let mut stop = std::pin::pin!(stop);
         self.root
-            .resolve_command(self.exec)
+            .resolve_command(self.exec, stop.as_mut())
             .await
             .context(Field("auth.token_command".into()))?;
         for (name, account) in &mut self.users {
             if account.command() {
                 account
-                    .resolve_command(self.exec)
+                    .resolve_command(self.exec, stop.as_mut())
                     .await
                     .with_context(|| Field(format!("auth.users.{name}.token_command")))?;
             }

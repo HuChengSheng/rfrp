@@ -1,0 +1,68 @@
+# rfrp 示例与演示
+
+[中文首页](../../README_zh.md) · [English](README.md) · [从源码构建](../usage_zh.md#从源码构建) · [配置参考](../configuration_zh.md)
+
+**正在使用 v0.1.1？** 请先试用 [Compose 单机演示](../docker_zh.md#单机演示)或 [frp 兼容模式](../frp_zh.md)。本目录的原生示例使用当前源码。请用同一份源码构建两端程序。把密钥和运行数据放在源码目录以外的私有工作目录。
+
+## 运行本机演示
+
+在仓库根目录构建 Release 程序后，用 Python 3.9 或更高版本运行下列命令。无需安装第三方 Python 包、准备后端服务或预先生成密钥。
+
+```sh
+python3 docs/examples/dual/demo.py --bin-dir target/release
+```
+
+Windows 可用 `py -3 docs/examples/dual/demo.py --bin-dir target/release`。通过 Docker 导出 Linux 程序时，可在匹配的 Linux 系统上指定 `--bin-dir out`。
+
+| 步骤 | 如何核对 |
+|---|---|
+| 1. 建立连接 | [网关](dual/gateway.toml)只允许 `office` 账户接入。[客户端](dual/client.toml)的实例名是 `workstation-01`。会话表的 `TLS` 和 `MUX` 两列均应为 `true`。 |
+| 2. 转发数据 | TCP 6000 访问 8080 上的 HTTP 服务。UDP 6000 访问 UDP 8080 上的回显服务。脚本逐字节比对两条路径的返回值。 |
+| 3. 在线修改 | 客户端通过 Store 增加 TCP 6001，验证请求后撤销它，确认原来的两条映射仍在。 |
+| 4. 退出 | 看到 `Demo complete` 时，演示进程已停止，临时工作目录已移除。 |
+
+[演示脚本](dual/demo.py)只监听 IPv4 回环地址。请先确认 TCP 7443、6000、6001、8080 以及 UDP 6000、8080 空闲。其他示例使用相同端口时请分开运行。脚本不会改写你的工作配置。
+
+### 手动查看运行状态
+
+希望保留隧道并手动查询时，将 `dual/gateway.toml` 和 `dual/client.toml` 复制到新的私有目录，跳过上面的脚本。准备 OpenSSL，将两端程序加入 `PATH`，在该目录用类 Unix 终端执行以下命令。密钥和 Store 文件会保留在本机，客户端需要目录写入权限。
+
+```sh
+umask 077
+set -C
+openssl rand -base64 32 > office.key
+rfrps verify -c gateway.toml
+rfrpc verify -c client.toml
+```
+
+分终端启动 `rfrps -c gateway.toml` 和 `rfrpc -c client.toml`。按[运行示例](../configuration_zh.md#运行示例)准备 8080 上的 HTTP 后端，再开一个终端执行下列命令。验证 UDP 时可复用[回显示例](../configuration_zh.md#私有-tcp-和-udp)，把访问端的目标端口从 16000 改为 **6000**。
+
+```sh
+rfrps usr office
+rfrps proxy -u office --comp
+rfrpc -c client.toml st -n web -j
+curl -fsS http://127.0.0.1:6000/
+# Start with an empty Store. The file is separate from client.toml.
+rfrpc store add extra 6001:8080 --if-revision 0 -c client.toml
+curl -fsS http://127.0.0.1:6001/
+rfrpc store rm extra --if-revision 1 -c client.toml
+rfrpc store ls -c client.toml -j
+```
+
+再次运行时，先用最后一条查询命令查看 `revision`，再按当前值调整两次写入的版本号。用 `rfrpc stop -c client.toml` 停止客户端，在网关和后端终端分别按 Ctrl+C 退出。
+
+## 选择配置样例
+
+| 场景 | 配置文件 | 操作说明 |
+|---|---|---|
+| 一条 TCP 映射 | [rfrps.toml](rfrps.toml) · [rfrpc.toml](rfrpc.toml) | [生成密钥并验证 HTTP](../configuration_zh.md#运行示例) |
+| HTTP 域名分流 | [网关](split/gateway.toml) · [客户端](split/client.toml) · [路由](split/rules/http.toml) · [服务](split/rules/site.toml) | [分片与变量](../configuration_zh.md#分片配置与环境变量) |
+| Token 与双向 TLS 共用入口 | [网关](accounts/rfrps.toml) · [office](accounts/office.toml) · [home](accounts/home.toml) | [混合认证](../configuration_zh.md#token-与-mtls-混合示例) |
+| 证书设备授权 | [网关](mtls/rfrps.toml) · [客户端](mtls/rfrpc.toml) | [签发证书](../configuration_zh.md#设备授权) |
+| 对接已有 OIDC 身份服务 | [网关](oidc/rfrps.toml) · [客户端](oidc/rfrpc.toml) | [签发方、受众和凭据来源](../configuration_zh.md#原生-oidc-和外部凭据命令) |
+| 私有 TCP 和 UDP | [网关](private/gateway.toml) · [提供端](private/provider.toml) · [访问端](private/access.toml) | [不开放公网业务端口](../configuration_zh.md#私有-tcp-和-udp) |
+| 虚拟网络 | [网关](vnet/gateway.toml) · [提供端](vnet/provider.toml) · [访问端](vnet/access.toml) | [TUN 使用条件](../configuration_zh.md#虚拟网络) |
+| SSH 反向转发 | [网关](ssh/gateway.toml) · [路由](ssh/routes.toml) · [访问端](ssh/access.toml) | [OpenSSH 和公钥](../configuration_zh.md#ssh-反向转发) |
+| Docker Compose | [单机](docker/compose.yaml) · [网关](docker/compose.gateway.yaml) · [客户端](docker/compose.client.yaml) | [镜像与持久化](../docker_zh.md) |
+| 替换现有 frp 的一端 | [frps.toml](frp/frps.toml) · [frpc.toml](frp/frpc.toml) | [frp v0.72.0 与 TLS](../frp_zh.md#在一台机器上试通) |
+| 在 Rust 中嵌入客户端或网关 | [客户端](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/client/examples) · [网关](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/server/examples) | [运行原生和 frp 示例](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/client/README_zh.md) |

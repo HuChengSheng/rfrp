@@ -1,9 +1,12 @@
+# frp mode. Run the server example before starting this client.
 serverAddr = "127.0.0.1"
 serverPort = 7000
 auth.method = "token"
 auth.tokenSource.type = "file"
+# frp mode resolves credential paths from the process working directory.
 auth.tokenSource.file.path = "frp.token"
 transport.tls.enable = true
+# Trust the demo certificate and check its DNS name, even on loopback.
 transport.tls.trustedCaFile = "gateway.crt"
 transport.tls.serverName = "localhost"
 transport.wireProtocol = "v2"
@@ -12,5 +15,5 @@ transport.wireProtocol = "v2"
 name = "web"
 type = "tcp"
 localIP = "127.0.0.1"
-localPort = 8080
-remotePort = 6000
+localPort = 8080 # Service on the client host.
+remotePort = 6000 # Listener on the gateway.

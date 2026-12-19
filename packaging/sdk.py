@@ -67,6 +67,9 @@ def audit(folder, v, output):
             required(info["package"]["documentation"] == f"https://docs.rs/{name}", name)
             for lib in ("gtmpl_ng", "gtmpl_value_ng"):
                 required(read(f"licenses/{lib}.LICENSE"), "Missing template library license")
+            for sample in (f"native_{role}.rs", f"native_{role}.toml"):
+                required(read("examples/" + sample) == (ROOT / "sdk/rust" / role / "examples" / sample).read_bytes(),
+                         f"Stale {name}/{sample}")
             for filename in ("README.md", "README_zh.md"):
                 for sample in (f"{role}.rs", f"frp{role[0]}.toml"):
                     required(read("examples/" + sample).strip() in read(filename), f"Stale {name}/{filename}")

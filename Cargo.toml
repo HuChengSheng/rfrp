@@ -1,5 +1,5 @@
 [workspace]
-members = ["client", "server", "backup", "sdk/rust/client", "sdk/rust/server", "libs/*"]
+members = ["client", "server", "sdk/rust/client", "sdk/rust/server", "libs/*"]
 exclude = ["vendor/gtmpl-ng", "vendor/gtmpl_value_ng"]
 resolver = "2"
 

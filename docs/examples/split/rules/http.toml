@@ -3,5 +3,6 @@
 type = "http"
 port = 18080
 host = "site.example.test"
+# Match client_id under the shared global credential. For a named account use user.
 client = "studio"
 service = "site"

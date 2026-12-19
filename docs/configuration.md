@@ -4,13 +4,13 @@
 
 Use **`rfrps.toml`** on the gateway and **`rfrpc.toml`** on the private host. The client dials the gateway, which opens the authorized ports. For STCP, XTCP or a peer running frp, see [frp mode](frp.md).
 
-**Version scope**  Configuration fragments, environment references, native UDP, PTCP, PUDP, VNET, SSH reverse forwarding, shared HTTP/HTTPS ports, TCPMUX, load balancing, PROXY protocol, bandwidth limits, direct backend settings, Unix sockets, raw TLS termination, custom keys, the permission changes and console improvements below require builds of the current source. The published v0.1.1 supports native TCP and needs frp mode for UDP. Upgrade both endpoints before using these additions.
+**Version scope**  These examples target the current source. Use the same build on the gateway and every native client. The native protocol in v0.1.1 is incompatible with these builds and supports TCP only. Upgrade the native peers together. [frp mode](frp.md) remains available separately.
 
-[Fragments](#configuration-fragments-and-environment-variables) · [Gateway](#gateway) · [SSH](#ssh-reverse-forwarding) · [Client](#client) · [Store](#persistent-mappings) · [Services](#services) · [Private services](#private-tcp-and-udp) · [Virtual network](#virtual-network) · [Web routes](#shared-http-and-https-ports) · [Balancing](#load-balancing-and-health-checks) · [TCPMUX](#shared-tcp-over-connect) · [Limits](#bandwidth-limits) · [Built-in backends](#built-in-backends) · [Transport](#transport) · [Authentication](#connection-key-and-tls) · [Tunnel accounts](#tunnel-accounts) · [Device grants](#device-grants) · [Dashboard](#dashboard-and-credentials) · [Logs](#logs) · [Reload](#reload)
+[Fragments](#configuration-fragments-and-environment-variables) · [Gateway](#gateway) · [SSH](#ssh-reverse-forwarding) · [Client](#client) · [Store](#persistent-mappings) · [Services](#services) · [Private services](#private-tcp-and-udp) · [Virtual network](#virtual-network) · [Web routes](#shared-http-and-https-ports) · [Balancing](#load-balancing-and-health-checks) · [TCPMUX](#shared-tcp-over-connect) · [Limits](#bandwidth-limits) · [Built-in backends](#built-in-backends) · [Transport](#transport) · [Authentication](#connection-key-and-tls) · [Tunnel accounts](#tunnel-accounts) · [Mixed token and mTLS](#mixed-token-and-mtls-example) · [OIDC](#native-oidc-and-credential-helpers) · [Device grants](#device-grants) · [Dashboard](#dashboard-and-credentials) · [Prometheus](#prometheus-metrics) · [Logs](#logs) · [Reload](#reload)
 
 ## Run the sample pair
 
-For automatic setup see [Quick start](../README.md#quick-start). For a manual setup, download the commented [rfrps.toml](examples/rfrps.toml) and [rfrpc.toml](examples/rfrpc.toml) into a **new private directory**. Both bind to loopback in this example. These are the same files used below. The examples are available on the main branch even when an older release archive lacks them.
+For automatic setup see [Quick start](../README.md#quick-start). For TCP and UDP together, try the [self-contained local demo](examples/README.md#run-a-local-demo). For a manual TCP setup use [rfrps.toml](examples/rfrps.toml) and [rfrpc.toml](examples/rfrpc.toml) from the same checkout as your binaries. Both bind to loopback here. The commands below download the current main branch examples into a **new private directory**.
 
 ```sh
 mkdir -m 700 rfrp-local && cd rfrp-local
@@ -24,11 +24,13 @@ rfrps verify -c rfrps.toml
 rfrpc verify -c rfrpc.toml
 ```
 
-Run each line in its own terminal in that directory. Use an existing HTTP service on port 8080 or serve a separate empty directory as shown. Never serve the folder containing the key.
+Use separate terminals in that directory. If you already have a service on port 8080, skip the first terminal. Otherwise the forwarded HTTP response should be `Hello through rfrp`. Serve only the `public` subdirectory so the key stays private.
 
 ```sh
 # Terminal 1. Skip if you already have an app on 8080.
-mkdir public && python3 -m http.server 8080 --bind 127.0.0.1 --directory public
+mkdir public
+printf 'Hello through rfrp\n' > public/index.html
+python3 -m http.server 8080 --bind 127.0.0.1 --directory public
 # Terminal 2
 rfrps -c rfrps.toml
 # Terminal 3
@@ -42,7 +44,7 @@ For separate hosts, copy the **same** key securely to both hosts. Change `listen
 
 ## File selection
 
-- `-c FILE` loads an existing file. With no arguments each program checks its own basename in the working directory, with `.toml`, `.yaml`, `.yml` or `.json` extensions. Multiple matches require `-c`. An empty, unreadable or invalid file stops startup. Use a private directory owned by the service user or root.
+- `-c FILE` or `--config FILE` selects an existing configuration. For status queries, `rfrpc -c client.toml st` and `rfrpc st -c client.toml` are equivalent. Without arguments each program checks its own basename in the working directory, with `.toml`, `.yaml`, `.yml` or `.json` extensions. Multiple matches require an explicit path. An empty, unreadable or invalid file stops startup. Use a private directory owned by the service user or root.
 - First use without a file creates `rfrps.toml` on the gateway. On the client, run `rfrpc -s HOST -m 6000:8080` to create `rfrpc.toml` after registration. Save and shortcut overrides use TOML. Native input is UTF-8, up to 4 MiB. Unknown fields are rejected.
 - Place root keys before the first table header. A dotted field such as `auth.method` means `method` under `[auth]`. Each `[[services]]` starts a new mapping. Relative credential, certificate and static directory paths start at the configuration directory. Relative log paths start at the process working directory.
 
@@ -84,7 +86,7 @@ port = 18080
 target = { env = "RFRP_BACKEND" }
 ```
 
-Use the [split example directory](examples/split/) with its `rules/` subdirectory intact. It includes the [gateway](examples/split/gateway.toml) and [HTTP route](examples/split/rules/http.toml). With an HTTP backend on local port 8080, run the following in one shell. Wait for the client to come online before running curl.
+Copy the [split example](examples/split/) with its `rules/` directory. The [gateway](examples/split/gateway.toml) loads the [HTTP route](examples/split/rules/http.toml) and the [client](examples/split/client.toml) loads the [site](examples/split/rules/site.toml). Start an HTTP backend on local port 8080, then run this local demo in **one shell** so both processes inherit the same temporary key.
 
 ```sh
 export RFRP_KEY="$(openssl rand -base64 32)"
@@ -92,8 +94,16 @@ export RFRP_BACKEND=127.0.0.1:8080
 rfrps verify -c gateway.toml
 rfrpc verify -c client.toml
 rfrps -c gateway.toml &
+gateway_pid=$!
 rfrpc -c client.toml &
-curl -H 'Host: site.example.test' http://127.0.0.1:18080/
+client_pid=$!
+# Wait for registration, then check the route and the selected service.
+curl -fsS --retry 6 --retry-connrefused --retry-delay 1 -H 'Host: site.example.test' http://127.0.0.1:18080/
+rfrpc -c client.toml st -n site
+# Stop only this demo before trying the next one.
+kill "$client_pid" "$gateway_pid"
+wait "$client_pid" "$gateway_pid"
+unset RFRP_KEY RFRP_BACKEND
 ```
 
 `{ env = "NAME" }` reads a complete scalar value. Strings containing `${NAME}` stay literal. Variable names may contain ASCII letters, digits and underscores, up to 128 bytes, and cannot start with a digit. Values must be nonempty UTF-8 without control characters, up to 4096 bytes. Use decimal digits for port numbers. Missing variables or invalid types fail validation.
@@ -109,11 +119,11 @@ curl -H 'Host: site.example.test' http://127.0.0.1:18080/
 
 Use `auth.token_env` or `auth.token_file` for the Connection Key. Ordinary fields may appear in status output or logs, so never reference secrets there. Restart after changing the shell or container environment. Keep secret values out of the repository.
 
-The same [reload rules](#reload) apply to fragments. Preview client changes with `rfrpc reload -c client.toml --dry-run` and device grants with `rfrps reload grants --dry-run`. An invalid candidate leaves the previous state active. Run `verify -c FILE` on the root in the service environment for details. TOML field diagnostics point to the local entry and line in the fragment. You can [reload shared routes online](#reload-shared-routes-online) on existing ports. Clients can [reload private access listeners](#reload-private-access-listeners).
+The same [reload rules](#reload) apply to fragments. Preview client changes with `rfrpc reload -c client.toml --dry-run` and device grants with `rfrps reload grants --dry-run`. An invalid candidate leaves the previous state active. Run `verify -c FILE` on the root in the service environment for details. For TOML, JSON and YAML, diagnostics identify the fragment, local field and, when available, its line and column. You can [reload shared routes online](#reload-shared-routes-online) on existing ports. Clients can [reload private access listeners](#reload-private-access-listeners).
 
-In a client reload error, `includes[0]` means the first file in `includes`. For example, `includes[0] at line 11, column 6 [services[1].port]` points to the second service in that fragment. A `count` range points back to the original declaration. `Store services[0].port` refers to the first service in the Store. Check `rfrpc store ls` and the file mappings for a conflict. JSON and YAML field errors may have no line number.
+In a client reload error, `includes[0]` means the first file in `includes`. For example, `includes[0] at line 11, column 6 [services[1].port]` points to the second service in that fragment. A `count` range points back to the original declaration. `Store services[0].port` refers to the first service in the Store. Check `rfrpc store ls` and the file mappings for a conflict. A missing field may point to the parent section.
 
-Format 1 of `rfrp-backup` does not support fragments. Back up the main file, all fragments and referenced credentials together. Provision the environment separately.
+When [backing up the configuration](usage.md#offline-backup-on-linux), keep the main file, fragments and credentials together with their relative paths intact. Recreate any external files and environment variables on the new host.
 
 ## Gateway
 
@@ -145,6 +155,7 @@ Copy [gateway.toml](examples/ssh/gateway.toml) into a new private directory. Hav
 
 ```sh
 umask 077
+set -C
 openssl rand -base64 32 > connection.key
 ssh-keygen -t ed25519 -N '' -f gateway_ssh_key
 ssh-keygen -t ed25519 -N '' -f studio
@@ -171,8 +182,10 @@ Stop the previous demo and keep the keys and `known_hosts`. Copy [routes.toml](e
 
 ```sh
 umask 077
+set -C
 openssl rand -base64 32 > laptop.key
 rfrps verify -c routes.toml
+rfrpc verify -c access.toml
 rfrps -c routes.toml
 ```
 
@@ -193,7 +206,7 @@ ssh -NT -i ./studio -p 2222 -o IdentitiesOnly=yes \
 | TCPMUX | Port 18081, `CONNECT shell.example.test:22` | 22 |
 | Private TCP | Only `laptop` can reach service `private` on `ssh:studio`. No public application port. | 9000 |
 
-Try `curl -H 'Host: site.example.test' http://127.0.0.1:18080/`. For private access, run `rfrpc -c access.toml` and connect the application to `127.0.0.1:16000`. On separate machines, securely provision `laptop.key` on the access client and update the addresses. The provider needs only its SSH private key and the verified gateway host public key.
+Test the public route with `curl -fsS -H 'Host: site.example.test' http://127.0.0.1:18080/`. For private access, keep `-R 10600:127.0.0.1:9000`, run an application on TCP 9000 on the SSH client and start `rfrpc -c access.toml` on the laptop. If the application speaks HTTP, try `curl -fsS http://127.0.0.1:16000/` from the laptop. On separate hosts, update the addresses and deliver `laptop.key` only to the gateway and the laptop. The SSH provider needs only its own private key and the verified gateway public host key.
 
 The access client uses TLS 1.3 to the gateway, which forwards data over the existing SSH connection. Standard OpenSSH does not negotiate rfrp LAN discovery, NAT traversal or QUIC peer authentication. With `path = "auto"` the client immediately uses relay and `rfrpc info` records `ssh_relay_only`. Use `"relay"` for explicit relay. Configuration validation rejects `"direct"` because it forbids relay. For direct access, run `rfrpc` on the provider and configure [private TCP direct access](#optional-direct-private-tcp) on both endpoints and the gateway. Both encrypted connections terminate on the gateway. Use application encryption for end-to-end privacy.
 
@@ -228,10 +241,10 @@ Restart `rfrps` after changing SSH settings or key files. Use `rfrps ssh` to com
 | `store_file` | Unset | Enable [persistent mappings](#persistent-mappings). Requires `dynamic_services`. Relative to the main file. |
 | `dynamic_backends` | `false` | Requires `local_reload`. Change backend type, credentials or settings. Add `dynamic_services` for new services. The alias `dynamic_plugins` is also accepted. Use one spelling. |
 | `dynamic_pool` | `false` | Requires `local_reload`. Change the client's requested standby count on reload. |
-| `dynamic_pool_limit` | `false` | Accept a live change of the gateway pool cap. Every connected client must opt in. |
-| `dynamic_ports` | `false` | Suspend mappings when a device grant is withdrawn for a port. Restoring access can reactivate them. Use `services.port = 0` for automatic assignment. |
+| `dynamic_pool_limit` | `false` | Accept live changes to the gateway pool cap. All clients still accepting work must opt in. |
+| `dynamic_ports` | `false` | Suspend unauthorized mappings and reactivate them when access is restored. By default, an unauthorized fixed port rejects the batch. Use `services.port = 0` for automatic assignment. |
 | `reload_ca_on_reconnect` | `false` | mTLS only. Re-read the CA file before a new login. A failed read causes a retry. |
-| `auto_renew_device` | `false` | mTLS only. Accept a verified replacement device certificate and reconnect. The certificate location must be writable. |
+| `auto_renew_device` | `false` | Standalone or named mTLS only. Trust the enrollment CA via `tls.ca_file` and allow writing to the certificate directory. Installing a verified replacement triggers a reconnect. |
 | `services` | `[]` | Up to 64 mappings per session. An empty list opens no application ports. |
 | `access` | `[]` | Loopback listeners for PTCP and PUDP, or links to authorized virtual peers. |
 | `vnet.address` | Unset | Local virtual IP and prefix. Required for VNET only. |
@@ -304,13 +317,15 @@ Repeat `[[services]]` in `rfrpc.toml`. The following table shows two **alternati
 | `services.listen` | Public services only, unless `port` is set | `":6000"` requests gateway port 6000. IP comes from `proxy_bind`. |
 | `services.port` | Alias of `listen` | Request an authorized port in 1–65535 or use `0` for a dedicated TCP or UDP listener. TCP and UDP may share a number. Omit both fields for private services. |
 | `services.count` | Unset | [Consecutive port mappings](#consecutive-port-mappings) for dedicated TCP or UDP. Up to 64 mappings per session after expansion. |
-| `services.target` | Omit for VNET | Use `host:port`, `http://host:port`, `https://host:port` or `unix:/path`. Bracket IPv6 addresses. Omit credentials, paths and queries in HTTP URLs. UDP takes only `host:port`. |
+| `services.target` | Omit for VNET, static files and forward proxies | Use `host:port`, `http://host:port`, `https://host:port` or `unix:/path`. Bracket IPv6 addresses. Omit credentials, paths and queries in HTTP URLs. UDP takes only `host:port`. |
 | `services.cert_file`, `services.key_file` | None | Supply the PEM certificate chain and private key together to terminate visitor TLS on the client. |
 | `services.ca_file` | System roots | Custom PEM trust roots for `https://` origins only. |
 | `services.compression` | Inherit | `"auto"`, `"on"` or `"off"`. An explicit value overrides the client default. |
 | `services.bandwidth_limit` | Unlimited | Combined rate for all connections to the service, e.g. `"2 MiB/s"`. |
 | `services.proxy_protocol` | Off | Send [PROXY headers](#forwarding-source-addresses) to a compatible backend. |
 | `services.report_backend` | `false` | Direct TCP or UDP targets with mutual TLS device grants. Requires `accept_backend_reports` on the gateway. May disclose the private target address. |
+| `services.direct` | `false` | Allow direct [PTCP](#optional-direct-private-tcp) or [VNET](#virtual-network) paths. The gateway rule must also allow them. |
+| `services.peer` | VNET only | Required peer IP without a subnet prefix. The remote client must use this address. |
 | `services.http`, `services.files`, `services.forward` | None | Optional HTTP settings, static files or a forward proxy. Choose one. The original `[services.plugin]` form can still be used separately. |
 
 ### Consecutive port mappings
@@ -426,13 +441,42 @@ rfrpc -c provider.toml
 rfrpc -c access.toml
 
 # An existing HTTP app on the provider's 127.0.0.1:8080 is enough for this check.
-curl http://127.0.0.1:16000/
+curl -fsS http://127.0.0.1:16000/
 rfrpc st -c access.toml -t ptcp
 rfrps proxies -t pudp
+# Shows active flows only. A short HTTP request may have finished already.
 rfrps conn -t ptcp -j
 ```
 
-To try UDP, run a service on UDP 8080 on the provider and send datagrams to `127.0.0.1:16000` on the access client. Each source gets its own association, with a 30-second idle timeout. Empty datagrams and payloads up to 65,507 bytes are supported. PTCP preserves TCP half-close.
+TCP and UDP can use port 8080 simultaneously. To test PUDP, run the first block on the provider and the second on the access client. Skip the first block if you already have a UDP echo service on port 8080.
+
+```sh
+# Provider. Start this one-shot UDP echo service next to the HTTP app.
+python3 - <<'PY'
+import socket
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.settimeout(60)
+    sock.bind(("127.0.0.1", 8080))
+    data, peer = sock.recvfrom(65535)
+    sock.sendto(data, peer)
+PY
+```
+
+```sh
+# Access client. Run within 60 seconds and check the returned bytes.
+python3 - <<'PY'
+import socket
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.settimeout(5)
+    sock.connect(("127.0.0.1", 16000))
+    sock.send(b"rfrp UDP")
+    if sock.recv(65535) != b"rfrp UDP":
+        raise SystemExit("Unexpected UDP response")
+    print("UDP round trip OK")
+PY
+```
+
+Each UDP source gets its own association with a 30-second idle timeout. Empty datagrams and payloads up to 65,507 bytes are supported. PTCP preserves TCP half-close.
 
 Each client controls [compression](#compression) on its own link to the gateway. For example, the access client can use `auto` while the provider sets `off` for the service. The gateway decompresses frames before forwarding them to the provider and applies `auto` on replies to the access client. Matching modes allow the gateway to forward frames unchanged. Direct PTCP connections use the access client's policy in both directions. If the direct attempt falls back to relay, each link keeps its own policy. PUDP always uses relay.
 
@@ -498,7 +542,7 @@ Direct paths require TLS 1.3. When a client uses an explicit or environment prox
 
 Multi-interface discovery is automatic. Setting `transport.source_ip` pins the local address. Actual egress depends on OS routing. The gateway and authorized peer may learn local or mapped addresses. Use `path = "relay"` to avoid exchanging them. The gateway allows eight seconds for direct negotiation. Corrupt or timed-out negotiation closes the request.
 
-**Upgrade note**　The native direct negotiation messages changed between development builds. Use the same build on the gateway, provider and access client. For a staged upgrade, temporarily set the access client to `relay`, update all three peers and restore `auto` or `direct`. Explicit frp mode is unaffected.
+**Upgrade note**  Use the same native build on the gateway, provider and access client. Choosing `relay` skips discovery but cannot make incompatible native protocols interoperate.
 
 Run `rfrpc info -c access.toml -j` on the access client. Under `access[].routing`, `last_path` is `lan`, `direct` (mapped), `relay` or `refused` after a decision. The `direct` count includes `lan`. A relay-only request does not increase `fallback`. `last_failure` can indicate `disabled`, `mapping_changed`, `discovery`, `handshake`, `address_family` or `cooldown`. The gateway only counts relayed payload. The provider records completed transfers including direct bytes.
 
@@ -511,7 +555,7 @@ Use current source builds on all three devices. Linux clients need a TUN device 
 1. Create `studio.key` and `laptop.key` as in [Private TCP and UDP](#private-tcp-and-udp). Give the gateway both keys and each client only its own key.
 2. Copy the three example files below to their respective machines, next to the required keys. Replace `gateway.example.net` in **both** client files. Choose a subnet that does not overlap the gateway, a local interface or an existing route.
 3. Run `rfrps verify -c gateway.toml` and `rfrpc verify -c provider.toml` / `rfrpc verify -c access.toml` on the corresponding machines. Verification does not create an interface. Start each process with the same arguments minus `verify`.
-4. Check `rfrpc info -c access.toml -j` for `vnet.online_peers` and `vnet.peer_errors`. From the laptop connect to a service on `10.223.189.1`. The studio can also initiate connections to `10.223.189.2`. Use `rfrps conn -t vnet` to inspect ownership at the gateway.
+4. Check `rfrpc info -c access.toml -j` for `vnet.online_peers` and `vnet.peer_errors`. If ICMP is allowed, try `ping -c 3 10.223.189.1` from the laptop and `ping -c 3 10.223.189.2` from the studio. Otherwise connect to a service bound to the peer's virtual address. Use `rfrps conn -t vnet` to inspect ownership at the gateway.
 
 | File | Settings |
 |---|---|
@@ -1087,15 +1131,16 @@ Choose one method per account. A gateway can host several methods on a single TL
 |---|---|---|
 | `auth.name` | Client only | Select an exact account. Omit to request global access. |
 | `auth.method` | Defaults to `token` with token credentials | `token`, `mtls` or `oidc`. Choose exactly one source for a token. |
-| `auth.token_file` | Key file | `"connection.key"`. A regular file with one key, optionally followed by LF or CRLF. No symlink. |
+| `auth.token_file` | Key file | `"connection.key"`. A regular file with one key, optionally followed by LF or CRLF. No symlink. The client rereads the file on reconnect. The gateway reads changes with `rfrps reload users`. |
 | `auth.token` | Inline key | Use the gateway's Connection Key. Protect the entire configuration file. |
 | `auth.token_env` | Environment variable | `"RFRP_KEY"`. Supply the variable name only. Its value must meet the Connection Key requirements below. |
 | `auth.token_command` | External key | Absolute program path and arguments as an array. Requires CLI opt-in. |
 | `auth.allow_ports` | Gateway only, `["1024-65535"]` | Up to 1024 strings, e.g. `["6000", "6010-6015"]`. Inclusive, 1–65535. `[]` denies public ports. Control, dashboard and monitoring ports are reserved while in use. The port must also be free. |
 | `auth.users.NAME` | Gateway only | Up to 1024 named accounts. Each supports the same credential fields as global access. Each active account must have a distinct token, certificate fingerprint or OIDC subject. |
-| `enabled` | Gateway account, `true` | Set `false` to block this account. |
+| `enabled` | Gateway account, `true` | Set `false` to block this account. `auth.enabled` controls global access only. Named accounts have their own switches. |
 | `allow_ports` | Named account, inherits global | The gateway intersects this list with `auth.allow_ports` and warns about ignored ranges. An empty intersection or `[]` allows login without public mappings. Private services still require explicit rules. |
 | `cert_file`, `fingerprint` | Gateway mTLS account | One public PEM client leaf or its SHA-256 fingerprint. |
+| `previous_fingerprint`, `previous_der`, `renewal_der` | Named mTLS account | Temporary delivery fields generated together by `rfrps id renew-device`. See [account renewal](#mixed-token-and-mtls-example). |
 | `auth.cert_file`, `auth.key_file` | mTLS account client | Client certificate chain and private key. |
 | `subject` | Gateway OIDC account | Unique signed `sub` for the configured issuer. |
 | `tls.mode` | `"file"` for custom TLS with accounts | Omit `[tls]` entirely for automatic token TLS. Omit `mode` for standalone mTLS grants. |
@@ -1164,13 +1209,13 @@ allow_ports = []
 
 Create each token separately in a private directory with `openssl rand -base64 32 > office.token` and `openssl rand -base64 32 > home.token`. Give each client only its own token. With automatic TLS, run `rfrpc -s gateway.example.net --user office --key-file office.token -m 6000:8080`. On first successful registration, the client saves `auth.name`, the token file path and the mapping. Omitting `--user` reuses an existing configuration. A first connection without a name requests global access, which this example leaves disabled.
 
-- **Global access** uses credentials configured directly under `[auth]`. Setting `allow_ports` alone limits the available ports without enabling global access.
+- **Global access** uses credentials configured directly under `[auth]`. Setting `allow_ports` alone limits the available ports without enabling global access. At startup, supply a credential, add a named account or explicitly set `enabled = false` under `[auth]` to keep global access off.
 - **Named accounts** use independent credentials under `[auth.users.NAME]`. Once a client sets `auth.name`, only that account is checked. Authentication failures never fall back to global access. Names are case-sensitive, with 1–64 ASCII letters, digits, `.`, `_` or `-`. Quote TOML names containing dots.
 - Automatic TLS uses the account name while proving the token. Choose a non-sensitive alias. To verify the gateway before disclosing that alias, use a trusted certificate.
 - Separate accounts isolate permissions. An account can have multiple clients with distinct instance IDs. Use `user` for shared routes and the account name in private rules. Check each rule before reusing a name.
-- For a mixed listener, see [gateway](examples/accounts/rfrps.toml), [office mTLS](examples/accounts/office.toml) and [home token](examples/accounts/home.toml). Both clients verify the gateway. The gateway holds only the office public leaf. Replace its `cert_file` with `fingerprint` if preferred. Run `openssl x509 -in office.crt -noout -fingerprint -sha256` and copy only the value after `=`. Keep `office.key` on the client. Update the gateway binding after replacing the client certificate.
+- To give each account its own authentication method, try the [mixed token and mTLS example](#mixed-token-and-mtls-example).
 
-To revoke an account, replace the contents of its gateway table with `enabled = false`. To rotate its token, provision a unique replacement on both peers, apply the gateway change and restart the client. Review `data.changes` and `retiredSessions` before applying.
+To revoke an account, replace the contents of its gateway table with `enabled = false`. To rotate a token file, install a new unique token on the affected client and the gateway, then reload the gateway users. The previous login ends when the token changes. The client rereads the file on reconnect. Restart the client for inline, environment or command-based keys. Review `data.changes` and `retiredSessions` before applying.
 
 ```sh
 rfrps get users
@@ -1190,16 +1235,59 @@ The gateway reloads the original file. If a reviewed credential, revision or aff
 
 `rfrps users --user=` selects the global access entry. Its JSON record has `user: null`. The user list and session details show up to 64 effective port ranges. Check `allow_ports_truncated` before treating this as the full list. The gateway enforces all configured ranges. The client detail, mapping and event views show the account and authentication method captured at login.
 
-**Issue a certificate for an account**  Follow [device issuance](#device-grants), adding `--user` to `rfrps id issue` and choosing `--name office`. Install the resulting `[auth.users.office]` section from `grant.toml` in the account gateway. Use the issued certificate and local private key under `[auth]` on the client. To renew an issued certificate, keep the same name and ports, set `auto_renew_device = true` and configure `tls.ca_file` on the client. Run `rfrps id renew-device` with `--grant`, replace the account entry with `renewal.toml` and reload users. After the client reconnects with its new certificate, replace the temporary entry with the new `grant.toml` and reload users again.
+### Mixed token and mTLS example
+
+Copy the [gateway](examples/accounts/rfrps.toml), [office client](examples/accounts/office.toml) and [home client](examples/accounts/home.toml) into a **new private directory**. This single-host demo uses the same HTTP app on `127.0.0.1:8080` as the [sample pair](#run-the-sample-pair). Both clients dial loopback and verify the certificate for `gateway.example.net`. No DNS changes are needed.
+
+```sh
+umask 077
+set -C
+rfrps id init --server-name gateway.example.net --out issuer
+rfrpc id req --name office --out device
+# Local lab only. Across hosts verify the CSR digest independently.
+digest=$(openssl req -in device/agent.csr -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1)
+rfrps id issue --user --name office --ca issuer --csr device/agent.csr \
+  --csr-sha256 "$digest" --ports 6000 --out issued
+cp issuer/gateway.pem server.crt
+cp issuer/gateway-key.pem server.key
+cp issuer/ca.pem ca.crt
+cp issued/agent.pem office.crt
+cp device/agent-key.pem office.key
+openssl rand -base64 32 > home.token
+rfrps verify -c rfrps.toml
+rfrpc id check -c office.toml --grant issued/grant.toml
+rfrpc verify -c office.toml
+rfrpc verify -c home.toml
+```
+
+The gateway already binds `office` to the public leaf in `office.crt`. Keep `issued/grant.toml` for verification and renewal. Appending it would duplicate the account. Use a fingerprint instead of `cert_file` if preferred. Run `openssl x509 -in office.crt -noout -fingerprint -sha256` and copy only the value after `=` into `fingerprint`.
+
+```sh
+# Start the gateway and each client in separate terminals.
+rfrps -c rfrps.toml
+rfrpc -c office.toml
+rfrpc -c home.toml
+
+# After both clients connect, check each account and its allowed port.
+rfrps users
+rfrpc -c office.toml st -n web
+rfrpc info --config=home.toml -j
+curl -fsS http://127.0.0.1:6000/
+curl -fsS http://127.0.0.1:7000/
+```
+
+On separate hosts, change `listen` and both `server` addresses. Keep the CA key offline, the gateway key on the gateway and the office key on the office client. Give `home.token` only to the gateway and home client. Both clients need the gateway CA. Follow the [device enrollment precautions](#device-grants) when transferring a CSR.
+
+**Renew an account certificate**  Keep the same name and ports. Enable `auto_renew_device = true` and set `tls.ca_file` on the client. On the issuer, run `rfrps id renew-device` with `--grant issued/grant.toml`. Replace the gateway account entry with the generated `renewal.toml` and [reload users](#tunnel-accounts). After the client reconnects with its new certificate, replace that entry with the new `grant.toml` and reload users again.
 
 ### Native OIDC and credential helpers
 
-Available in current source builds after v0.1.1. Start with the [gateway](examples/oidc/rfrps.toml) and [client](examples/oidc/rfrpc.toml) examples. For a single host, the default Connection Key setup needs no identity provider.
+Use the [gateway](examples/oidc/rfrps.toml) and [client](examples/oidc/rfrpc.toml) templates with a working HTTPS identity provider. Replace `gateway.example.net`, `id.example.net`, the certificate paths and claim values with your deployment's settings. The sample binds the application to gateway loopback. A connection key is sufficient for deployments without an identity provider.
 
 1. Give the gateway a TLS certificate and set `tls.mode = "file"` on both peers. Use `tls.ca_file` or `tls.use_system_ca` on the client. OIDC requires TLS 1.3 and automatically enables multiplexing on TCP, WS, WSS and QUIC. Explicit plaintext and `multiplex = false` are rejected.
 2. Set `auth.oidc.issuer` to the HTTPS issuer and `audience` to the gateway audience. Discovery and JWKS use HTTPS. In `[auth.users.studio]` set `method = "oidc"` and `subject` to the signed `sub`. On the client set `auth.name = "studio"`.
 3. Configure exactly one client source below. Relative file paths start at the configuration directory. Keep secret files and the helper executable under trusted ownership.
-4. Run `rfrps verify -c rfrps.toml` and `rfrpc verify -c rfrpc.toml`. These check local files and configuration offline. The gateway validates signatures and claims at login. Start the programs with `-c` and check `rfrpc info -c rfrpc.toml -j` for `oidc_expires_at` (Unix seconds while online), `oidc_refreshes` and `oidc_refresh_failures`.
+4. Run `rfrps verify -c rfrps.toml` and `rfrpc verify -c rfrpc.toml`. These check local files and configuration offline. The gateway validates signatures and claims at login. Start the programs with `-c` and check `rfrpc info -c rfrpc.toml -j` for `oidc_expires_at` (Unix seconds while online), `oidc_refreshes` and `oidc_refresh_failures`. With an HTTP backend on the client's port 8080, run `curl -fsS http://127.0.0.1:6000/` on the gateway to test the mapping.
 
 | Client fields under `[auth.oidc]` | Behavior |
 |---|---|
@@ -1219,11 +1307,11 @@ method = "token"
 token_command = ["/usr/local/bin/rfrp-credential", "connection-key"]
 ```
 
-For a shared key the command runs once at startup on each configured peer. Restart to change it. For OIDC use `token_command = ["/usr/local/bin/rfrp-credential", "access-token"]` under `[auth.oidc]`. Leave `auth.token`, `auth.token_file`, `auth.token_env`, `auth.token_command` unset.
+For a shared key the helper runs once per enabled credential at startup. Restart to change the command. If the client receives a shutdown signal while waiting for a startup key, it cancels the helper. For OIDC, put `token_command = ["/usr/local/bin/rfrp-credential", "access-token"]` under `[auth.oidc]` and leave `auth.token`, `auth.token_file`, `auth.token_env` and `auth.token_command` unset.
 
 ## Device grants
 
-For separate device permissions, use [mTLS gateway](examples/mtls/rfrps.toml) and [mTLS client](examples/mtls/rfrpc.toml) instead of the token examples. The following lab uses a new private directory and a certificate for `edge.test`. In production use the actual gateway name.
+Copy the [mTLS gateway](examples/mtls/rfrps.toml) and [mTLS client](examples/mtls/rfrpc.toml) files into a new private directory. This local demo uses a standalone `[[grants]]` entry, so omit `--user` and `[auth]`. Use your gateway's actual name in place of `edge.test` for deployment.
 
 ```sh
 umask 077
@@ -1231,13 +1319,24 @@ umask 077
 rfrps id init --server-name edge.test --out issuer
 # On the client
 rfrpc id req --name studio --out device
-# On the issuer, replace CSR_DIGEST with the independently verified DER SHA-256.
-rfrps id issue --ca issuer --csr device/agent.csr --csr-sha256 CSR_DIGEST --name studio --ports 6000 --out issued
+# Local lab only. Across hosts verify the CSR digest independently.
+digest=$(openssl req -in device/agent.csr -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1)
+rfrps id issue --name studio --ca issuer --csr device/agent.csr \
+  --csr-sha256 "$digest" --ports 6000 --out issued
+cp issuer/gateway.pem issuer/gateway-key.pem issuer/ca.pem .
+cp issued/agent.pem device/agent-key.pem .
+# Append once, only to a fresh copy of the gateway example.
+cat issued/grant.toml >> rfrps.toml
+rfrpc id check -c rfrpc.toml --grant issued/grant.toml
+rfrps verify -c rfrps.toml
+rfrpc verify -c rfrpc.toml
 ```
 
-1. Transfer only `agent.csr` to the issuer. Confirm the 64 hexadecimal digits printed by `id req` through a separate trusted channel. Keep `ca-key.pem` offline and `agent-key.pem` on the device.
-2. Put `issuer/gateway.pem`, `issuer/gateway-key.pem` and `issuer/ca.pem` beside the gateway TOML. Append the **entire** `issued/grant.toml` to that TOML once. No grant means no device admission.
-3. Put `issued/agent.pem` and `issued/ca.pem` beside the device private key and client TOML. Run `rfrpc id check -c rfrpc.toml --grant issued/grant.toml` with the correct grant path. Verify both files before starting.
+Start `rfrps -c rfrps.toml` and `rfrpc -c rfrpc.toml` in separate terminals. With the HTTP app on 8080, check `curl -fsS http://127.0.0.1:6000/`. For separate hosts, adjust the addresses and separate the files before starting.
+
+1. Transfer only `agent.csr` to the issuer. Confirm the 64 hexadecimal digits printed by `id req` through a separate trusted channel. Pass that verified digest to `--csr-sha256`. Keep `ca-key.pem` offline and `agent-key.pem` on the device.
+2. Install the gateway certificate, key and CA beside the gateway TOML. Each grant belongs in the file once. No grant means no device admission.
+3. Install `issued/agent.pem` and `issued/ca.pem` beside the client key and TOML. Check the grant and verify both configurations as shown above.
 
 | Field in `[[grants]]` | Rule |
 |---|---|
@@ -1249,11 +1348,19 @@ rfrps id issue --ca issuer --csr device/agent.csr --csr-sha256 CSR_DIGEST --name
 | `renewal_der` | Encoded replacement certificate. Use all three renewal fields together with the new fingerprint, or omit all three. |
 | `verifier_file` | Plaintext SCRAM only. Set this instead of `fingerprint`. |
 
-Run `rfrps id renew-device --help` on the issuer. When renewal is due, replace the old grant with the generated `renewal.toml` and reload grants. Keep the device name and ports unchanged during handover. The client must already have `auto_renew_device = true`. After installation and reconnection, deploy the new `grant.toml` to end delivery.
+For renewal, keep the original CSR and the grant for just this device. Set `auto_renew_device = true` on the client before the handover. Allow the client to write to the certificate directory.
+
+```sh
+# Run on the issuer with the original CSR, current leaf and single-device grant.
+rfrps id renew-device --ca issuer --grant issued/grant.toml \
+  --current issued/agent.pem --csr device/agent.csr --out next -j
+```
+
+By default the issuer skips renewal until the certificate has at most 30 days left. When issued, replace the old grant with `next/renewal.toml`, then [reload grants](#reload). Keep the device name and ports unchanged. After the client reconnects with its new certificate, replace the temporary entry with `next/grant.toml` and reload grants again. For a named account use [account renewal](#mixed-token-and-mtls-example) instead.
 
 ### Plaintext SCRAM
 
-**This leaves application traffic unencrypted.** Use only on an independently protected network. Generate credentials with `rfrps id scram --name studio --ports 6000 --out credentials`. On both peers remove `[auth]` and `[tls]` and set `encryption = "off"` under `[transport]`. Append `grant.toml` to the gateway file and place `verifier.json` next to it. On the client omit `client_id` and `server_name` and add the following table.
+**This leaves application traffic unencrypted.** Use only on an independently protected network. Generate credentials with `rfrps id scram --name studio --ports 6000 --out credentials`. Start with separate configurations for plain TCP. Omit `[auth]`, `[tls]`, certificate renewal and TLS reload options on both peers. Set `encryption = "off"` under `[transport]`. Append the generated `grant.toml` once to the gateway configuration and place `verifier.json` beside it. On the client omit `client_id` and `server_name`, install `password.txt` beside the configuration and add this table.
 
 ```toml
 [scram]
@@ -1354,7 +1461,7 @@ max_days = 7
 
 ## Reload
 
-Enable the relevant client flags **at startup**. Edit the original file, verify it, preview, then apply with the returned ID. Run local commands as the same OS user. If a preview becomes stale, review it again.
+Enable the relevant client flags **at startup**. Edit the original file, verify it, preview, then apply with the returned ID. Run local commands as the same OS user. If a preview becomes stale, review it again. During [client drain](usage.md#drain-and-stop-a-client), new reloads and Store writes are disabled. Use `rfrpc info -c rfrpc.toml -j` to inspect `phase` and `drain_streams`. If login is failing, check `last_failure.code` and `last_failure.hint`.
 
 ```sh
 rfrpc verify -c rfrpc.toml

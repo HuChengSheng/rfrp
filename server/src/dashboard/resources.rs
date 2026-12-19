@@ -217,6 +217,13 @@ pub(super) fn read(tail: &str, uri: &Uri, state: &State, info: &Value) -> Reply 
     } else {
         page.list
     };
+    // Only the native v1 clients list includes gateway quota totals. Future
+    // fields added to the local CLI snapshot must stay local by default.
+    data.as_object_mut().unwrap().retain(|key, value| {
+        matches!(key.as_str(), "items" | "next_after") ||
+            (view == View::Clients && value.is_u64() &&
+                matches!(key.as_str(), "native_sessions_used" | "native_session_limit" | "service_limit"))
+    });
     for row in data["items"].as_array_mut().expect("resource list") {
         public_fields(row);
     }
@@ -226,6 +233,40 @@ pub(super) fn read(tail: &str, uri: &Uri, state: &State, info: &Value) -> Reply 
         data[key] = row;
     }
     reply(StatusCode::OK, data.to_string().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::BodyExt;
+    use rfrp_native::session::Events;
+
+    async fn body(reply: Reply) -> Value {
+        assert_eq!(reply.status(), StatusCode::OK);
+        let bytes = reply.into_body().collect().await.unwrap().to_bytes();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn native_session_limits_are_specific_to_v1_client_lists() {
+        let state = State::default();
+        let _session = state.session_with_pool("a", "nas", Default::default());
+        let info = json!({"mode":"native"});
+        let clients = body(read("clients", &Uri::from_static("/api/rfrp/v1/clients"), &state, &info)).await;
+        let mappings = body(read("mappings", &Uri::from_static("/api/rfrp/v1/mappings"), &state, &info)).await;
+        let live = body(live("clients", &Uri::from_static("/api/rfrp/v2/clients"), &state, &info)).await;
+        assert_eq!(clients["native_sessions_used"], 1);
+        assert_eq!(clients["native_session_limit"], rfrp_native::session::PoolStats::SESSION_LIMIT);
+        assert_eq!(clients["service_limit"], rfrp_native::session::PoolStats::SERVICE_LIMIT);
+        for key in ["native_sessions_used", "native_session_limit", "service_limit"] {
+            assert!(mappings.get(key).is_none() && live.get(key).is_none());
+        }
+        for page in [&clients, &live] {
+            let row = &page["items"][0];
+            assert_eq!(row["client_id"], "nas");
+            assert!(row.get("service_limit").is_none() && row.get("pending_work_requests").is_none());
+        }
+    }
 }
 
 #[derive(Default)]

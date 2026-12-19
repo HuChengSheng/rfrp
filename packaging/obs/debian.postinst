@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+
+# The previous prerm only unregistered its own candidate on removal, not upgrade.
+if [ "$1" = configure ] && [ -n "${2:-}" ]; then
+    candidate="/usr/lib/$DPKG_MAINTSCRIPT_PACKAGE/rfrp-backup"
+    if grep -Fxq "$candidate" /var/lib/dpkg/alternatives/rfrp-backup 2>/dev/null; then
+        update-alternatives --remove rfrp-backup "$candidate"
+    fi
+fi
+
+#DEBHELPER#

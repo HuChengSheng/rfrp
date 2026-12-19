@@ -1,3 +1,4 @@
+# This TCP example runs on a matching 0.1.1 pair or a matching source-built pair.
 mode = "native"
 # Use the gateway service name inside Compose. For two hosts, use its real DNS name or IP.
 server = "gateway:7443"
@@ -11,6 +12,7 @@ local_status = true
 
 [auth]
 method = "token"
+# Use the same private key as the gateway. Never copy the Web password here.
 token_file = "/etc/rfrp/connection.key"
 
 # Current builds only. Keep Docker DNS for Compose service names.

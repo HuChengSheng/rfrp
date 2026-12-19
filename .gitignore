@@ -35,6 +35,11 @@ password.txt
 verifier.json
 /frp.token
 /gateway.crt
+/docs/examples/**/*.token
+/docs/examples/**/*.crt
+/docs/examples/**/*.csr
+/docs/examples/**/grant.toml
+/docs/examples/**/renewal.toml
 *.p12
 *.pfx
 *.log

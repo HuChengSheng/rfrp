@@ -19,13 +19,12 @@ serde-saphyr = { version = "3", default-features = false, features = ["deseriali
 socket2 = { version = "0.6", features = ["all"] }
 toml = "0.8"
 toml_edit = "0.22"
-tokio = { version = "1", features = ["io-util", "process", "time", "rt-multi-thread", "sync"] }
+tokio = { version = "1", features = ["io-util", "macros", "process", "time", "rt-multi-thread", "sync"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
-tokio = { version = "1", features = ["macros"] }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]

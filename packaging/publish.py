@@ -60,10 +60,15 @@ def upgrade_note(previous, v):
         "Upgrade `rfrps` and all native `rfrpc` clients together. "
         "Remove `transport.compression` from the gateway. Native clients now default to automatic "
         "compression. Set `compression = \"off\"` on services that should stay uncompressed.\n\n"
+        "The standalone Linux backup utility has been retired. Before upgrading, restore any "
+        "encrypted archives with the original tool and key into a new directory. "
+        "Back up configuration directories, external credentials and persistent volumes.\n\n"
         "v0.1.1 可继续使用 frp 兼容模式（`--mode frp`）。"
         "**原生模式有较大升级，与 v0.1.1 不兼容。** 请同时升级 `rfrps` 和所有原生 `rfrpc` 客户端。"
         "请移除网关的 `transport.compression`。原生客户端默认自动压缩，"
         "需要保持不压缩的服务请显式设置 `compression = \"off\"`。\n\n"
+        "Linux 独立备份工具已移除。有旧加密归档时，请在升级前用原工具和备份密钥恢复到新目录。"
+        "请备份配置目录、外部凭据和持久卷。\n\n"
     )
 
 

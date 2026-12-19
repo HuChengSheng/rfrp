@@ -8,6 +8,7 @@ token_file = "studio.key"
 
 [vnet]
 # Choose a private subnet unused by the gateway, local network and VPNs.
+# Run this client in its own network namespace with permission to create a TUN.
 address = "10.223.189.1/24"
 
 [[services]]

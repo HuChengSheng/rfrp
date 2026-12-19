@@ -1,6 +1,8 @@
 # 安装与使用 rfrp
 
-[中文首页](../README_zh.md) · [English](usage.md) · [配置参考](configuration_zh.md) · [Docker](docker_zh.md) · [frp 兼容模式](frp_zh.md)
+[中文首页](../README_zh.md) · [English](usage.md) · [配置参考](configuration_zh.md) · [Docker](docker_zh.md) · [frp 兼容模式](frp_zh.md) · [示例与演示](examples/README_zh.md)
+
+[首次启动](#首次启动) · [映射](#映射-tcp-端口) · [运行状态](#查看运行状态) · [API](#网关只读-api) · [维护](#排空与停止客户端) · [备份](#linux-离线备份) · [排障](#常见问题)
 
 ## 安装
 
@@ -13,9 +15,11 @@
 | 容器 | [Docker Hub、GHCR 与 Compose](docker_zh.md) |
 | 自行编译 | [从源码构建](#从源码构建) |
 
+**先确认两端版本。** 原生模式两端使用同一发布版或同一份源码。v0.1.1 支持原生 TCP。本文的原生 UDP、具名授权、共享路由和原生 Store 需要[当前源码](#从源码构建)。有一端仍使用官方 frp 时，请按 [frp 配置与命令](frp_zh.md)接入。
+
 ### 选择压缩包
 
-以下命令固定使用 **v0.1.1**。Unix 系统可运行 `uname -s` 和 `uname -m`。`x86_64` 选择 `amd64`，`aarch64` 和 Apple 芯片选择 `arm64`。Windows 压缩包为 ZIP，其他平台为 tar.gz。每个压缩包都包含两端程序，Linux 包额外提供 `rfrp-backup`。
+以下下载命令固定使用 **v0.1.1**。Unix 系统可运行 `uname -s` 和 `uname -m`。`x86_64` 选择 `amd64`，`aarch64` 和 Apple 芯片选择 `arm64`。Windows 压缩包为 ZIP，其他平台为 tar.gz。每个压缩包都包含两端程序。
 
 | 系统 | 架构后缀 |
 |---|---|
@@ -84,20 +88,28 @@ sudo dnf install ./rfrpc-0.1.1-1.el9.x86_64.rpm
 sudo dnf install ./rfrps-0.1.1-1.el9.x86_64.rpm
 ```
 
-每个包都包含 `rfrp-backup`，两个角色可以共存。安装不会自动启动服务或创建凭据。下一步请看[首次启动](#首次启动)。
+`rfrpc` 和 `rfrps` 可分别安装，也可安装在同一台主机上。安装不会自动启动服务或创建凭据。下一步请看[首次启动](#首次启动)。
 
 ### 从源码构建
 
-为复现发布版，请使用对应标签和 `Cargo.lock`。准备 Git、Rust 与 Cargo（已验证 1.97.1）、C/C++ 工具链、CMake 和 Perl。Debian 12 可安装 `build-essential cmake perl pkg-config` 等本地构建工具。常规编译直接使用仓库里已有的仪表盘资源。
+运行[当前示例](examples/README_zh.md)请构建 `main`。复现 v0.1.1 时把 `--branch main` 换成 `--branch v0.1.1`，配合该标签下的文档使用。请保留 `Cargo.lock`。不同提交构建的程序可能显示相同的包版本，建议同时记录 `git rev-parse HEAD` 的输出。
+
+准备 Git、Rust 与 Cargo（已验证 1.97.1）、C/C++ 工具链、CMake 和 Perl。Debian 12 可安装 `build-essential cmake perl pkg-config` 等构建工具。常规编译使用仓库内的仪表盘资源。
 
 ```sh
-git clone --branch v0.1.1 --depth 1 https://github.com/HuChengSheng/rfrp.git
+git clone --branch main --depth 1 https://github.com/HuChengSheng/rfrp.git
 cd rfrp
+git rev-parse HEAD
 cargo build --locked --release --bin rfrps --bin rfrpc
 ./target/release/rfrps --version
 ./target/release/rfrpc --version
-# Linux only, if you need the offline backup tool
-cargo build --locked --release --bin rfrp-backup
+```
+
+在 Linux 和 macOS 上可从仓库根目录运行 [TCP 和 UDP 演示](examples/README_zh.md#运行本机演示)，脚本会启动两端和本机后端并核对回包。第二条命令让当前终端在后续步骤中优先使用这次构建的程序。
+
+```sh
+python3 docs/examples/dual/demo.py --bin-dir target/release
+export PATH="$PWD/target/release:$PATH"
 ```
 
 Windows 程序位于 `target\release`，带 `.exe` 后缀。也可以使用 GNU Make 执行 `make release` 构建工作区程序。修改 Vue 控制台后，使用 Docker 执行 `make web`，再重新编译网关。宿主机没有 Rust 时，可在仓库根目录使用 Docker 导出 Linux 程序。
@@ -171,7 +183,7 @@ rfrps
 
 分发密钥前请检查 `proxy_bind` 和 `auth.allow_ports`。自动配置默认在所有 IPv4 接口监听映射端口。可在已有 `[auth]` 表中将授权改为 `allow_ports = ["6000"]`，将注册限制在示例端口。修改后先校验再重启。业务应用需单独认证。
 
-**具名授权**　需要分别限制客户端端口时，配置[独立的隧道账户](configuration_zh.md#隧道账户)。自动 TLS 下运行 `rfrpc -s 192.168.1.3 --user office -m 6000:8080` 并输入 office 的密钥。用 `rfrps usr office` 查看允许的端口。只向该客户端提供 office 的密钥。
+当前源码使用自动 TLS 和具名授权时，请先在网关[为账户配置独立 Token](configuration_zh.md#隧道账户)，并用 `rfrps usr office` 核对端口。在客户端新目录运行 `rfrpc -s 192.168.1.3 --user office -m 6000:8080`，只输入 office 的密钥。使用全局授权时运行下面的命令。
 
 ```sh
 # Private host. Replace the gateway address and enter only the Connection Key.
@@ -206,6 +218,8 @@ rfrpc -s 192.168.1.3 -m 6000:8080 --no-save
 
 首次成功连接后会保存配置，除非指定 `--no-save`。已有配置时，快捷参数仅替换本次运行的映射列表。例如先停止客户端，再用 `rfrpc -m 6001:8081 --save` 向已有列表追加一条映射。替换或移除现有条目时直接编辑文件。换网关地址时需要重新提供凭据。
 
+当前源码临时覆盖映射时会跳过 `store_file` 并关闭本机重载。用 `rfrpc -c rfrpc.toml` 正常重启即可重新使用已保存的映射。要修改运行中的实例，可用 [Store 命令](configuration_zh.md#持久化动态映射)或[重载配置文件](#运行中增加服务)。
+
 ### 申请空闲的网关端口
 
 两端均需使用当前源码构建。只把远程端口填为 `0`。单个 TCP 服务也可以写成 `-r 0 -l 8080`。
@@ -225,7 +239,10 @@ rfrpc st
 
 ```sh
 rfrpc -s 192.168.1.3 -m 6000:192.168.1.50:5000/tcp -m 6000:192.168.1.50:5000/udp
+# Client, in a second terminal
 rfrpc status -t udp -j
+# Gateway
+rfrps udp 6000 -j
 ```
 
 ## 查看运行状态
@@ -252,6 +269,15 @@ rfrps help get connections
 
 在内网主机的客户端目录执行 `rfrpc info -j` 或 `rfrpc status`，自定义路径用 `-c FILE` 指定。通过 `rfrpc help map` 查看快捷参数。
 
+先用 `rfrpc st` 确认映射名称。[示例配置](examples/rfrpc.toml)中为 `web`，快捷命令 `-m 6000:8080` 生成的名称是 `tcp-6000`。请将下例中的 `web` 替换为实际名称。当前源码允许把全局参数放在状态命令前后。
+
+```sh
+rfrpc -c rfrpc.toml st -n web -j
+rfrpc status --name web --mode=native --config=rfrpc.toml -j
+```
+
+修改文件后若配置已经无法解析，可用 `rfrpc --mode native -c rfrpc.toml info -j` 按路径查询运行中的实例，前提是启动时已启用本机管理通道。用 `rfrpc verify -c rfrpc.toml` 定位新文件中的错误。
+
 两端使用当前源码构建时，可运行 `rfrpc st -H` 查看[网关路由健康状态](configuration_zh.md#从客户端查看路由健康状态)，或用 `rfrpc st web -H -j` 查询单个服务的 JSON 结果。
 
 使用当前源码构建时，运行 `rfrps ts` 查看各客户端的 TLS 和 [TCP 多路复用](configuration_zh.md#tcp-多路复用)状态。`rfrps ts -j` 返回 JSON，`rfrps help ts` 显示筛选参数。
@@ -267,6 +293,26 @@ rfrps conn --comp -j
 前两条命令按映射显示当前策略，JSON 的 `data.items[].compression` 为 `auto`、`on` 或 `off`。`compression_enabled` 为真表示允许压缩，实际仍可发送原始帧。已有连接在客户端重载后仍沿用建立时的策略，可用 `rfrps conn --comp` 查看。私有连接还可查看 `private_path`、`access_compression` 和 `provider_compression`，直连使用访问端策略，中转时两个客户端各自决定自己到网关一段的策略。
 
 受限网络下可选用 [WebSocket 与 WSS](configuration_zh.md#websocket-与-wss) 和[自定义 DNS 与环境代理](configuration_zh.md#自定义-dns-与环境代理)。用 `rfrps ts -T wss` 或 `rfrps ts -T websocket` 查询实际会话。客户端 `rfrpc info -j` 显示 `custom_dns`、代理来源 `proxy_source`、代理跳数 `proxy_hops`、配置的源地址 `source_ip` 和拨号超时 `dial_timeout_ms`。源地址为 null 时由系统选择。修改路径后需重启。要恢复 TCP 直连，关闭 `transport.proxy_from_env`，删除代理表和 WebSocket 路径，将两端改为 `protocol = "tcp"` 并重启。
+
+### 网关只读 API
+
+当前源码的原生网关开启[管理页面](configuration_zh.md#管理页面与凭据)后，可在网关本机使用 HTTP Basic 认证查询。每条命令都会提示输入控制台密码，使用其他用户名时请替换 `admin`。远程访问请使用管理入口的 HTTPS 地址和受信任的证书。
+
+```sh
+base=http://127.0.0.1:7500/api/rfrp/v1
+curl -fsS -u admin "$base/clients"
+curl -fsS -u admin "$base/mappings?port=6000"
+curl -fsS -u admin "$base/connections?port=6000"
+curl -fsS -u admin "$base/events"
+```
+
+| `GET /api/rfrp/v1/clients` 顶层字段 | 含义 |
+|---|---|
+| `native_sessions_used` | 网关当前占用的原生会话数，包含其他分页中的会话。 |
+| `native_session_limit` | 网关允许的原生会话总数。 |
+| `service_limit` | 单个原生会话最多可注册的服务数。 |
+
+从 `items` 读取记录。若 `next_after` 非空，将其值作为 `?after=数字` 请求下一页。三个配额字段仅适用于 v1 客户端列表，早期响应可能省略，不能把缺失值当成零。v2 实时接口使用独立游标。未启用管理页面时可在本机用 `rfrps quota -j` 查询配额。
 
 ## 诊断网关运行状态
 
@@ -304,8 +350,11 @@ rfrpc stop -c rfrpc.toml --grace 30s
 - `info -j` 中的 `phase` 为 `draining`、`drained` 或 `drain_failed`，`drain_streams` 表示客户端尚在处理的流数。排空期间不再重连，拒绝新的重载和 Store 写入。排空后进程保留本机查询和停止功能。恢复服务需要先停止再启动。
 - `stop -j` 返回 `outcome`。立即停止为 `stopped`，正常排空为 `drained`，超时强制关闭为 `timed_out`，网关提前断开为 `disconnected`。显式指定的 `--api-timeout` 只限制命令等待时间，已接受的停止操作仍会执行。
 - 目录模式下，`-c` 只停止对应实例。进程收到 SIGTERM 或 Ctrl+C 后，所有原生实例共用 5 秒排空时间。再次发送信号将直接退出。即使关闭 `local_status`，系统信号仍可使用。使用容器或服务管理器时，请留足停止时间并核对自动重启策略。
+- 外部凭据命令阻塞在启动阶段时，可向客户端进程发送 SIGTERM 或按 Ctrl+C。客户端会取消凭据命令并清理子进程。目录模式下，其他实例仍可独立完成注册。
 
 ## 运行中增加服务
+
+如果客户端启用了可写的 `store_file`，可以通过 [Store](configuration_zh.md#持久化动态映射) 增加映射，无需编辑 TOML。[本机演示](examples/README_zh.md#运行本机演示)用这种方式增加并撤销 TCP 6001。要将服务保存在主配置中，请按下面的步骤操作。
 
 使用快捷方式生成的客户端配置时，将下表追加到 `rfrpc.toml`。先确认网关允许 6001 端口，且第二个应用在 8081 监听。
 
@@ -319,7 +368,9 @@ target = "127.0.0.1:8081"
 
 ```sh
 rfrpc verify -c rfrpc.toml
-rfrpc reload
+rfrpc reload -c rfrpc.toml --dry-run -j
+# Review the changed services and substitute the returned preview_id.
+rfrpc reload -c rfrpc.toml --if-preview PREVIEW_ID
 rfrpc status
 ```
 
@@ -352,15 +403,55 @@ sudo -u rfrps /usr/bin/rfrps status
 sudo -u rfrpc /usr/bin/rfrpc status -c /var/lib/rfrpc/rfrpc.toml
 ```
 
-### 升级与回退
+## Linux 离线备份
+
+先停止要备份的实例，再复制整个配置目录，包括分片、密钥、证书和目录内的 Store 文件。保留配套的程序或镜像摘要以便回退。[Docker 部署](docker_zh.md#备份挂载数据)还要保留持久卷中的数据。
+
+**以下命令生成的副本含凭据，未经加密。** 请将副本保存在加密存储的私有目录中，放在原配置目录和网站根目录之外。示例沿用[首次启动](#首次启动)中的 `gateway/rfrps.toml`，请在可信的上级目录执行。
+
+```sh
+# Run as the service user from the parent directory of gateway/.
+(
+  set -eu
+  umask 077
+  snapshot=$(mktemp -d ./rfrp-snapshot.XXXXXXXX)
+  cp -a gateway "$snapshot/gateway"
+  diff -qr --no-dereference gateway "$snapshot/gateway"
+  printf 'Snapshot saved in %s\n' "$snapshot"
+)
+```
+
+先恢复到新目录。把示例目录名替换为上一步输出的实际名称，在校验前准备好外部文件和环境变量。
+
+```sh
+# Replace the example name with the directory printed above.
+(
+  set -eu
+  snapshot=./rfrp-snapshot.XXXXXXXX
+  test -d "$snapshot/gateway"
+  restore=$(mktemp -d ./rfrp-restore.XXXXXXXX)
+  cp -a "$snapshot/gateway" "$restore/gateway"
+  diff -qr --no-dereference "$snapshot/gateway" "$restore/gateway"
+  rfrps verify -c "$restore/gateway/rfrps.toml"
+  printf 'Verified copy in %s/gateway\n' "$restore"
+)
+```
+
+- 备份客户端时将两段命令中的 `gateway` 换成 `client`，并用 `rfrpc verify -c "$restore/client/rfrpc.toml"` 校验。使用原始 frp 配置时加上 `--mode frp`，文件名改为实际名称。
+- 保留相对路径结构。另行备份目录外的文件，包括 `--key-file` 保存的绝对路径所指向的密钥、SSH 密钥、外部 Store 和符号链接指向的文件。在新主机上重新配置环境变量和凭据命令。
+- 以运行服务的用户检查文件属主及权限，核对授权范围和已撤销的凭据。把服务指向校验通过的副本，启动后发起一次真实请求。确认成功前请保留原目录。
+
+**已有加密归档。** 请保留当初创建归档的工具和独立备份密钥，升级前先用原工具恢复到新目录。当前构建无法直接读取这类归档。
+
+## 升级与回退
 
 **从 v0.1.1 升级**　v0.1.1 仍可继续使用 frp 兼容模式（`--mode frp`）。新版原生模式有较大升级，与 v0.1.1 不兼容。请先停止所有 v0.1.1 原生客户端，再在同一维护窗口升级网关和全部客户端。回退时同时恢复两端程序及配套配置。
 
 **原生压缩配置变更**　请移除网关的 `transport.compression`。如果客户端配置包含 `dynamic_compression` 和 `services.compressible`，请将它们移除。客户端默认策略已改为 `auto`，需要保持不压缩的服务请显式设置 `compression = "off"`。使用旧开发版 Store 时先备份，在受保护的离线副本中移除服务条目的 `compressible` 字段。让客户端配置引用副本并通过校验后再切换。详见[压缩策略与继承规则](configuration_zh.md#压缩)。
 
-保留两端配置、凭据、证书、插件数据和旧程序。Linux 上当前源码构建的 `rfrp-backup` 支持自动 TLS 与原生账户，包含配置目录内相对路径引用的密钥文件、OIDC 凭据和账户证书。归档最多包含 2048 个文件（含主配置），编码后总载荷上限为 16 MiB。签发私钥请离线保管。外部命令、环境变量、绝对路径、SSH 密钥和 Store 数据需单独准备。v0.1.1 的原生备份读取器要求完整双向 TLS 文件或显式明文 SCRAM。备份与原文件应同等保密。
+替换程序前请先[备份配置和凭据](#linux-离线备份)。签发私钥应离线保管。
 
-先升级网关，后升级客户端。校验配置，用 `sudo systemctl restart rfrp@rfrps.service` 或 `sudo systemctl restart rfrp@rfrpc.service` 重启对应服务，并发起一次真实请求。回退时先停止受影响的实例，恢复配套的程序和配置，校验后再启动。Docker 部署见[容器维护](docker_zh.md#维护与排查)。
+用新程序分别校验配置。先启动网关，再启动客户端。systemd 部署可用 `sudo systemctl restart rfrp@rfrps.service` 或 `sudo systemctl restart rfrp@rfrpc.service`。核对映射注册并发起真实请求。回退原生协议变更时，先停止两端，恢复配套的两端程序和配置，再按同样顺序启动。Docker 部署见[容器维护](docker_zh.md#维护与排查)。
 
 ## 常见问题
 
@@ -378,6 +469,7 @@ sudo -u rfrpc /usr/bin/rfrpc status -c /var/lib/rfrpc/rfrpc.toml
 | 身份认证失败 | 核对 `auth.name` 和对应的凭据。省略名称时请求全局授权，填写名称时只验证该账户。自备证书时还要检查时钟、服务端名称及信任根。 |
 | 端口注册失败 | 用 `rfrps usr office` 查看该账户的有效端口，核对全局上限 `auth.allow_ports`、控制端口、仪表盘端口及已有监听。 |
 | 映射存在但业务请求失败 | 在客户端所在网络环境中直接访问后端，确认业务认证和请求协议。 |
+| HTTP 可用但 UDP 超时 | 确认另行放通 UDP 端口。运行 `rfrps udp 6000 -j` 核对包长及丢弃计数。使用 frp 模式时另见 [IPv6 与报文限制](frp_zh.md#ipv6-与-udp)。 |
 | 两台客户端互相冲突 | 使用不同的 `client_id`，分别申请不同的网关端口。 |
 | 目录里存在多个候选配置 | 用 `-c` 显式指定文件，重启前执行 `verify`。 |
 | 忘记控制台密码 | 在网关目录执行 `rfrps admin reset` 后重启，详见[凭据说明](configuration_zh.md#管理页面与凭据)。 |

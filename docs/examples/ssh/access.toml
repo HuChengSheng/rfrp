@@ -8,6 +8,7 @@ token_file = "laptop.key"
 
 [[access]]
 type = "ptcp"
+# Match the SSH username and service from routes.toml, not the -R number.
 provider = "ssh:studio"
 service = "private"
 bind = "127.0.0.1:16000"

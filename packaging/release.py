@@ -63,7 +63,7 @@ def required(condition, message):
 
 def version():
     values = []
-    for crate in ("client", "server", "backup"):
+    for crate in ("client", "server"):
         text = Path(crate, "Cargo.toml").read_text(encoding="utf-8")
         match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', text)
         required(match, f"No version in {crate}")
@@ -74,7 +74,7 @@ def version():
     required(re.fullmatch(rf"{number}\.{number}\.{number}(?:-(?:alpha|beta|rc)\.{number})?", v, re.ASCII),
              "Expected X.Y.Z or X.Y.Z-rc.N, -beta.N or -alpha.N")
     if os.environ.get("GITHUB_REF_TYPE") == "tag":
-        required(os.environ["GITHUB_REF_NAME"] == "v" + v, "Tag must match the three package versions")
+        required(os.environ["GITHUB_REF_NAME"] == "v" + v, "Tag must match the client and server versions")
     return v
 
 
@@ -122,7 +122,7 @@ def cross_env(target, cc, cxx, ar):
 def binaries(name):
     if name.startswith("windows"):
         return ["rfrpc.exe", "rfrps.exe"]
-    return ["rfrpc", "rfrps"] + (["rfrp-backup"] if name in LINUX else [])
+    return ["rfrpc", "rfrps"]
 
 
 def build(name, temp):
@@ -170,8 +170,6 @@ def build(name, temp):
             with exe.open("rb") as f:
                 header = f.read(20)
             required(header[:6] == b"\x7fELF\x02\x01" and header[18:] == b"\xb7\x00", "Expected ARM64 ELF")
-        elif binary == "rfrp-backup":
-            run(*emulator, exe, "--help", stdout=subprocess.DEVNULL)
         else:
             out = subprocess.check_output([*emulator, str(exe), "--version"], text=True)
             required(version() in out.split(), f"Unexpected {binary} version {out}")
@@ -270,7 +268,7 @@ def image_context():
         folder = base / platform.split("/")[0]
         folder.mkdir(parents=True, exist_ok=True)
         with tarfile.open(OUT / archive_name(name)) as t:
-            for binary in ("rfrpc", "rfrps", "rfrp-backup"):
+            for binary in binaries(name):
                 entry = t.getmember(basename(name) + "/" + binary)
                 required(entry.isfile(), f"Invalid {binary}")
                 with t.extractfile(entry) as src, (folder / binary).open("wb") as dst:

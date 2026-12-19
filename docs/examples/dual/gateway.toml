@@ -1,0 +1,21 @@
+# Local demo for current source builds. No ports are exposed on the LAN.
+listen = "127.0.0.1:7443"
+proxy_bind = "127.0.0.1"
+
+[auth]
+# No global credential. Only the named account below can connect.
+allow_ports = ["6000-6001"]
+
+[auth.users.office]
+# Create a fresh token beside this file. See the examples guide.
+token_file = "office.key"
+# Port 6000 serves TCP and UDP. Keep 6001 free for the live Store example.
+allow_ports = ["6000-6001"]
+
+[transport]
+# TLS 1.3 protects both protocols, including plain HTTP sent to the TCP port.
+encryption = "required"
+
+[log]
+to = "console"
+level = "warn"

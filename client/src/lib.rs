@@ -172,6 +172,19 @@ fn verify_frp(config: config::Config, quiet: bool) -> Result<()> {
     tls::for_gateway(&config).map(drop)
 }
 
+#[cfg(all(test, feature = "standalone"))]
+#[tokio::test]
+async fn subcommand_options_take_precedence_over_quick_mapping() {
+    for (line, expected) in [
+        ("-c agent.toml st -n demo --name=other", "duplicate visitor or status name"),
+        ("-c agent.json nathole -l :0 discover --mode native", "NAT discovery requires frp mode"),
+    ] {
+        let args = line.split_whitespace().map(str::to_owned).collect();
+        let error = command(args, TaskTracker::new()).await.unwrap_err();
+        assert_eq!(error.to_string(), expected);
+    }
+}
+
 #[cfg(feature = "standalone")]
 async fn command(args: Vec<String>, shutdown: TaskTracker) -> Result<()> {
     if rfrp_native::identity::handle("rfrpc", &args)? { return Ok(()); }
@@ -184,12 +197,14 @@ async fn command(args: Vec<String>, shutdown: TaskTracker) -> Result<()> {
         rfrp_native::private_file::write_new)? {
         return Ok(());
     }
-    if quick::selected(&args) {
-        return managed(|signal| quick::run(&args, shutdown, signal)).await;
-    }
+    // An explicit subcommand owns its options even after global flags.
+    // In particular, -n filters status and -l binds the NAT discovery socket.
     if reload::command(&args, options).await? { return Ok(()); }
     if let Some(index) = nathole::command_index(&args) {
         return nathole::command(&args, index, options.strict).await;
+    }
+    if quick::selected(&args) {
+        return managed(|signal| quick::run(&args, shutdown, signal)).await;
     }
     if args.first().is_some_and(|cmd| cmd == "help")
         && args.get(1).is_some_and(|cmd| matches!(cmd.as_str(), "nat" | "nathole")) {
@@ -355,16 +370,23 @@ async fn run_client(path: PathBuf, mode: Option<String>, options: ConfigOptions,
             }
         }
     }).await.context("client configuration loader stopped")??;
+    if signal.is_cancelled() { return Ok(()); }
     let (config, connector, original) = match prepared {
         Prepared::Native(mut cfg) => {
-            if let Some(auth) = &mut cfg.auth { auth.load_startup_token().await?; }
+            if let Some(auth) = &mut cfg.auth {
+                let loaded = auth.load_startup_token_until(signal.cancelled()).await;
+                if signal.is_cancelled() { return Ok(()); }
+                loaded?;
+            }
             cfg.transport_tasks = shutdown;
             drop(startup);
             return native_admin::run_ready(&path, cfg, None, signal).await;
         }
         Prepared::Frp(mut config, connector, original) => {
             config.kcp_shutdown = shutdown;
-            config.auth.load_startup_token().await?;
+            let loaded = config.auth.load_startup_token_until(signal.cancelled()).await;
+            if signal.is_cancelled() { return Ok(()); }
+            loaded?;
             (*config, connector, original)
         }
     };

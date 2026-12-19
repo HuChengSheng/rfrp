@@ -175,13 +175,25 @@ impl Drop for ProcessGroup {
 }
 
 impl AuthorizedExec {
-    #[cfg(windows)]
     pub async fn read(&self) -> Result<Vec<u8>> {
-        windows::read(self.0.clone()).await
+        self.read_until(std::future::pending()).await
     }
 
+    /// The Windows owner closes its kill-on-close job even if cancellation
+    /// races a suspended process being returned by the startup task.
+    #[cfg(windows)]
+    pub async fn read_until(&self, stop: impl std::future::Future<Output = ()>) -> Result<Vec<u8>> {
+        tokio::select! {
+            biased;
+            _ = stop => Err(anyhow!("credential helper cancelled")),
+            result = windows::read(self.0.clone()) => result,
+        }
+    }
+
+    /// Observe shutdown inside the child owner. Dropping the read future
+    /// from outside would kill the process without waiting for it to exit.
     #[cfg(not(windows))]
-    pub async fn read(&self) -> Result<Vec<u8>> {
+    pub async fn read_until(&self, stop: impl std::future::Future<Output = ()>) -> Result<Vec<u8>> {
         let mut command = Command::new(executable(&self.0.command)?);
         command.args(&self.0.args)
             .envs(self.0.env.iter().map(|e| (&e.name, &e.value)))
@@ -193,7 +205,7 @@ impl AuthorizedExec {
         #[cfg(unix)]
         let mut group = ProcessGroup(child.id().and_then(|id| rustix::process::Pid::from_raw(id as i32)));
         let stdout = child.stdout.take().context("missing credential helper stdout")?;
-        let result = timeout(TIME_LIMIT, async {
+        let read = timeout(TIME_LIMIT, async {
             let mut data = Vec::new();
             stdout.take(LIMIT as u64 + 1).read_to_end(&mut data).await?;
             ensure!(data.len() <= LIMIT, "credential helper output exceeds 64 KiB");
@@ -202,7 +214,12 @@ impl AuthorizedExec {
             { group.0 = None; } // The leader was reaped. Its PID can be reused.
             ensure!(status.success(), "credential helper exited unsuccessfully ({status})");
             Ok(trim_file_token(&data).to_vec())
-        }).await.context("credential helper timed out").and_then(|inner| inner);
+        });
+        let result = tokio::select! {
+            biased;
+            _ = stop => Err(anyhow!("credential helper cancelled")),
+            result = read => result.context("credential helper timed out").and_then(|inner| inner),
+        };
         if result.is_err() {
             #[cfg(unix)]
             drop(group);
@@ -211,5 +228,25 @@ impl AuthorizedExec {
             }
         }
         result
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelled_startup_can_retry_the_same_source() -> Result<()> {
+        let mut config: crate::compat::AuthConfig<()> = serde_json::from_value(serde_json::json!({
+            "tokenSource": {"type":"exec", "exec":{"command":"/bin/echo","args":["test-value"]}}
+        }))?;
+        config.resolve(ExecPolicy { allow_token_source: true })?;
+        let error = config.load_startup_token_until(std::future::ready(())).await.unwrap_err();
+        assert_eq!(error.to_string(), "credential helper cancelled");
+        assert!(config.has_startup_token());
+        assert!(config.token.is_empty());
+        config.load_startup_token().await?;
+        assert_eq!(config.token, b"test-value");
+        Ok(())
     }
 }

@@ -1,10 +1,13 @@
+# frp mode. Keep both the tunnel and mapped services on loopback.
 bindAddr = "127.0.0.1"
 bindPort = 7000
 proxyBindAddr = "127.0.0.1"
 allowPorts = [{ single = 6000 }]
 auth.method = "token"
 auth.tokenSource.type = "file"
+# frp mode resolves credential paths from the process working directory.
 auth.tokenSource.file.path = "frp.token"
+# Keep the private key on the gateway. Only share the certificate and token.
 transport.tls.force = true
 transport.tls.certFile = "gateway.crt"
 transport.tls.keyFile = "gateway.key"

@@ -6,4 +6,5 @@ local_reload = true
 
 [auth]
 method = "token"
+# Set the same value for both processes. Keep credentials out of rules/.
 token_env = "RFRP_KEY"

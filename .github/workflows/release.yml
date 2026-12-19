@@ -209,7 +209,6 @@ jobs:
             docker buildx build -f packaging/Dockerfile --target "$role" --platform linux/amd64 \
               --load -t "local/$role:check" dist/images
             docker run --rm --network none "local/$role:check" --version
-            docker run --rm --network none --entrypoint rfrp-backup "local/$role:check" --help
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

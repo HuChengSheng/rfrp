@@ -31,5 +31,6 @@ bind = "127.0.0.1:16000"
 [[access]]
 provider = "studio"
 service = "echo"
+# PUDP always uses the gateway relay. Leave path unset.
 type = "pudp"
 bind = "127.0.0.1:16000"

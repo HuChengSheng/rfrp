@@ -1,0 +1,11 @@
+# Native SDK example. Keep both listeners on loopback for this local test.
+listen = "127.0.0.1:7443"
+proxy_bind = "127.0.0.1"
+
+# Limit all accounts to a single gateway port. No global credential is set.
+[auth]
+allow_ports = ["6000"]
+
+# The gateway creates its TLS 1.3 certificate in memory.
+[auth.users.demo]
+token_file = "native.key" # Relative to this file. Never commit the key.

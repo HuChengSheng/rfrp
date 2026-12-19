@@ -1,7 +1,8 @@
 # Run on the private host. Set server in ./client/rfrpc.toml to the remote gateway.
 services:
   client:
-    image: huchengsheng/rfrpc:0.1.1
+    # Set RFRPC_IMAGE to use a local build. Match the gateway on the other host.
+    image: ${RFRPC_IMAGE:-huchengsheng/rfrpc:0.1.1}
     command: ["-c", "/etc/rfrp/rfrpc.toml"]
     restart: unless-stopped
     volumes:

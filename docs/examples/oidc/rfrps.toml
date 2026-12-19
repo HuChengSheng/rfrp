@@ -1,5 +1,7 @@
 # Native gateway. Replace the example issuer, audience and subjects.
 listen = "0.0.0.0:7443"
+# Keep the application on the gateway host until you intend to expose it.
+proxy_bind = "127.0.0.1"
 
 [tls]
 # Clients must verify this gateway before sending bearer tokens.

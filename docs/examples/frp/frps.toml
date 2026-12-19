@@ -1,0 +1,13 @@
+# Official frps v0.72.0 or rfrps --mode frp. Run from the example directory.
+bindAddr = "127.0.0.1"
+bindPort = 7000
+proxyBindAddr = "127.0.0.1"
+allowPorts = [{ single = 6000 }]
+
+# Generate the token and the local demo certificate as shown in docs/frp.md.
+auth.method = "token"
+auth.tokenSource.type = "file"
+auth.tokenSource.file.path = "frp.token"
+transport.tls.force = true
+transport.tls.certFile = "gateway.crt"
+transport.tls.keyFile = "gateway.key"

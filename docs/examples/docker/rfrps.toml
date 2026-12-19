@@ -1,3 +1,4 @@
+# This TCP example runs on a matching 0.1.1 pair or a matching source-built pair.
 # The client reaches this listener as gateway:7443 on the tunnel network.
 mode = "native"
 listen = "0.0.0.0:7443"
@@ -8,13 +9,14 @@ proxy_bind = "0.0.0.0"
 
 [auth]
 method = "token"
-# The keygen service creates this file once in a private volume.
+# The demo creates this file once. On two hosts, copy the same key securely.
 token_file = "/etc/rfrp/connection.key"
+# Authorize the port inside the gateway container, even if the host port differs.
 allow_ports = ["6000"]
 
 [transport]
 encryption = "required"
-# Compression is configured on the client.
+# Current source builds take the compression policy from the client.
 
 # Send structured logs to docker compose logs. No dashboard is exposed.
 [log]

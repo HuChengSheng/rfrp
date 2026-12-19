@@ -1,8 +1,9 @@
 # One-machine demo. Only the forwarded HTTP port is published on the host.
 # Keep the project name stable so that the key survives container replacement.
+# To use a matching source build, set RFRPS_IMAGE and RFRPC_IMAGE together.
 services:
   keygen:
-    image: huchengsheng/rfrps:0.1.1
+    image: ${RFRPS_IMAGE:-huchengsheng/rfrps:0.1.1}
     # The image runs as UID 65532. A fresh volume inherits /etc/rfrp permissions.
     volumes:
       - keys:/etc/rfrp
@@ -22,7 +23,7 @@ services:
         target: /etc/rfrp/rfrps.toml
 
   gateway:
-    image: huchengsheng/rfrps:0.1.1
+    image: ${RFRPS_IMAGE:-huchengsheng/rfrps:0.1.1}
     command: ["-c", "/etc/rfrp/rfrps.toml"]
     depends_on:
       keygen:
@@ -45,7 +46,7 @@ services:
     networks: [tunnel]
 
   client:
-    image: huchengsheng/rfrpc:0.1.1
+    image: ${RFRPC_IMAGE:-huchengsheng/rfrpc:0.1.1}
     command: ["-c", "/etc/rfrp/rfrpc.toml"]
     depends_on:
       gateway:

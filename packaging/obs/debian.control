@@ -11,11 +11,10 @@ Package: rfrpc
 Architecture: amd64 arm64
 Depends: ${shlibs:Depends}, ${misc:Depends}, ca-certificates
 Description: rfrp tunnel client
- Connect private services to a remote rfrp gateway. Includes rfrp-backup.
+ Connect private services to a remote rfrp gateway.
 
 Package: rfrps
 Architecture: amd64 arm64
 Depends: ${shlibs:Depends}, ${misc:Depends}, ca-certificates
 Description: rfrp reverse proxy gateway
  Accept tunnel clients and provide the embedded management console.
- Includes the rfrp-backup utility.

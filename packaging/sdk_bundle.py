@@ -162,7 +162,7 @@ unexpected_cfgs = {{ level = "warn", check-cfg = ['cfg(feature, values("standalo
         shutil.copyfile(root / "LICENSE", dest / "LICENSE")
         (dest / "licenses").mkdir()
         (dest / "examples").mkdir()
-        for file in (f"{role}.rs", f"frp{role[0]}.toml"):
+        for file in (f"{role}.rs", f"frp{role[0]}.toml", f"native_{role}.rs", f"native_{role}.toml"):
             shutil.copyfile(sdk / "examples" / file, dest / "examples" / file)
         api = (sdk / "src/lib.rs").read_text(encoding="utf-8")
         docs, exports = api.split("#![forbid(unsafe_code)]")

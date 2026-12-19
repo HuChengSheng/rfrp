@@ -60,6 +60,10 @@ struct Arguments<'a> {
     store_args: Vec<&'a str>,
 }
 
+fn inline_global(arg: &str) -> Option<(&str, &str)> {
+    arg.split_once('=').filter(|(key, _)| matches!(*key, "-c" | "--config" | "--mode"))
+}
+
 fn parse(args: &[String]) -> Result<Parsed<'_>> {
     if matches!(args, [help, topic, sub] if help == "help" && topic == "store"
                 && matches!(sub.as_str(), "get" | "list" | "ls" | "explain" | "add" | "set" | "rm" | "remove")) {
@@ -75,6 +79,7 @@ fn parse(args: &[String]) -> Result<Parsed<'_>> {
     let verb = loop {
         match scan.next().map(String::as_str) {
             Some("-c" | "--config" | "--mode" | "-d" | "--config-dir") => { scan.next(); }
+            Some(flag) if inline_global(flag).is_some() => continue,
             Some("--local") => continue,
             Some(cmd) if command_help(cmd).is_some() => break cmd,
             _ => return Ok(Parsed::Other),
@@ -98,6 +103,13 @@ fn parse(args: &[String]) -> Result<Parsed<'_>> {
     let mut seen_verb = false;
     let mut iter = args.iter().map(String::as_str);
     while let Some(arg) = iter.next() {
+        if let Some((key, value)) = inline_global(arg) {
+            let field = if key == "--mode" { &mut mode } else { &mut file };
+            ensure!(field.is_none(), "duplicate {verb} option");
+            ensure!(!value.is_empty(), "missing option value");
+            *field = Some(value);
+            continue;
+        }
         let field = match arg {
             cmd if cmd == verb && !seen_verb => { seen_verb = true; continue; }
             "--local" => {
@@ -183,6 +195,31 @@ fn parse(args: &[String]) -> Result<Parsed<'_>> {
         verb, query, file, mode, directory, name, after, kind, grace, preview, timeout: api_timeout,
         local_only, dry_run, reload_dns, json_output, health, tls2raw, store_args,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn global_options_work_on_either_side_of_status() {
+        for line in [
+            "-c agent.toml st -n demo --mode=native",
+            "--mode=native --config=agent.toml status --name demo",
+            "st --mode native -c=agent.toml --name=demo",
+        ] {
+            let args: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
+            let Parsed::Run(cmd) = parse(&args).unwrap() else { panic!("{line}") };
+            assert!(cmd.query == Some(ReadQuery::Status));
+            assert_eq!(cmd.file, Some("agent.toml"));
+            assert_eq!(cmd.mode, Some("native"));
+            assert_eq!(cmd.name, Some("demo"));
+        }
+        for line in ["-c a st --config=b", "--mode=native st --mode frp", "--config= st"] {
+            let args: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
+            assert!(parse(&args).is_err(), "{line}");
+        }
+    }
 }
 
 fn native_grace(value: &str) -> Result<u32> {

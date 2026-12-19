@@ -1,12 +1,17 @@
 # rfrp-server
 
-[简体中文](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/server/README_zh.md) · [API reference](https://docs.rs/rfrp-server) · [Examples](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/server/examples) · [Repository](https://github.com/HuChengSheng/rfrp)
+[简体中文](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/server/README_zh.md) · [Published API](https://docs.rs/rfrp-server) · [Examples](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/server/examples) · [Repository](https://github.com/HuChengSheng/rfrp)
 
-Use this crate to accept tunnel clients inside a Rust application. The host owns the Tokio runtime, the serving future and shutdown signals. Add only `rfrp-server` for a gateway. Cargo also resolves `rfrp-client` with its default features disabled to share the in-process channel types. The client engine is compiled only when you enable it.
+Accept tunnels and publish mapped ports in a Tokio application. A network gateway only needs the server SDK. Your host supplies the Tokio runtime and handles shutdown. Both modes read trusted, existing configuration files. The SDK disables external credential commands.
+
+| Mode | Entry point | Peer |
+|---|---|---|
+| Native | `NativeGateway::load` | rfrp built from the same source revision. Use a path dependency for this API. |
+| frp | `Gateway::load_frp` | Official frp v0.72.0 or rfrp in frp mode. Available in the v0.1.1 SDK. |
 
 ## Add the SDK
 
-Use Rust 1.97.1 or a compatible toolchain, a C/C++ compiler, CMake and Perl. For a local checkout, use `rfrp-server = { path = "/path/to/rfrp/sdk/rust/server" }`. To use [rfrp-server from crates.io](https://crates.io/crates/rfrp-server), add these dependencies to your application's Cargo.toml.
+The examples use Rust 1.97.1, a C/C++ compiler, CMake and Perl. For the [published package](https://crates.io/crates/rfrp-server), add the following to your application’s `Cargo.toml`. The published server package depends on the matching client crate with default features disabled to share virtual channel types.
 
 ```toml
 [dependencies]
@@ -15,79 +20,114 @@ anyhow = "1"
 tokio = { version = "1", features = ["macros", "rt", "signal", "time", "net"] }
 ```
 
-## Native gateway
+**For native mode**, replace the `rfrp-server` line with `rfrp-server = { path = "/path/to/rfrp/sdk/rust/server" }` and adjust the path to your checkout. The v0.1.1 release predates this native API and protocol. The commands below run examples from a current source checkout.
 
-The current source also supports [SSH reverse forwarding](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#ssh-reverse-forwarding). An explicit `[ssh]` table starts a separate public-key-only listener with `serve_network()`. Omit the table to keep SSH disabled. Dropping the serving future stops both listeners.
+## Run the native demo
 
-Use a local path dependency for the new `NativeGateway` API. Supply an existing native `rfrps.toml` and omit `[web]` or set `web.enabled = false`. The host owns the serving future. Dropping it stops the listener. Use `observer()` for in-process queries.
+The [server example](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/server/examples/native_server.rs) and [client example](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/client/examples/native_client.rs) forward TCP from `127.0.0.1:6000` to `127.0.0.1:8080`. The [gateway configuration](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/server/examples/native_server.toml) allows only port 6000. The [client configuration](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/client/examples/native_client.toml) authenticates as `demo` and uses `demo-laptop` as its instance ID.
 
-Obtain `let policy = gateway.private_policy();` before calling `serve_network()`. Edit `[[private_services]]` in the original file, call `policy.preview().await?` and review the changes. Pass the returned `previewId` string to `policy.apply(id).await?`. Use `policy.summary()` for the revision and rule count. The read-only `observer()` has no reload authority.
-
-For native tunnel accounts, obtain `Some(Users)` from `gateway.users()` before `serve_network()`. Standalone device grants have no account handle. Use `users.list()` to view account names, authentication methods and effective ports. `users.summary()` returns the revision, enabled count and disabled count. To revoke `office`, replace its `[auth.users.office]` settings with `enabled = false` in the original file. Inspect `users.preview().await?` and pass its `previewId` to `users.apply(id).await?`. Revocation disconnects every session of that account. The host cannot execute credential commands.
-
-Obtain `SharedRoutes` with `gateway.shared_routes()` before calling `serve_network()`. Edit `[[routes]]` on existing listeners, review `routes.preview().await?` and pass its `previewId` string to `routes.apply(id).await?`. Use `routes.summary()` for the active revision and rule count. New requests on persistent HTTP connections use the updated routes.
-
-Call `gateway.site_certificates()` before `serve_network()` to obtain a site certificate handle. It returns `None` when the gateway terminates neither HTTPS nor secure TCPMUX. After deploying the new files, call `sites.preview().await?`, review `changes` and pass the returned `previewId` to `sites.apply(id).await?`. Use `sites.snapshot()` to inspect the active revision and certificate digests.
-
-The native gateway follows each client's [compression policy](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#compression). Keep `transport.compression` out of `rfrps.toml`. A private relay applies each endpoint's policy to its own link. Direct traffic uses the access client's policy in both directions.
-
-Control and work connections default to TLS 1.3 even for HTTP services. Plaintext requires explicit `transport.encryption = "off"` and separate SCRAM credentials on both peers. Only use it on an independently protected network.
-
-With current source builds, set `protocol = "quic"` under `[transport]` on both peers and allow UDP on the gateway port (7443 by default). QUIC always uses TLS 1.3 and independent bidirectional streams. Plaintext SCRAM is available only over TCP.
-
-```rust
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> anyhow::Result<()> {
-let gateway = rfrp_server::NativeGateway::load("rfrps.toml").await?;
-let observer = gateway.observer();
-tokio::select! {
-    result = gateway.serve_network() => result?,
-    stop = tokio::signal::ctrl_c() => stop?,
-}
-Ok(())
-}
-```
-
-## Run a local tunnel in frp mode
-
-Use the frp configuration format with TLS and a nonempty token or OIDC. Native quick-start configuration files use a different protocol. The example forwards gateway port 6000 to a service on the client's loopback port 8080.
-
-1. In a clean checkout, follow the [loopback setup](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp.md#try-it-on-one-machine) to generate `frp.token`, `gateway.crt` and `gateway.key` in a private working directory. Keep the private key on the gateway. Use a local test service on port 8080.
-2. Run both examples from the repository root in separate terminals with the three test files in that working directory. Start the [server](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/server) first, then the [client](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/client). This command runs the gateway example.
+From the repository root, use a POSIX shell with OpenSSL and Python 3. These commands assume Cargo’s default target directory. They create a private directory, print its path and serve just the `www` subdirectory. Skip the Python command if an HTTP service is already listening on port 8080.
 
 ```sh
-cargo run -p rfrp-server --example server -- sdk/rust/server/examples/frps.toml
+(
+set -e
+cargo build --locked -p rfrp-client -p rfrp-server --examples
+umask 077
+demo=$(mktemp -d)
+ln -s "$PWD/target/debug/examples/native_server" "$PWD/target/debug/examples/native_client" "$demo/"
+cp sdk/rust/server/examples/native_server.toml sdk/rust/client/examples/native_client.toml "$demo/"
+cd "$demo"
+openssl rand -hex 32 > native.key
+mkdir www
+printf 'hello from the SDK\n' > www/index.html
+pwd
+python3 -m http.server 8080 --bind 127.0.0.1 --directory www
+)
 ```
 
-3. Open `http://127.0.0.1:6000/` if the backend serves HTTP. Stop the client with Ctrl+C before stopping the gateway.
+Open three more terminals and change to the directory printed by `pwd` in each.
 
-## frps.toml
+1. Run `./native_server`. The control listener uses TCP 7443.
+2. Run `./native_client`. Wait for `web :6000 running`.
+3. Run `curl --noproxy '*' http://127.0.0.1:6000/`. The sample page returns `hello from the SDK`.
 
-The sample in [examples/frps.toml](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/server/examples/frps.toml) uses relative paths. Run your own program from the directory containing the credentials, or set absolute paths. For a network deployment, adjust the gateway address, certificate name and access controls.
+Stop the client, gateway and HTTP service with Ctrl+C. Both examples accept a configuration path as their first argument. Native `token_file` paths are relative to the configuration file. Keep `native.key` private.
+
+This demo uses TLS 1.3 with an in-memory gateway certificate. An HTTP backend does not change the tunnel’s encryption. Both peers can select `tcp`, `websocket`, `wss` or `quic` in `transport.protocol`. QUIC uses UDP and always multiplexes. Plaintext requires TCP, explicit `transport.encryption = "off"` on both peers and separate SCRAM credentials. See [native configuration](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md).
+
+## Native gateway lifecycle
+
+[`NativeGateway::load(path).await?`](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/server/examples/native_server.rs) reads an existing configuration. The host owns the serving future and the shutdown signal. Obtain the handles you need before calling `serve_network()`, which consumes the gateway. Poll the future to bind the listeners. Dropping it stops serving.
+
+Omit `[web]` and `[metrics]` or set both `enabled` flags to `false`. The SDK starts no dashboard, metrics listener or CLI. An optional [SSH listener](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#ssh-reverse-forwarding) accepts public keys only. Leave out `[ssh]` to disable it.
+
+| Handle | Use |
+|---|---|
+| `gateway.observer()` | Read-only status, sessions, mappings, connections and events. Call `query("status", 0)` for totals. Start with `live("clients", None)` and pass `next_cursor` back unchanged. Restart pagination on a stale cursor. |
+| `gateway.users()` | Returns `Some(Users)` for account-based configurations. `summary()` returns the revision, enabled count and disabled count. `list()` shows authentication methods and effective port permissions. Independent grants have no account handle. |
+| `gateway.private_policy()` | Reload `[[private_services]]` and revoke access for affected transfers. |
+| `gateway.shared_routes()` | Change `[[routes]]` on existing listeners. New HTTP requests on persistent connections use the updated routes. |
+| `gateway.site_certificates()` | Rotate gateway-terminated HTTPS and secure TCPMUX site certificates. Returns `None` without such routes. Use `snapshot()` for the active certificates. |
+
+Keep reload handles with the trusted host. Edit the original files, call the appropriate handle’s `preview().await?` and review the result. Pass the returned `previewId` as `&str` to `apply(id).await?`. A rejected preview ID requires a fresh review. For example, replacing the contents of `[auth.users.demo]` with `enabled = false` and applying the account change disconnects every session of that account.
+
+Each client selects its [compression policy](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#compression). Leave `transport.compression` out of the gateway configuration. A private relay applies each endpoint’s policy to its own link. Direct PTCP uses the access client’s policy in both directions.
+
+## Run the frp demo
+
+Stop the native pair first to free port 6000. Keep the HTTP service on port 8080 running or start it again. From the repository root, prepare a separate working directory with the [frp loopback credentials](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp.md#try-it-on-one-machine).
+
+```sh
+(
+set -e
+cargo build --locked -p rfrp-client -p rfrp-server --examples
+umask 077
+demo=$(mktemp -d)
+ln -s "$PWD/target/debug/examples/server" "$PWD/target/debug/examples/client" "$demo/"
+cp sdk/rust/server/examples/frps.toml sdk/rust/client/examples/frpc.toml "$demo/"
+cd "$demo"
+openssl rand -hex 32 > frp.token
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 7 \
+  -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost" \
+  -addext "basicConstraints=CA:FALSE" -keyout gateway.key -out gateway.crt
+pwd
+)
+```
+
+In separate terminals, change to the new directory printed by `pwd`. Run `./server` first and `http_proxy= ./client` second to bypass any outbound HTTP proxy for this loopback test. The control port is 7000. Verify the same URL on port 6000. Stop the client before stopping the gateway.
+
+Both hosts require TLS. Authenticate with a nonempty token or OIDC. The client must verify the gateway with a trusted CA or system roots. The local sample trusts `gateway.crt` for `localhost`. Keep `gateway.key` on the gateway. Relative frp credential paths resolve from the process working directory.
+
+### frps.toml
 
 ```toml
+# frp mode. Keep both the tunnel and mapped services on loopback.
 bindAddr = "127.0.0.1"
 bindPort = 7000
 proxyBindAddr = "127.0.0.1"
 allowPorts = [{ single = 6000 }]
 auth.method = "token"
 auth.tokenSource.type = "file"
+# frp mode resolves credential paths from the process working directory.
 auth.tokenSource.file.path = "frp.token"
+# Keep the private key on the gateway. Only share the certificate and token.
 transport.tls.force = true
 transport.tls.certFile = "gateway.crt"
 transport.tls.keyFile = "gateway.key"
 ```
 
-## Embed the gateway
+### Embed the server
 
-Copy this example into `src/main.rs` and put `frps.toml` in your working directory, or pass its path as the first argument.
+Copy this into `src/main.rs` and supply `frps.toml` in the working directory, or pass the configuration path as the first argument.
 
 ```rust
 use rfrp_server::Gateway;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
-    let path = std::env::args_os().nth(1).unwrap_or_else(|| "frps.toml".into());
+    let path = std::env::args_os()
+        .nth(1)
+        .unwrap_or_else(|| "frps.toml".into());
     let gateway = Gateway::load_frp(path).await?;
     let observer = gateway.observer();
     tokio::select! {
@@ -101,12 +141,10 @@ async fn main() -> anyhow::Result<()> {
 }
 ```
 
-## Lifecycle and troubleshooting
-
-- `Gateway::load_frp` loads settings. Poll `serve_network()` to listen. A bind error usually means a configured port is already in use. Dropping the future stops the gateway.
-- Get an `Observer` before starting the gateway. Use `query("status", 0)` for a snapshot. For paginated results use `live("clients", None)`, then supply the returned cursor. Restart pagination if the list changes.
-- `serve(listener, false)` accepts one in-process identity. For multiple identities, poll `serve_pool` before awaiting `VirtualPool::attach`. Retain the lease until shutdown. Dropping it revokes the connectors.
-- Keep SSH, HTTP management, metrics listeners and Prometheus disabled. For login failures, check the token, TLS trust and server name. For rejected mappings, check `allowPorts` and existing listeners.
+- `Gateway::load_frp` validates settings. Poll `serve_network()` for network clients. Obtain an `Observer` first. Dropping the serving future stops the gateway.
+- `serve(listener, false)` accepts one virtual identity. To use multiple identities, poll `serve_pool` before awaiting `VirtualPool::attach`. Hold each `VirtualLease` until shutdown. Dropping a lease revokes its connectors.
+- A virtual-only gateway leaves the network control listener closed and requires KCP and QUIC bind ports to be disabled. Mapped services can still open real ports.
+- Keep the frp SSH gateway, HTTP management, metrics and Prometheus disabled. For rejected mappings, check `allowPorts` and other listeners.
 
 ## License
 

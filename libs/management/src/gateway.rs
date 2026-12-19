@@ -134,6 +134,14 @@ pub struct Page<T> {
     pub connection: Option<Connection>,
     pub items: Vec<T>,
     pub next_after: Option<u64>,
+    /// Gateway-wide native usage, independent of pagination on the v1 clients list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_sessions_used: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_session_limit: Option<usize>,
+    /// Maximum registered services per native session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_limit: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -361,7 +369,7 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
-    use super::Session;
+    use super::{Mapping, Page, Session};
     use serde_json::json;
 
     #[test]
@@ -371,5 +379,24 @@ mod tests {
         assert!(session.pool_count.is_none());
         assert!(session.pool_policy.is_none());
         assert_eq!(serde_json::to_value(session).unwrap(), legacy);
+    }
+
+    #[test]
+    fn client_page_preserves_optional_native_limits_without_adding_fields_to_other_lists() {
+        let empty = json!({"client":null, "mapping":null, "connection":null, "items":[], "next_after":null});
+        let old: Page<Session> = serde_json::from_value(empty.clone()).unwrap();
+        let mappings: Page<Mapping> = serde_json::from_value(empty.clone()).unwrap();
+        assert_eq!(serde_json::to_value(old).unwrap(), empty);
+        assert_eq!(serde_json::to_value(mappings).unwrap(), empty);
+
+        let mut current = empty;
+        current["native_sessions_used"] = json!(0);
+        current["native_session_limit"] = json!(64);
+        current["service_limit"] = json!(32);
+        let page: Page<Session> = serde_json::from_value(current.clone()).unwrap();
+        assert_eq!(page.native_sessions_used, Some(0));
+        assert_eq!(page.native_session_limit, Some(64));
+        assert_eq!(page.service_limit, Some(32));
+        assert_eq!(serde_json::to_value(page).unwrap(), current);
     }
 }

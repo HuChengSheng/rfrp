@@ -17,5 +17,6 @@ cert_file = "gateway.pem"
 key_file = "gateway-key.pem"
 ca_file = "ca.pem"
 
+# Issue a standalone grant without --user. Do not add an [auth] table.
 # Append the complete [[grants]] table from the issuer's grant.toml.
 # No device can register until it has a grant.

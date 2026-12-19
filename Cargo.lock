@@ -3456,23 +3456,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rfrp-backup"
-version = "0.1.1"
-dependencies = [
- "anyhow",
- "chacha20poly1305",
- "clap",
- "rand 0.8.8",
- "rfrp-json",
- "rustix",
- "rustls",
- "serde_json",
- "tempfile",
- "toml",
- "zeroize",
-]
-
-[[package]]
 name = "rfrp-client"
 version = "0.1.1"
 dependencies = [
