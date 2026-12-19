@@ -4,17 +4,17 @@
 
 Use **`rfrps.toml`** on the gateway and **`rfrpc.toml`** on the private host. The client dials the gateway, which opens the authorized ports. For STCP, XTCP or a peer running frp, see [frp mode](frp.md).
 
-**Version scope**  These examples target the current source. Use the same build on the gateway and every native client. The native protocol in v0.1.1 is incompatible with these builds and supports TCP only. Upgrade the native peers together. [frp mode](frp.md) remains available separately.
+**Version scope**  This guide covers native mode in **v0.2.0**. Use the release binaries or build both programs from the same source revision. Native mode in v0.1.1 supports TCP only and cannot interoperate with v0.2.0. [Upgrade the gateway and clients together](usage.md#upgrade-and-rollback). [frp mode](frp.md) remains available separately.
 
 [Fragments](#configuration-fragments-and-environment-variables) · [Gateway](#gateway) · [SSH](#ssh-reverse-forwarding) · [Client](#client) · [Store](#persistent-mappings) · [Services](#services) · [Private services](#private-tcp-and-udp) · [Virtual network](#virtual-network) · [Web routes](#shared-http-and-https-ports) · [Balancing](#load-balancing-and-health-checks) · [TCPMUX](#shared-tcp-over-connect) · [Limits](#bandwidth-limits) · [Built-in backends](#built-in-backends) · [Transport](#transport) · [Authentication](#connection-key-and-tls) · [Tunnel accounts](#tunnel-accounts) · [Mixed token and mTLS](#mixed-token-and-mtls-example) · [OIDC](#native-oidc-and-credential-helpers) · [Device grants](#device-grants) · [Dashboard](#dashboard-and-credentials) · [Prometheus](#prometheus-metrics) · [Logs](#logs) · [Reload](#reload)
 
 ## Run the sample pair
 
-For automatic setup see [Quick start](../README.md#quick-start). For TCP and UDP together, try the [self-contained local demo](examples/README.md#run-a-local-demo). For a manual TCP setup use [rfrps.toml](examples/rfrps.toml) and [rfrpc.toml](examples/rfrpc.toml) from the same checkout as your binaries. Both bind to loopback here. The commands below download the current main branch examples into a **new private directory**.
+For automatic setup see [Quick start](../README.md#quick-start). For TCP and UDP together, try the [self-contained local demo](examples/README.md#run-a-local-demo). For a manual TCP setup use [rfrps.toml](examples/rfrps.toml) and [rfrpc.toml](examples/rfrpc.toml) from your release archive or source tree. Both bind to loopback here. The commands below download the v0.2.0 examples into a **new private directory**.
 
 ```sh
 mkdir -m 700 rfrp-local && cd rfrp-local
-base=https://raw.githubusercontent.com/HuChengSheng/rfrp/main/docs/examples
+base=https://raw.githubusercontent.com/HuChengSheng/rfrp/v0.2.0/docs/examples
 curl -fsSLO "$base/rfrps.toml"
 curl -fsSLO "$base/rfrpc.toml"
 # Create a fresh key once. Exclusive creation protects an existing key.
@@ -147,7 +147,7 @@ When [backing up the configuration](usage.md#offline-backup-on-linux), keep the 
 
 ## SSH reverse forwarding
 
-Current source builds support standard OpenSSH reverse TCP forwarding without installing `rfrpc`. Omit `[ssh]` to leave the SSH listener off. The SSH connection uses SSH encryption and its own public keys. Native `rfrpc` sessions keep their existing TLS and authentication settings. Shell access, command execution, SFTP, local forwarding and password login are disabled.
+The gateway supports standard OpenSSH reverse TCP forwarding without installing `rfrpc`. Omit `[ssh]` to leave the SSH listener off. The SSH connection uses SSH encryption and its own public keys. Native `rfrpc` sessions keep their existing TLS and authentication settings. Shell access, command execution, SFTP, local forwarding and password login are disabled.
 
 ### Loopback example
 
@@ -253,7 +253,7 @@ The client combines the main file, fragments and Store into one login message. U
 
 ## Persistent mappings
 
-Use a native client built from current source. Enable these settings at the top of `rfrpc.toml`. Restart after enabling the Store or changing its path. Image `0.1.1` predates native Store support.
+Enable these settings at the top of `rfrpc.toml`. Restart after enabling the Store or changing its path. Image `0.1.1` predates native Store support.
 
 ```toml
 local_reload = true
@@ -344,7 +344,7 @@ Authorize 6000–6002 on the gateway. The client registers `worker-6000`, `worke
 
 ### Automatic port assignment
 
-Use current source builds on both peers. For a token gateway, restrict `allow_ports` in the existing `[auth]` table of `rfrps.toml`, for example `allow_ports = ["6000-6010"]`. Apply the change with `rfrps reload users`. For standalone mTLS grants and SCRAM the gateway selects from the device grant. In Docker, publish the same range for each required protocol, e.g. `-p 6000-6010:6000-6010/tcp -p 6000-6010:6000-6010/udp`. Check host firewall rules separately.
+For a token gateway, restrict `allow_ports` in the existing `[auth]` table of `rfrps.toml`, for example `allow_ports = ["6000-6010"]`. Apply the change with `rfrps reload users`. For standalone mTLS grants and SCRAM the gateway selects from the device grant. In Docker, publish the same range for each required protocol, e.g. `-p 6000-6010:6000-6010/tcp -p 6000-6010:6000-6010/udp`. Check host firewall rules separately.
 
 ```toml
 # Append to rfrpc.toml. Only the public port is assigned at registration.
@@ -381,7 +381,7 @@ target = "192.168.1.50:5000"
 
 #### Limit UDP queues
 
-With current source builds, configure public UDP in `rfrps.toml` and private PUDP on the access client in `rfrpc.toml`. These settings apply to requests arriving at the local listener. Each side configures its own limits. Restart the affected process after changes.
+Configure public UDP in `rfrps.toml` and private PUDP on the access client in `rfrpc.toml`. These settings apply to requests arriving at the local listener. Each side configures its own limits. Restart the affected process after changes.
 
 ```toml
 # Per source address and port. These two values are the defaults.
@@ -507,7 +507,7 @@ rfrps conn -t ptcp
 
 ### Reload private access listeners
 
-Enable `local_reload = true` and `dynamic_services = true` at the top of the access client configuration before starting `rfrpc`. Use current builds supporting access checks on both the client and gateway. While the client is online, edit `[[access]]` in the main file or a fragment. For example, change the `web` listener's `bind` to `"127.0.0.1:16001"` and keep `echo` on UDP port 16000.
+Enable `local_reload = true` and `dynamic_services = true` at the top of the access client configuration before starting `rfrpc`. While the client is online, edit `[[access]]` in the main file or a fragment. For example, change the `web` listener's `bind` to `"127.0.0.1:16001"` and keep `echo` on UDP port 16000.
 
 ```sh
 rfrpc verify -c access.toml
@@ -524,7 +524,7 @@ rfrpc info -c access.toml -j
 
 ### Optional direct private TCP
 
-Use current source builds after v0.1.1 on all three nodes. The gateway authorizes every connection. Private TCP (`ptcp`) defaults to `path = "auto"`. Private UDP (`pudp`) only supports relay. Set `path` on the access client under the matching `[[access]]` entry.
+The gateway authorizes every connection. Private TCP (`ptcp`) defaults to `path = "auto"`. Private UDP (`pudp`) only supports relay. Set `path` on the access client under the matching `[[access]]` entry.
 
 | PTCP policy | Order for a new connection | If neither direct path works |
 |---|---|---|
@@ -542,7 +542,7 @@ Direct paths require TLS 1.3. When a client uses an explicit or environment prox
 
 Multi-interface discovery is automatic. Setting `transport.source_ip` pins the local address. Actual egress depends on OS routing. The gateway and authorized peer may learn local or mapped addresses. Use `path = "relay"` to avoid exchanging them. The gateway allows eight seconds for direct negotiation. Corrupt or timed-out negotiation closes the request.
 
-**Upgrade note**  Use the same native build on the gateway, provider and access client. Choosing `relay` skips discovery but cannot make incompatible native protocols interoperate.
+**Upgrade note**  Run v0.2.0 on the gateway, provider and access client. Choosing `relay` skips discovery but cannot make incompatible native protocols interoperate.
 
 Run `rfrpc info -c access.toml -j` on the access client. Under `access[].routing`, `last_path` is `lan`, `direct` (mapped), `relay` or `refused` after a decision. The `direct` count includes `lan`. A relay-only request does not increase `fallback`. `last_failure` can indicate `disabled`, `mapping_changed`, `discovery`, `handshake`, `address_family` or `cooldown`. The gateway only counts relayed payload. The provider records completed transfers including direct bytes.
 
@@ -550,7 +550,7 @@ Run `rfrpc info -c access.toml -j` on the access client. Under `access[].routing
 
 Use `type = "vnet"` for a bidirectional IP link between two authorized clients. The gateway does not expose a public application port. Unlike a port mapping, this gives a peer IP connectivity to services listening on the virtual interface, including wildcard listeners. Apply host firewall rules and keep application authentication enabled. Use PTCP or PUDP if the peer only needs a single service.
 
-Use current source builds on all three devices. Linux clients need a TUN device and network administration privileges. In a Linux container the interface belongs to that container's network namespace. The Docker test used `--device /dev/net/tun --cap-add NET_ADMIN` with a process that has the capability. The gateway needs neither. The macOS client has a TUN implementation but has not been tested here. Other clients reject this configuration.
+Linux clients need a TUN device and network administration privileges. In a Linux container the interface belongs to that container's network namespace. The Docker test used `--device /dev/net/tun --cap-add NET_ADMIN` with a process that has the capability. The gateway needs neither. The macOS client has a TUN implementation but has not been tested here. Other clients reject this configuration.
 
 1. Create `studio.key` and `laptop.key` as in [Private TCP and UDP](#private-tcp-and-udp). Give the gateway both keys and each client only its own key.
 2. Copy the three example files below to their respective machines, next to the required keys. Replace `gateway.example.net` in **both** client files. Choose a subnet that does not overlap the gateway, a local interface or an existing route.
@@ -633,7 +633,7 @@ The gateway supports up to 64 shared ports, 1,024 rules and 2,048 total membersh
 
 ### Reload shared routes online
 
-With a current native gateway build, edit `[[routes]]` in the original file or its fragments. Run `rfrps reload routes` as the gateway's OS user. The aliases are `route` and `rt`. To try this with the HTTP example above, keep the original `app.example.test` rule and add a second hostname for the same service.
+Edit `[[routes]]` in the original file or its fragments. Run `rfrps reload routes` as the gateway's OS user. The aliases are `route` and `rt`. To try this with the HTTP example above, keep the original `app.example.test` rule and add a second hostname for the same service.
 
 ```toml
 # Append this rule to the gateway configuration.
@@ -670,7 +670,7 @@ curl -H 'Host: api.example.test' http://127.0.0.1:6000/
 
 ### Rotate site certificates online
 
-Current source builds support online certificate replacement for gateway-terminated HTTPS and TLS-protected TCPMUX. Run the commands as the gateway's OS user. Keep a secure copy of the previous chain and key. Deploy the new PEM files at the active site’s `cert_file` and `key_file` paths before previewing the update.
+The gateway supports online certificate replacement for gateway-terminated HTTPS and TLS-protected TCPMUX. Run the commands as the gateway's OS user. Keep a secure copy of the previous chain and key. Deploy the new PEM files at the active site’s `cert_file` and `key_file` paths before previewing the update.
 
 ```sh
 # Check the current identities before replacing the files.
@@ -785,7 +785,7 @@ target = "127.0.0.1:8080"
 
 ### Check route health from a client
 
-Build both peers from current source. The standard `rfrpc st` and `rfrpc info` commands read local state. Add `-H` or `--health` to request the gateway's latest routing decisions for this session. A query does not dial any backend or trigger an HTTP probe.
+The standard `rfrpc st` and `rfrpc info` commands read local state. Add `-H` or `--health` to request the gateway's latest routing decisions for this session. A query does not dial any backend or trigger an HTTP probe.
 
 ```sh
 rfrpc st -H
@@ -952,7 +952,7 @@ Run `rfrpc st secure -T` for separate success, failure and timeout counts for vi
 | `transport.protocol` | `"tcp"` | Select `"tcp"`, `"websocket"` (alias `"ws"`), `"wss"` or `"quic"` on both peers. Service types are independent. Restart both peers after a change. |
 | `transport.encryption` | `"required"` | TLS 1.3 protects control and work traffic. Only plain TCP supports explicit [plaintext SCRAM](#plaintext-scram). Handshake failure never triggers a downgrade. |
 | `transport.websocket_path` | `"/rfrp"` | WebSocket and WSS only. The path must match on both peers. Start with `/` and use at most 512 ASCII letters, digits, slashes or `-._~`. No empty interior segments, dot segments or query strings. |
-| `transport.multiplex` | TCP, WS and WSS client `false`, TLS gateway `true` | The client requests multiplexing and the gateway decides whether to allow it. QUIC and OIDC always multiplex. Requires current source builds and TLS 1.3. Restart the changed peer. |
+| `transport.multiplex` | TCP, WS and WSS client `false`, TLS gateway `true` | The client requests multiplexing and the gateway decides whether to allow it. QUIC and OIDC always multiplex. Requires TLS 1.3. Restart the changed peer. |
 | `transport.pool_count` | Gateway `4`, client `1` or `0` with multiplexing | Integer 0–16. The lower value bounds idle work connections per client. With multiplexing these are standby streams in the same tunnel. Zero opens them on demand. |
 | `transport.compression` | `"auto"` | **Client only.** Set `"auto"`, `"on"` or `"off"` for new connections. See [compression](#compression). |
 
@@ -966,7 +966,7 @@ Use this option when many short connections would otherwise require separate TCP
 multiplex = true
 ```
 
-An updated TLS gateway accepts both modes by default. Set `multiplex = false` in **rfrps.toml** to reject multiplexed sessions. Clients requesting multiplexing fail registration if it is unavailable. Upgrade both endpoints together when [moving from v0.1.1](usage.md#upgrade-and-rollback). Plaintext SCRAM uses separate connections.
+The v0.2.0 TLS gateway accepts both modes by default. Set `multiplex = false` in **rfrps.toml** to reject multiplexed sessions. Clients requesting multiplexing fail registration if it is unavailable. Upgrade both endpoints together when [moving from v0.1.1](usage.md#upgrade-and-rollback). Plaintext SCRAM uses separate connections.
 
 The control stream, TCP connections, UDP sources and private access streams share one authenticated tunnel. Each stream has its own flow control. A stalled application can stop reading its stream while others continue. TCP packet loss can still delay every stream and a broken tunnel closes all its flows. Choose independent connections when separate failure domains matter. The client reconnects and registers services again. Existing application connections must reconnect separately.
 
@@ -974,7 +974,7 @@ Run `rfrps ts` on the gateway to see the TLS and MUX columns, or check `multiple
 
 ### WebSocket and WSS
 
-Use current source builds on both peers. Choose one transport per gateway listener. For direct access or a TCP load balancer passing TLS through to rfrps, set these options in the existing `[transport]` table of both files.
+Choose one transport per gateway listener. For direct access or a TCP load balancer passing TLS through to rfrps, set these options in the existing `[transport]` table of both files.
 
 ```toml
 [transport]
@@ -990,7 +990,7 @@ WSS requires TLS to reach rfrps. A proxy terminating that TLS connection would b
 
 ### Outbound proxies
 
-These settings belong in **rfrpc.toml** on current source builds. They apply to all physical gateway connections, including standby and private access. Direct dialing and system DNS are the defaults. Environment proxy selection is opt-in. Only the first hop is resolved locally. Each proxy receives the next hostname or IP and port.
+These settings belong in **rfrpc.toml**. They apply to all physical gateway connections, including standby and private access. Direct dialing and system DNS are the defaults. Environment proxy selection is opt-in. Only the first hop is resolved locally. Each proxy receives the next hostname or IP and port.
 
 | Client field | Default | Meaning |
 |---|---|---|
@@ -1070,7 +1070,7 @@ rfrpc -c rfrpc.toml
 
 ### QUIC
 
-Build both peers from current source. Change the existing `[transport]` table in **both** `rfrps.toml` and `rfrpc.toml`. Keep the server address, credentials and service mappings. Allow inbound UDP on the gateway tunnel port (default 7443).
+Change the existing `[transport]` table in **both** `rfrps.toml` and `rfrpc.toml`. Keep the server address, credentials and service mappings. Allow inbound UDP on the gateway tunnel port (default 7443).
 
 ```toml
 [transport]
@@ -1152,7 +1152,7 @@ The default key uses 32 random bytes. Custom keys require at least 16 characters
 
 **Unix permissions**  Generated files remain private (`0600`). The checks apply to the configuration containing the key or the referenced `auth.token_file`. Version 0.1.1 still rejects shared write access.
 
-| Example modes | Current source |
+| Example modes | v0.2.0 |
 |---|---|
 | `0600`, `0400` | Recommended for private credentials. |
 | `0640`, `0440` | Accepted silently. Grant access only to a trusted group. |
@@ -1184,7 +1184,7 @@ ca_file = "issuer.pem"
 
 ### Tunnel accounts
 
-Current source builds support global access and named accounts. Tunnel credentials grant access to the gateway only. The dashboard and local management interface have separate access controls.
+The gateway supports global access and named accounts. Tunnel credentials grant access to the gateway only. The dashboard and local management interface have separate access controls.
 
 | Client selection | Credentials checked by the gateway | Allowed public ports |
 |---|---|---|

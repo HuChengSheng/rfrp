@@ -84,7 +84,7 @@ The response should come from the application on port 8080.
 curl -fsS http://127.0.0.1:6000/
 ```
 
-The sample backend returns `Hello through frp`. On a current Rust client with local status enabled, the following two forms query the same mapping. When testing the other replacement direction, run `rfrps proxy 6000` on the Rust gateway.
+The sample backend returns `Hello through frp`. On rfrpc v0.2.0 with local status enabled, the following two forms query the same mapping. When testing the other replacement direction, run `rfrps proxy 6000` on the Rust gateway.
 
 ```sh
 rfrpc --mode frp -c frpc.toml st -n web -j
@@ -118,7 +118,7 @@ Set `store.path = "frpc.store"` at the top of `frpc.toml` to use the frp Store f
 
 [Proxies and visitors](#proxies-and-visitors) · [Client plugins](#client-plugins) · [Authentication and transport](#authentication-and-transport) · [Traffic and configuration](#traffic-and-configuration) · [Management and extensions](#management-and-extensions) · [Unsupported features](#unsupported-features) · [IPv6 and UDP](#ipv6-and-udp)
 
-Against **official frp v0.72.0**, the current source in `--mode frp` **supports 51 of 58 features and partially supports 7**. All eight proxy types passed tests with either the client or the gateway replaced. Released builds may differ.
+Against **official frp v0.72.0**, rfrp v0.2.0 in `--mode frp` **supports 51 of 58 features and partially supports 7**. All eight proxy types passed tests with either the client or the gateway replaced. Earlier releases may differ.
 
 - **Supported** covers the feature as described. **Partial** indicates a known feature or platform limitation. The [six unsupported cases](#unsupported-features) are listed separately under their parent features and do not add to the total.
 - **Both directions** means tests covered `rfrpc → frps` and `frpc → rfrps`. **All roles** covers the provider, visitor and gateway. Client plugins run on the client, so official `frpc` still runs the plugin when only the gateway changes.

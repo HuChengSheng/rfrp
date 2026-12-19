@@ -6,8 +6,8 @@
 
 | 模式 | 入口 | 对端 |
 |---|---|---|
-| 原生 | `NativeGateway::load` | 使用同一份源码构建的 rfrp。此接口请使用本地路径依赖。 |
-| frp | `Gateway::load_frp` | 官方 frp v0.72.0 或运行兼容模式的 rfrp。v0.1.1 SDK 已提供此接口。 |
+| 原生 | `NativeGateway::load` | 运行原生模式的 rfrp v0.2.0 客户端。 |
+| frp | `Gateway::load_frp` | 官方 frp v0.72.0 或运行兼容模式的 rfrp。 |
 
 ## 添加依赖
 
@@ -15,12 +15,14 @@
 
 ```toml
 [dependencies]
-rfrp-server = "0.1"
+rfrp-server = "0.2.0"
 anyhow = "1"
 tokio = { version = "1", features = ["macros", "rt", "signal", "time", "net"] }
 ```
 
-**使用原生模式时**，将 `rfrp-server` 所在行改为 `rfrp-server = { path = "/path/to/rfrp/sdk/rust/server" }`，并替换为本机源码路径。v0.1.1 尚未提供这里的原生接口和协议。以下命令使用当前源码中的示例。
+v0.2.0 SDK 可直接使用两种模式。v0.1.1 SDK 仅提供 frp 兼容接口。原生模式下，v0.1.1 与 v0.2.0 的端点无法互通，请同时升级客户端和网关。
+
+以下示例使用 [v0.2.0 源码](https://github.com/HuChengSheng/rfrp/tree/v0.2.0)。本地开发时，也可以将依赖改为 `rfrp-server = { path = "/path/to/rfrp/sdk/rust/server" }` 并替换为实际路径。
 
 ## 运行原生示例
 

@@ -1,4 +1,4 @@
-# This TCP example runs on a matching 0.1.1 pair or a matching source-built pair.
+# Use matching 0.2.0 images for both native peers.
 # The client reaches this listener as gateway:7443 on the tunnel network.
 mode = "native"
 listen = "0.0.0.0:7443"
@@ -16,7 +16,7 @@ allow_ports = ["6000"]
 
 [transport]
 encryption = "required"
-# Current source builds take the compression policy from the client.
+# The client controls the compression policy.
 
 # Send structured logs to docker compose logs. No dashboard is exposed.
 [log]

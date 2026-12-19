@@ -20,9 +20,9 @@
 
 ## 仪表盘
 
-在网关主机上用浏览器打开 [127.0.0.1:7500](http://127.0.0.1:7500/)。选择客户端即可查看其端口映射，再选择一条映射即可查看相关的活动连接。当前源码仅在仪表盘和运维监控页每 5 秒刷新，其余页面按需刷新。管理页还可查看[端口流量和发布版本](docs/configuration_zh.md#管理页面与凭据)。
+在网关主机上用浏览器打开 [127.0.0.1:7500](http://127.0.0.1:7500/)。选择客户端即可查看其端口映射，再选择一条映射即可查看相关的活动连接。仅在仪表盘和运维监控页每 5 秒刷新，其余页面按需刷新。管理页还可查看[端口流量和发布版本](docs/configuration_zh.md#管理页面与凭据)。
 
-下图来自当前源码的控制台，使用兼容模式的演示数据，展示 5 个在线客户端、50 条映射和 186 条活动连接。点击映射分布中的类型即可筛选对应服务。
+下图使用兼容模式的演示数据，展示 5 个在线客户端、50 条映射和 186 条活动连接。点击映射分布中的类型即可筛选对应服务。
 
 ![网关仪表盘展示 TCP、HTTPS、HTTP、UDP、STCP 和 XTCP 映射，最近 15 分钟的连接趋势，以及客户端和事件记录。](docs/assets/dashboard-zh.png)
 
@@ -53,7 +53,7 @@
 
 ## 快速开始
 
-**先选好两端版本。** 下面的 TCP 示例可使用两端 v0.1.1，也可使用同一份当前源码构建的两端程序。这两个版本的原生协议不能混用。要体验原生 UDP、具名授权和 Store 在线增删映射，请[构建两端程序](docs/usage_zh.md#从源码构建)，然后运行[本机 TCP 与 UDP 演示](docs/examples/README_zh.md#运行本机演示)。
+**原生模式请两端都使用 v0.2.0。** v0.1.1 的原生协议与 v0.2.0 不兼容，已有部署请[同时升级网关和全部客户端](docs/usage_zh.md#升级与回退)。想先试用原生 UDP、具名授权和 Store 在线增删映射，可运行[本机 TCP 与 UDP 演示](docs/examples/README_zh.md#运行本机演示)。
 
 在网关上安装 `rfrps`，在内网主机上安装 `rfrpc`，并分别加入 `PATH`。在两端各选一个仅自己可读写的空目录。想先在一台电脑上试用，可以运行[自带 HTTP 服务的 Docker Compose 示例](docs/docker_zh.md#单机演示)。
 
@@ -79,7 +79,7 @@ rfrpc -s 192.168.1.3 -m 6000:8080
 
 首次注册成功后，`rfrpc` 会将配置保存到 `rfrpc.toml`。下次在各自的原工作目录中运行 `rfrps` 和 `rfrpc` 即可恢复连接。
 
-两端均使用当前源码构建时，可以用 `-m 0:8080` 让网关[自动分配端口](docs/configuration_zh.md#自动分配端口)。运行 `rfrpc st` 查看实际端口，用它替换下文的 6000。
+可以用 `-m 0:8080` 让网关[自动分配端口](docs/configuration_zh.md#自动分配端口)。运行 `rfrpc st` 查看实际端口，用它替换下文的 6000。
 
 ### 3. 验证连接
 
@@ -91,7 +91,7 @@ rfrps proxies -p 6000
 rfrps conn -p 6000 -j
 ```
 
-使用当前源码构建时，原生客户端默认启用 [Zstandard 自动压缩](docs/configuration_zh.md#压缩)。在 `rfrpc.toml` 的服务条目中设置 `compression = "off"` 即可关闭。运行 `rfrps client --comp` 可查看各映射的策略。使用 v0.1.1 时，请[同时升级原生网关和客户端](docs/usage_zh.md#升级与回退)。
+原生客户端默认启用 [Zstandard 自动压缩](docs/configuration_zh.md#压缩)。在 `rfrpc.toml` 的服务条目中设置 `compression = "off"` 即可关闭。运行 `rfrps client --comp` 可查看各映射的策略。
 
 ## 详细文档
 
@@ -102,9 +102,9 @@ rfrps conn -p 6000 -j
 | 从带英文注释的配置起步 | [网关 rfrps.toml](docs/examples/rfrps.toml) · [客户端 rfrpc.toml](docs/examples/rfrpc.toml) · [运行示例](docs/configuration_zh.md#运行示例) |
 | 配置 TLS、凭据、端口范围、压缩与管理页面 | [原生配置参考](docs/configuration_zh.md) |
 | 为各客户端分别配置凭据和端口 | [隧道账户](docs/configuration_zh.md#隧道账户) · [同一网关混用 Token 与 mTLS](docs/configuration_zh.md#token-与-mtls-混合示例) |
-| 使用当前源码转发 UDP、同号 TCP 和 UDP | [原生 UDP 映射](docs/configuration_zh.md#udp-端口映射) · [Docker 端口](docs/docker_zh.md#udp-映射) |
-| 使用当前源码按域名和路径共享端口，透传或解密 HTTPS | [原生 HTTP 和 HTTPS](docs/configuration_zh.md#共享-http-和-https-端口) |
-| 使用当前源码按 CONNECT 目标分流或限制流量 | [共享 TCP 入口](docs/configuration_zh.md#共享-tcp-入口) · [带宽限制](docs/configuration_zh.md#带宽限制) |
+| 转发 UDP、同号 TCP 和 UDP | [原生 UDP 映射](docs/configuration_zh.md#udp-端口映射) · [Docker 端口](docs/docker_zh.md#udp-映射) |
+| 按域名和路径共享端口，透传或解密 HTTPS | [原生 HTTP 和 HTTPS](docs/configuration_zh.md#共享-http-和-https-端口) |
+| 按 CONNECT 目标分流或限制流量 | [共享 TCP 入口](docs/configuration_zh.md#共享-tcp-入口) · [带宽限制](docs/configuration_zh.md#带宽限制) |
 | 分配后端流量、探测故障和传递真实来源地址 | [负载均衡与健康检查](docs/configuration_zh.md#负载均衡与健康检查) · [PROXY 协议](docs/configuration_zh.md#向后端传递来源地址) |
 | 仅让授权设备访问内网 TCP 或 UDP 服务，网关不开放业务端口 | [原生 PTCP 和 PUDP](docs/configuration_zh.md#私有-tcp-和-udp) |
 | 连接虚拟主机或使用现有 SSH 客户端 | [虚拟网络](docs/configuration_zh.md#虚拟网络) · [SSH 反向转发](docs/configuration_zh.md#ssh-反向转发) |

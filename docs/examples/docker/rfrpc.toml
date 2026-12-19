@@ -1,11 +1,11 @@
-# This TCP example runs on a matching 0.1.1 pair or a matching source-built pair.
+# Use matching 0.2.0 images for both native peers.
 mode = "native"
 # Use the gateway service name inside Compose. For two hosts, use its real DNS name or IP.
 server = "gateway:7443"
 client_id = "compose-demo"
 local_status = true
-# Optional in current source builds. Both examples mount /etc/rfrp read-write on the client.
-# This saves mappings next to rfrpc.toml. Keep disabled on image 0.1.1.
+# Optional. Both examples mount /etc/rfrp read-write on the client.
+# Enable all three settings to save mappings next to rfrpc.toml.
 # local_reload = true
 # dynamic_services = true
 # store_file = "routes.store"
@@ -15,7 +15,7 @@ method = "token"
 # Use the same private key as the gateway. Never copy the Web password here.
 token_file = "/etc/rfrp/connection.key"
 
-# Current builds only. Keep Docker DNS for Compose service names.
+# Optional. Keep Docker DNS for Compose service names.
 # To use a proxy, set HTTPS_PROXY in this container. Add gateway to
 # NO_PROXY when connecting to it directly over the Compose network.
 # [transport]
@@ -34,6 +34,6 @@ type = "tcp"
 listen = ":6000"
 # localhost would point back to this client container.
 target = "origin:8080"
-# Current builds inherit automatic compression. Use "off" for data that
+# Services inherit automatic compression. Use "off" for data that
 # mixes secrets with untrusted input or is already compressed.
 # compression = "off"

@@ -2,17 +2,17 @@
 
 [Overview](../../README.md) · [简体中文](README_zh.md) · [Build](../usage.md#build-from-source) · [Configuration](../configuration.md)
 
-**Using v0.1.1?** Start with the [Compose demo](../docker.md#single-host-demo) or [frp mode](../frp.md). The native examples here use the current source. Build both binaries from the same checkout. Keep generated keys and writable state in a private working directory outside this tree.
+**Native examples for v0.2.0**  Use the release binaries or build both programs from the same source revision. The native protocol in v0.1.1 is incompatible with v0.2.0. Upgrade both peers together before running these examples. [frp mode](../frp.md) has its own configuration. Keep generated keys and writable state in a private working directory outside this tree.
 
 ## Run a local demo
 
-From the repository root, after building the release binaries, run this command with Python 3.9 or newer. No Python packages, external servers or persistent credentials are needed.
+Use Python 3.9 or newer. The demo needs no third-party packages, external servers or persistent credentials. From the extracted release directory containing `rfrps`, `rfrpc` and `docs/`, run the following command.
 
 ```sh
-python3 docs/examples/dual/demo.py --bin-dir target/release
+python3 docs/examples/dual/demo.py --bin-dir .
 ```
 
-On Windows, use `py -3 docs/examples/dual/demo.py --bin-dir target/release`. If you exported binaries with the Docker build, use `--bin-dir out` on a matching Linux system.
+On Windows, use `py -3 docs/examples/dual/demo.py --bin-dir .`. For a [source build](../usage.md#build-from-source), run the command from the repository root with `--bin-dir target/release`. For binaries exported by Docker, use `--bin-dir out` on a matching Linux system.
 
 | Step | What to check |
 |---|---|

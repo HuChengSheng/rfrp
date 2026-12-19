@@ -1,4 +1,4 @@
-# Native TCP client for the current source. Pair with the adjacent rfrps.toml.
+# Native TCP client for v0.2.0. Pair with the adjacent rfrps.toml.
 # Verify: rfrpc verify -c rfrpc.toml. Start: rfrpc -c rfrpc.toml.
 # Test with a local HTTP app on 127.0.0.1:8080 and curl http://127.0.0.1:6000/.
 schema_version = 1
@@ -30,7 +30,7 @@ method = "token"
 token_file = "connection.key"
 
 [transport]
-# With current source builds, set "quic" on both peers for a UDP tunnel.
+# Set "quic" on both peers for a UDP tunnel.
 # Or select "websocket" or "wss" on both peers to use HTTP/1.1 Upgrade.
 protocol = "tcp"
 # websocket_path = "/rfrp"  # WS and WSS only. Match the gateway path.
@@ -46,7 +46,7 @@ encryption = "required"
 # multiplex = true
 pool_count = 1
 
-# Optional outbound proxy on current builds. Use a protected connection
+# Optional outbound proxy. Use a protected connection
 # when sending proxy credentials. This table overrides environment proxies and NO_PROXY.
 # [transport.proxy]
 # type = "https"
@@ -64,7 +64,7 @@ format = "json"
 name = "web"
 type = "tcp"
 # Port requested on the gateway. The alternative spelling is port = 6000.
-# With both peers built from current source, use ":0" for automatic TCP/UDP
+# Use ":0" for automatic TCP/UDP
 # allocation within the gateway's allowlist. Run rfrpc st to see the port.
 listen = ":6000"
 # This address is resolved and dialed from the client.

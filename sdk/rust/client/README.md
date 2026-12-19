@@ -6,8 +6,8 @@ Forward local services through a gateway from your Tokio application. Only the c
 
 | Mode | Entry point | Peer |
 |---|---|---|
-| Native | `NativeClient::start` | rfrp built from the same source revision. Use a path dependency for this API. |
-| frp | `Client::start_frp` | Official frp v0.72.0 or rfrp in frp mode. Available in the v0.1.1 SDK. |
+| Native | `NativeClient::start` | An rfrp v0.2.0 gateway in native mode. |
+| frp | `Client::start_frp` | Official frp v0.72.0 or rfrp in frp mode. |
 
 ## Add the SDK
 
@@ -15,12 +15,14 @@ The examples use Rust 1.97.1, a C/C++ compiler, CMake and Perl. For the [publish
 
 ```toml
 [dependencies]
-rfrp-client = "0.1"
+rfrp-client = "0.2.0"
 anyhow = "1"
 tokio = { version = "1", features = ["macros", "rt", "signal", "time", "net"] }
 ```
 
-**For native mode**, replace the `rfrp-client` line with `rfrp-client = { path = "/path/to/rfrp/sdk/rust/client" }` and adjust the path to your checkout. The v0.1.1 release predates this native API and protocol. The commands below run examples from a current source checkout.
+The v0.2.0 SDK supports both modes directly. The v0.1.1 SDK exposed only the frp API. If you use the native protocol, upgrade the client and gateway together. Native v0.1.1 and v0.2.0 endpoints cannot connect to each other.
+
+The examples below run from a [v0.2.0 source checkout](https://github.com/HuChengSheng/rfrp/tree/v0.2.0). For local development you can replace the crate version with `rfrp-client = { path = "/path/to/rfrp/sdk/rust/client" }` and adjust the path.
 
 ## Run the native demo
 

@@ -10,16 +10,16 @@ Install **`rfrps` on the gateway** and **`rfrpc` on the private host**. Visitors
 
 | Deployment | Start here |
 |---|---|
-| Linux, Windows, macOS, BSD or Android | [v0.1.1 archives](https://github.com/HuChengSheng/rfrp/releases/tag/v0.1.1) · [All releases](https://github.com/HuChengSheng/rfrp/releases) |
+| Linux, Windows, macOS, BSD or Android | [v0.2.0 archives](https://github.com/HuChengSheng/rfrp/releases/tag/v0.2.0) · [All releases](https://github.com/HuChengSheng/rfrp/releases) |
 | Debian 12 or Rocky Linux 9, x86_64 | [Signed APT and DNF repositories](#signed-linux-repositories) or [individual packages](#deb-and-rpm) |
 | Containers | [Docker Hub, GHCR and Compose](docker.md) |
 | Custom builds | [Build from source](#build-from-source) |
 
-**Choose a native version before installing.** Use the same release or the same source revision on both hosts. v0.1.1 offers native TCP. Native UDP, named accounts, shared routes and the native Store in this guide need the [current source](#build-from-source). If either endpoint still runs official frp, use the [frp configuration and commands](frp.md) instead.
+**Check both versions before installing.** These examples use v0.2.0. Its native protocol is incompatible with v0.1.1. [Upgrade the gateway and all native clients together](#upgrade-and-rollback). If either endpoint still runs official frp, use the [frp configuration and commands](frp.md).
 
 ### Choose an archive
 
-The download commands pin **v0.1.1**. Use `uname -s` and `uname -m` on Unix. Choose `amd64` for `x86_64` and `arm64` for `aarch64` or Apple Silicon. Windows archives use ZIP. Other platforms use tar.gz. Each contains both programs.
+The download commands pin **v0.2.0**. Use `uname -s` and `uname -m` on Unix. Choose `amd64` for `x86_64` and `arm64` for `aarch64` or Apple Silicon. Windows archives use ZIP. Other platforms use tar.gz. Each contains both programs.
 
 | OS | Architecture suffixes |
 |---|---|
@@ -36,7 +36,7 @@ Linux builds use glibc and libgcc. ARMv5TE uses `arm` (soft float), ARMv7 uses `
 ```sh
 (
   set -eu
-  version=0.1.1
+  version=0.2.0
   platform=linux_amd64  # e.g. linux_arm64 or darwin_arm64
   base="https://github.com/HuChengSheng/rfrp/releases/download/v$version"
   dir="rfrp_${version}_$platform"
@@ -58,8 +58,8 @@ Linux builds use glibc and libgcc. ARMv5TE uses `arm` (soft float), ARMv7 uses `
 **Windows PowerShell.** In a new directory, select `windows_arm64` on Windows on ARM. After extraction use `.\rfrps.exe` or `.\rfrpc.exe`, or put the extracted directory on your user PATH.
 
 ```powershell
-$base = "https://github.com/HuChengSheng/rfrp/releases/download/v0.1.1"
-$dir = "rfrp_0.1.1_windows_amd64"
+$base = "https://github.com/HuChengSheng/rfrp/releases/download/v0.2.0"
+$dir = "rfrp_0.2.0_windows_amd64"
 Invoke-WebRequest "$base/$dir.zip" -OutFile "$dir.zip"
 Invoke-WebRequest "$base/rfrp_sha256_checksums.txt" -OutFile "checksums.txt"
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath "$dir.zip").Hash.ToLowerInvariant()
@@ -71,33 +71,33 @@ Set-Location -LiteralPath $dir
 
 ### DEB and RPM
 
-Choose a single package for each role. The following files are for **x86_64**. Check the [SHA-256 list](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.1/rfrp_sha256_checksums.txt) before installing. To use repository signature checks and normal package upgrades, [configure the software source](#signed-linux-repositories).
+Choose a single package for each role. The following files are for **x86_64**. Check the [SHA-256 list](https://github.com/HuChengSheng/rfrp/releases/download/v0.2.0/rfrp_sha256_checksums.txt) before installing. To use repository signature checks and normal package upgrades, [configure the software source](#signed-linux-repositories).
 
 | Platform | Client | Gateway |
 |---|---|---|
-| Debian 12 | [rfrpc.deb](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.1/rfrpc_0.1.1-1_amd64.deb) | [rfrps.deb](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.1/rfrps_0.1.1-1_amd64.deb) |
-| Rocky Linux 9 | [rfrpc.rpm](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.1/rfrpc-0.1.1-1.el9.x86_64.rpm) | [rfrps.rpm](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.1/rfrps-0.1.1-1.el9.x86_64.rpm) |
+| Debian 12 | [rfrpc.deb](https://github.com/HuChengSheng/rfrp/releases/download/v0.2.0/rfrpc_0.2.0-1_amd64.deb) | [rfrps.deb](https://github.com/HuChengSheng/rfrp/releases/download/v0.2.0/rfrps_0.2.0-1_amd64.deb) |
+| Rocky Linux 9 | [rfrpc.rpm](https://github.com/HuChengSheng/rfrp/releases/download/v0.2.0/rfrpc-0.2.0-1.el9.x86_64.rpm) | [rfrps.rpm](https://github.com/HuChengSheng/rfrp/releases/download/v0.2.0/rfrps-0.2.0-1.el9.x86_64.rpm) |
 
 ```sh
 # Debian 12. Choose the role for this host.
-sudo apt install ./rfrpc_0.1.1-1_amd64.deb
-sudo apt install ./rfrps_0.1.1-1_amd64.deb
+sudo apt install ./rfrpc_0.2.0-1_amd64.deb
+sudo apt install ./rfrps_0.2.0-1_amd64.deb
 
 # Rocky Linux 9. Choose the role for this host.
-sudo dnf install ./rfrpc-0.1.1-1.el9.x86_64.rpm
-sudo dnf install ./rfrps-0.1.1-1.el9.x86_64.rpm
+sudo dnf install ./rfrpc-0.2.0-1.el9.x86_64.rpm
+sudo dnf install ./rfrps-0.2.0-1.el9.x86_64.rpm
 ```
 
 Install `rfrpc` and `rfrps` independently or on the same host. Installing a package leaves the service stopped and creates no credentials. Continue with [first startup](#first-startup).
 
 ### Build from source
 
-Build `main` for the [current examples](examples/README.md). To reproduce v0.1.1, replace `--branch main` with `--branch v0.1.1` and use the matching tag’s documentation. Keep `Cargo.lock`. The binaries can report the same package version across different commits, so record the output of `git rev-parse HEAD` alongside each build.
+Use the `v0.2.0` tag and its `Cargo.lock` for the [matching examples](examples/README.md). For development builds, replace `--branch v0.2.0` with `--branch main`. Record `git rev-parse HEAD` to match the source revision on both hosts.
 
 Install Git, Rust with Cargo (tested with 1.97.1), a C/C++ toolchain, CMake and Perl. Debian 12 packages include `build-essential cmake perl pkg-config`. A normal build uses the checked-in dashboard bundle.
 
 ```sh
-git clone --branch main --depth 1 https://github.com/HuChengSheng/rfrp.git
+git clone --branch v0.2.0 --depth 1 https://github.com/HuChengSheng/rfrp.git
 cd rfrp
 git rev-parse HEAD
 cargo build --locked --release --bin rfrps --bin rfrpc
@@ -124,8 +124,8 @@ Run the exported Linux programs on a matching Linux system. The [Docker deployme
 ### Docker
 
 ```sh
-docker pull huchengsheng/rfrps:0.1.1
-docker pull huchengsheng/rfrpc:0.1.1
+docker pull huchengsheng/rfrps:0.2.0
+docker pull huchengsheng/rfrpc:0.2.0
 ```
 
 Use the [single-host Compose demo](docker.md#single-host-demo) for a test HTTP backend and automatic key generation. Use [separate gateway and client deployments](docker.md#two-hosts) for two machines.
@@ -183,7 +183,7 @@ The gateway generates a **Connection Key** for tunnel clients and a separate **d
 
 Before giving out the key, review `proxy_bind` and `auth.allow_ports`. By default, mappings listen on all IPv4 interfaces. Use `allow_ports = ["6000"]` in the existing `[auth]` table to restrict registration to the example port. Verify and restart after editing. The application needs its own authentication.
 
-For a named account with automatic TLS on current builds, first configure [a dedicated token on the gateway](configuration.md#tunnel-accounts). Run `rfrps usr office` to check the ports. On the client, use `rfrpc -s 192.168.1.3 --user office -m 6000:8080` in a new directory and enter only the office token. For global access, use the command below.
+For a named account with automatic TLS, first configure [a dedicated token on the gateway](configuration.md#tunnel-accounts). Run `rfrps usr office` to check the ports. On the client, use `rfrpc -s 192.168.1.3 --user office -m 6000:8080` in a new directory and enter only the office token. For global access, use the command below.
 
 ```sh
 # Private host. Replace the gateway address and enter only the Connection Key.
@@ -212,17 +212,17 @@ rfrpc -s 192.168.1.3 -m 6000:8080 --no-save
 | `-l, --local-port` · `-r, --remote-port` · `-i, --local-ip` | Single mapping alternative to `-m`. Defaults to the same port and a local target of `127.0.0.1`. |
 | `-n, --name` | Single mapping name. Defaults to `tcp-<remote port>` or `udp-<remote port>`. Automatic mappings use names such as `tcp-auto-8080`. |
 | `--user` | Tunnel account for token enrollment. First use saves `auth.name`. Separate credentials require separate configurations. |
-| `-p, --protocol` | TCP by default. With current source builds on both peers, use `-p udp` for UDP. A per-mapping suffix takes precedence. |
+| `-p, --protocol` | TCP by default. Use `-p udp` for UDP. A per-mapping suffix takes precedence. |
 | `--key-file` · `--key-stdin` | Use one for unattended enrollment. A file stores a path reference. Standard input supplies one key line. |
 | `--save` · `--no-save` | Explicitly append to an existing TOML or keep this run temporary. |
 
 A first successful connection saves the configuration unless you pass `--no-save`. With an existing file, shortcut mappings replace the active list for that run only. For example, stop the client and run `rfrpc -m 6001:8081 --save` to append a mapping to the original list. Edit the file to replace or remove an existing entry. A new gateway address requires new credentials.
 
-With current builds a temporary mapping run skips `store_file` and disables local reload. Restart normally with `rfrpc -c rfrpc.toml` to use the saved mappings again. For a running instance use [Store commands](configuration.md#persistent-mappings) or [reload the file](#add-a-service-without-restarting).
+A temporary mapping run skips `store_file` and disables local reload. Restart normally with `rfrpc -c rfrpc.toml` to use the saved mappings again. For a running instance use [Store commands](configuration.md#persistent-mappings) or [reload the file](#add-a-service-without-restarting).
 
 ### Request a free gateway port
 
-Build both peers from current source. Use `0` for the remote port only. The shorthand for a single TCP mapping is `-r 0 -l 8080`.
+Use `0` for the remote port only. The shorthand for a single TCP mapping is `-r 0 -l 8080`.
 
 ```sh
 # Ask for independent TCP and UDP ports and keep the local targets fixed.
@@ -235,7 +235,7 @@ The saved configuration keeps `":0"` so the client can request a port again. Che
 
 ### Forward TCP and UDP together
 
-Build both endpoints from the current source. Use [frp mode](frp.md) for UDP on v0.1.1. This example forwards both protocols on gateway port 6000 to port 5000 on the private host.
+Use [frp mode](frp.md) for UDP on v0.1.1. This example forwards both protocols on gateway port 6000 to port 5000 on the private host.
 
 ```sh
 rfrpc -s 192.168.1.3 -m 6000:192.168.1.50:5000/tcp -m 6000:192.168.1.50:5000/udp
@@ -247,7 +247,7 @@ rfrps udp 6000 -j
 
 ## Check a running service
 
-Current source builds also accept [SSH reverse forwarding](configuration.md#ssh-reverse-forwarding) from an OpenSSH client. After enabling the gateway listener, use `rfrps help ssh`, `rfrps ssh` and `rfrps ts -T ssh` to inspect authentication and sessions.
+The gateway also accepts [SSH reverse forwarding](configuration.md#ssh-reverse-forwarding) from an OpenSSH client. After enabling the gateway listener, use `rfrps help ssh`, `rfrps ssh` and `rfrps ts -T ssh` to inspect authentication and sessions.
 
 The [gateway console](http://127.0.0.1:7500/) uses the password generated during setup. The Connection Key is for the tunnel client. See [sign-in and session settings](configuration.md#dashboard-and-credentials).
 
@@ -269,7 +269,7 @@ rfrps help get connections
 
 On the private host, run `rfrpc info -j` or `rfrpc status` from the client directory. Use `-c FILE` when you have a custom path. Run `rfrpc help map` to see the shortcut options.
 
-Use `rfrpc st` to find the mapping name. The [manual example](examples/rfrpc.toml) uses `web`. The quick start generates `tcp-6000`. In the two commands below, replace `web` with your mapping name. Current builds accept the global options before or after the status command.
+Use `rfrpc st` to find the mapping name. The [manual example](examples/rfrpc.toml) uses `web`. The quick start generates `tcp-6000`. In the two commands below, replace `web` with your mapping name. The CLI accepts the global options before or after the status command.
 
 ```sh
 rfrpc -c rfrpc.toml st -n web -j
@@ -278,11 +278,11 @@ rfrpc status --name web --mode=native --config=rfrpc.toml -j
 
 If an edit made the file invalid, use `rfrpc --mode native -c rfrpc.toml info -j` to inspect the running instance by path. This requires its local management channel. Use `rfrpc verify -c rfrpc.toml` to locate errors in the edited file.
 
-With both peers built from current source, run `rfrpc st -H` to check [gateway route health](configuration.md#check-route-health-from-a-client) or `rfrpc st web -H -j` for one service in JSON.
+Run `rfrpc st -H` to check [gateway route health](configuration.md#check-route-health-from-a-client) or `rfrpc st web -H -j` for one service in JSON.
 
-On current source builds, use `rfrps ts` to check TLS and [TCP multiplexing](configuration.md#tcp-multiplexing) per client. Use `rfrps ts -j` for JSON and `rfrps help ts` for filters.
+Use `rfrps ts` to check TLS and [TCP multiplexing](configuration.md#tcp-multiplexing) per client. Use `rfrps ts -j` for JSON and `rfrps help ts` for filters.
 
-For [native compression](configuration.md#compression) on current builds, compare a client's mappings with its live connections. Replace `studio` with the client ID.
+For [native compression](configuration.md#compression), compare a client's mappings with its live connections. Replace `studio` with the client ID.
 
 ```sh
 rfrps client studio --comp
@@ -296,7 +296,7 @@ To reach a gateway through a restricted network, see [WebSocket and WSS](configu
 
 ### Read-only gateway API
 
-On a native gateway built from current source with [web management enabled](configuration.md#dashboard-and-credentials), the following requests use HTTP Basic authentication on loopback. Each command prompts for the dashboard password. Change `admin` if you chose another username. For a remote listener use its HTTPS URL and a trusted certificate.
+On a native gateway with [web management enabled](configuration.md#dashboard-and-credentials), the following requests use HTTP Basic authentication on loopback. Each command prompts for the dashboard password. Change `admin` if you chose another username. For a remote listener use its HTTPS URL and a trusted certificate.
 
 ```sh
 base=http://127.0.0.1:7500/api/rfrp/v1
@@ -316,7 +316,7 @@ Read the records in `items`. For another page, pass the non-null `next_after` va
 
 ## Inspect gateway activity
 
-Use these commands with a native gateway built from current source. Replace `office` with a named account or omit `-u` to inspect all sessions.
+Use these commands with a native gateway. Replace `office` with a named account or omit `-u` to inspect all sessions.
 
 ```sh
 rfrps hb
@@ -387,7 +387,7 @@ role=rfrps
 sudo useradd --system --user-group --home-dir "/var/lib/$role" --shell /usr/sbin/nologin "$role"
 sudo install -d -o "$role" -g "$role" -m 0700 "/var/lib/$role"
 sudo install -o "$role" -g "$role" -m 0600 "$role.toml" "/var/lib/$role/$role.toml"
-curl -fsSLo rfrp@.service https://raw.githubusercontent.com/HuChengSheng/rfrp/main/docs/examples/rfrp@.service
+curl -fsSLo rfrp@.service https://raw.githubusercontent.com/HuChengSheng/rfrp/v0.2.0/docs/examples/rfrp@.service
 # Review the unit and adjust the binary path before installing.
 sudo install -m 0644 rfrp@.service /etc/systemd/system/rfrp@.service
 sudo -u "$role" "/usr/bin/$role" verify -c "/var/lib/$role/$role.toml"

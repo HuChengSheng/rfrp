@@ -1,4 +1,4 @@
-# Local demo for current source builds. No ports are exposed on the LAN.
+# Local demo for v0.2.0. No ports are exposed on the LAN.
 listen = "127.0.0.1:7443"
 proxy_bind = "127.0.0.1"
 

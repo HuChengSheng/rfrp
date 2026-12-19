@@ -9,18 +9,18 @@
 | 网关 | [huchengsheng/rfrps](https://hub.docker.com/r/huchengsheng/rfrps) | [ghcr.io/huchengsheng/rfrps](https://github.com/HuChengSheng/rfrp/pkgs/container/rfrps) |
 | 客户端 | [huchengsheng/rfrpc](https://hub.docker.com/r/huchengsheng/rfrpc) | [ghcr.io/huchengsheng/rfrpc](https://github.com/HuChengSheng/rfrp/pkgs/container/rfrpc) |
 
-Compose 示例默认将两端都固定为 `:0.1.1`，标签省略开头的 `v`。两个仓库都提供 Linux AMD64、ARM64、ARMv7 和 RISC-V 64 镜像。镜像入口已是对应程序，镜像名后直接写参数。
+Compose 示例默认将两端都固定为 `:0.2.0`，标签省略开头的 `v`。两个仓库都提供 Linux AMD64、ARM64、ARMv7 和 RISC-V 64 镜像。镜像入口已是对应程序，镜像名后直接写参数。
 
-**原生模式下，网关和客户端请使用配套镜像。** 当前源码的原生协议与已发布的 0.1.1 不兼容。本地构建的程序可能显示和已发布镜像相同的版本号，请核对镜像名和标签。
+**原生模式下请同步升级两端。** 以下配置适用于 v0.2.0。v0.2.0 与 v0.1.1 的原生协议无法互通。
 
 | 两端镜像 | 使用范围 |
 |---|---|
-| 均为已发布的 `:0.1.1` | 可直接运行 TCP 演示。需要转发 UDP 时，两端使用 [frp 兼容模式](frp_zh.md)及相应的 frp 配置。 |
-| 均由[同一份源码构建](#本地构建镜像) | 可运行相同演示，还可使用原生 UDP、持久化映射、具名账户和由客户端控制的压缩策略。 |
+| 均为 `:0.2.0` 或均由[同一版本源码构建](#本地构建镜像) | 可直接运行 TCP 演示，还可使用原生 UDP、持久化映射、具名账户和客户端压缩策略。 |
+| 均为 `:0.1.1` | 原生模式只支持 TCP。需要转发 UDP 时，两端使用 [frp 兼容模式](frp_zh.md)及相应的 frp 配置。 |
 
 ```sh
-docker run --rm huchengsheng/rfrps:0.1.1 --version
-docker run --rm huchengsheng/rfrpc:0.1.1 help map
+docker run --rm huchengsheng/rfrps:0.2.0 --version
+docker run --rm huchengsheng/rfrpc:0.2.0 help map
 ```
 
 ## 单机演示
@@ -36,7 +36,7 @@ docker run --rm huchengsheng/rfrpc:0.1.1 help map
 
 ```sh
 mkdir rfrp-demo && cd rfrp-demo
-base=https://raw.githubusercontent.com/HuChengSheng/rfrp/main/docs/examples/docker
+base=https://raw.githubusercontent.com/HuChengSheng/rfrp/v0.2.0/docs/examples/docker
 curl -fsSLO "$base/compose.yaml"
 curl -fsSLO "$base/rfrps.toml"
 curl -fsSLO "$base/rfrpc.toml"
@@ -73,7 +73,7 @@ docker compose down
 
 ```sh
 umask 077
-base=https://raw.githubusercontent.com/HuChengSheng/rfrp/main/docs/examples/docker
+base=https://raw.githubusercontent.com/HuChengSheng/rfrp/v0.2.0/docs/examples/docker
 curl -fsSLo compose.yaml "$base/compose.gateway.yaml"
 curl -fsSLO "$base/rfrps.toml"
 python3 -c "import secrets; open('connection.key', 'x').write(secrets.token_urlsafe(32))"
@@ -87,7 +87,7 @@ docker compose ps
 docker compose exec gateway rfrps status
 ```
 
-上述 Python 命令生成 32 字节随机数，编码为 43 个字符的无填充 URL 安全 Base64 密钥，两种版本都可用。`openssl rand -base64 32` 生成的带填充密钥适用于当前源码，会被 `0.1.1` 拒绝。请将原始密钥保存在受保护的位置。
+上述 Python 命令生成 32 字节随机数，编码为 43 个字符的无填充 URL 安全 Base64 密钥，两种版本都可用。`openssl rand -base64 32` 生成的带填充密钥适用于 `0.2.0`，会被 `0.1.1` 拒绝。请将原始密钥保存在受保护的位置。
 
 容器只挂载 `gateway/`。修改下载的 TOML 文件后，按原属主和权限重新安装到该目录，再重建网关。若要直接对外提供应用，先配置业务认证和加密、限制访问来源，再把宿主机 6000 端口绑定到选定的接口。
 
@@ -97,7 +97,7 @@ docker compose exec gateway rfrps status
 
 ```sh
 umask 077
-base=https://raw.githubusercontent.com/HuChengSheng/rfrp/main/docs/examples/docker
+base=https://raw.githubusercontent.com/HuChengSheng/rfrp/v0.2.0/docs/examples/docker
 curl -fsSLo compose.yaml "$base/compose.client.yaml"
 curl -fsSLO "$base/rfrpc.toml"
 ```
@@ -149,29 +149,29 @@ services:
 docker run -d --name rfrps --restart unless-stopped \
   --mount type=bind,src="$PWD/gateway",dst=/etc/rfrp,readonly \
   -p 7443:7443/tcp -p 127.0.0.1:6000:6000/tcp \
-  huchengsheng/rfrps:0.1.1 -c /etc/rfrp/rfrps.toml
+  huchengsheng/rfrps:0.2.0 -c /etc/rfrp/rfrps.toml
 
 # Private host. The client needs no published port.
 docker run -d --name rfrpc --restart unless-stopped \
   --mount type=bind,src="$PWD/client",dst=/etc/rfrp \
-  huchengsheng/rfrpc:0.1.1 -c /etc/rfrp/rfrpc.toml
+  huchengsheng/rfrpc:0.2.0 -c /etc/rfrp/rfrpc.toml
 ```
 
 希望自动初始化网关时，使用**新的可写命名卷**。手动配置的网关若已占用相同端口，请先停止它。自动配置的端口授权范围比示例更宽，只发布需要的端口。等首次启动完成后，在私有终端查看初始化文件，妥善保存凭据，领取后移除临时副本。
 
 ```sh
 docker run -d --name rfrps-auto -v rfrps-state:/etc/rfrp \
-  -p 7443:7443/tcp -p 127.0.0.1:6000:6000/tcp huchengsheng/rfrps:0.1.1
+  -p 7443:7443/tcp -p 127.0.0.1:6000:6000/tcp huchengsheng/rfrps:0.2.0
 docker exec rfrps-auto cat /etc/rfrp/.rfrps-bootstrap
 ```
 
 ## 保存动态映射
 
-原生 [Store](configuration_zh.md#持久化动态映射) 需要[当前源码构建的镜像](#本地构建镜像)，`0.1.1` 尚未包含此功能。推荐把配置与映射放在同一个持久目录 `/etc/rfrp`。**保存映射需要对 Store 所在目录有读写和进入权限。只读挂载无法创建或替换文件。**
+`0.2.0` 支持原生 [Store](configuration_zh.md#持久化动态映射)。推荐把配置与映射放在同一个持久目录 `/etc/rfrp`。**保存映射需要对 Store 所在目录有读写和进入权限。只读挂载无法创建或替换文件。**
 
 ### 单个读写目录
 
-[分机部署的客户端](examples/docker/compose.client.yaml)把宿主机 `./client` 以读写方式挂到 `/etc/rfrp`。先给两端切换到[本地构建的镜像](#本地构建镜像)，然后在**实际挂载的** `client/rfrpc.toml` 中找到 `[auth]` 前的以下三行并取消注释。单机演示中修改 `./rfrpc.toml` 对应的行即可。
+[分机部署的客户端](examples/docker/compose.client.yaml)把宿主机 `./client` 以读写方式挂到 `/etc/rfrp`。在**实际挂载的** `client/rfrpc.toml` 中找到 `[auth]` 前的以下三行并取消注释。单机演示中修改 `./rfrpc.toml` 对应的行即可。
 
 ```toml
 local_reload = true
@@ -207,13 +207,13 @@ curl -fsS http://127.0.0.1:6001/
 
 ## WebSocket 隧道和出站代理
 
-两端都使用[本地构建镜像](#本地构建镜像)，并在两份配置中选择相同的 [WebSocket 传输](configuration_zh.md#websocket-与-wss)。WS 与 WSS 沿用 TCP 隧道端口。WSS 需要将 TLS 透传给 rfrps。按 HTTP 路径分流时，使用 `websocket` 并转发 HTTP/1.1 Upgrade。
+在两份配置中选择相同的 [WebSocket 传输](configuration_zh.md#websocket-与-wss)。WS 与 WSS 沿用 TCP 隧道端口。WSS 需要将 TLS 透传给 rfrps。按 HTTP 路径分流时，使用 `websocket` 并转发 HTTP/1.1 Upgrade。
 
 在客户端容器的配置中设置[出站代理](configuration_zh.md#出站代理)。按需将密码文件和私有代理 CA 以只读方式挂载，例如挂载到 `/etc/rfrp/proxy.pass` 和 `/etc/rfrp/proxy-ca.pem`。客户端容器需能访问第一跳代理。设置 `source_ip` 时请填写容器内部已分配的 IP。重启后运行 `docker compose exec gateway rfrps ts` 检查会话。
 
 ## QUIC 隧道
 
-分机部署时，用当前源码[本地构建两端镜像](#本地构建镜像)，在两端配置的 `[transport]` 表中设置 `protocol = "quic"`。没有该表时先添加。在网关 Compose 的 `ports` 中将 `"7443:7443/tcp"` 替换为以下条目，保留业务端口和管理页面设置。
+分机部署时，在两端配置的 `[transport]` 表中设置 `protocol = "quic"`。没有该表时先添加。在网关 Compose 的 `ports` 中将 `"7443:7443/tcp"` 替换为以下条目，保留业务端口和管理页面设置。
 
 ```yaml
 # Native QUIC control and work streams share this UDP port.
@@ -224,7 +224,7 @@ curl -fsS http://127.0.0.1:6001/
 
 ## UDP 映射
 
-两端请使用[本地构建镜像](#本地构建镜像)。已发布的 `0.1.1` 镜像需使用兼容模式转发 UDP。在网关 Compose 的 `ports` 列表中加入以下条目，保留控制端口。根据实际访问范围调整宿主机 IP。
+使用原生 UDP 时，两端请使用 `0.2.0`。在网关 Compose 的 `ports` 列表中加入以下条目，保留控制端口。根据实际访问范围调整宿主机 IP。
 
 ```yaml
 # Only local callers can reach the forwarded UDP port.
@@ -245,7 +245,7 @@ docker compose run --rm --no-deps --entrypoint stat gateway -c '%u:%g %a %n' /et
 docker compose run --rm --no-deps gateway verify -c /etc/rfrp/rfrps.toml
 ```
 
-建议使用服务用户拥有的 `0600` 文件。也可以使用 `0640` 文件和 `0750` 目录，并确保服务用户属于对应的可信用户组。已发布的 `0.1.1` 会拒绝同组或其他用户可写的连接密钥文件。当前源码对不安全的密钥权限给出警告，不自动修改挂载。系统仍需允许进程读取文件和进入目录。首次初始化需要目录可写。详见[连接密钥权限](configuration_zh.md#连接密钥与-tls)。
+建议使用服务用户拥有的 `0600` 文件。也可以使用 `0640` 文件和 `0750` 目录，并确保服务用户属于对应的可信用户组。已发布的 `0.1.1` 会拒绝同组或其他用户可写的连接密钥文件。`0.2.0` 对不安全的密钥权限给出警告，不自动修改挂载。系统仍需允许进程读取文件和进入目录。首次初始化需要目录可写。详见[连接密钥权限](configuration_zh.md#连接密钥与-tls)。
 
 ## 本地构建镜像
 
@@ -284,7 +284,7 @@ docker compose exec client rfrpc -c /etc/rfrp/rfrpc.toml st -n web
 
 ## 维护与排查
 
-使用[具名隧道账户](configuration_zh.md#隧道账户)时，先使用同一份源码构建两端镜像并调整 Compose 的镜像名。每个账户的密钥仅保存到对应客户端和网关。在分机示例中，将 `office.token` 放在各自 TOML 文件旁，分别用下列配置替换原有 `[auth]` 表。网关端口发布和客户端映射保持不变。
+使用[具名隧道账户](configuration_zh.md#隧道账户)时，两端请使用 `0.2.0`。每个账户的密钥仅保存到对应客户端和网关。在分机示例中，将 `office.token` 放在各自 TOML 文件旁，分别用下列配置替换原有 `[auth]` 表。网关端口发布和客户端映射保持不变。
 
 ```toml
 # Gateway /etc/rfrp/rfrps.toml
@@ -307,7 +307,7 @@ docker compose exec gateway rfrps client -u office
 ```
 
 - **管理页。** 自动生成的管理页只监听容器内 `127.0.0.1:7500`，仅映射端口无法访问。需要浏览器管理时，在网关容器内监听 `0.0.0.0:7500`，配置[账号与 HTTPS](configuration_zh.md#管理页面与凭据)，挂载匹配的证书和私钥，在网关端口列表加入 `"127.0.0.1:7500:7500/tcp"`。通过宿主机本地绑定或 SSH 隧道访问与证书匹配的域名。
-- **从 v0.1.1 升级。** v0.1.1 可继续使用 `--mode frp` 兼容模式。新版原生模式与 v0.1.1 不兼容。替换网关前请先停止全部旧版原生客户端，两端使用相同的新镜像版本。
-- **压缩。** 更新镜像前请检查[配置变更](usage_zh.md#升级与回退)。当前源码构建的镜像只在客户端 `/etc/rfrp/rfrpc.toml` 设置[压缩策略](configuration_zh.md#压缩)，省略时默认为 `auto`。使用单机示例时，执行 `docker compose exec gateway rfrps client --comp` 可查看各映射的策略。
+- **从 v0.1.1 升级。** v0.1.1 可继续使用 `--mode frp` 兼容模式。使用原生模式时，先停止全部旧版客户端，将两端镜像标签都更新至 `0.2.0`，再依次启动网关和客户端。
+- **压缩。** 更新镜像前请检查[配置变更](usage_zh.md#升级与回退)。`0.2.0` 只在客户端 `/etc/rfrp/rfrpc.toml` 设置[压缩策略](configuration_zh.md#压缩)，省略时默认为 `auto`。使用单机示例时，执行 `docker compose exec gateway rfrps client --comp` 可查看各映射的策略。
 - **升级。** 保存配置、密钥和旧镜像版本。调整两端镜像标签，先在网关、再在内网主机运行 `docker compose pull` 和 `docker compose up -d`。检查 `rfrps proxies` 和实际请求。如需回退，恢复原标签及对应配置，保留命名卷。
 - **启动异常。** 先看 `docker compose logs --tail 50`。权限报错检查挂载目录属主、文件权限和容器 UID。只读挂载需要预先准备配置，也会阻止自动写入设备续签证书。连接异常时依次检查客户端到网关的 7443、网关授权、Docker 端口发布和客户端到 `target` 的可达性。

@@ -10,16 +10,16 @@
 
 | 部署环境 | 选择方式 |
 |---|---|
-| Linux、Windows、macOS、BSD 或 Android | [v0.1.1 压缩包](https://github.com/HuChengSheng/rfrp/releases/tag/v0.1.1) · [所有版本](https://github.com/HuChengSheng/rfrp/releases) |
+| Linux、Windows、macOS、BSD 或 Android | [v0.2.0 压缩包](https://github.com/HuChengSheng/rfrp/releases/tag/v0.2.0) · [所有版本](https://github.com/HuChengSheng/rfrp/releases) |
 | Debian 12 或 Rocky Linux 9，x86_64 | [签名 APT、DNF 软件源](#签名软件源)或[独立安装包](#deb-与-rpm) |
 | 容器 | [Docker Hub、GHCR 与 Compose](docker_zh.md) |
 | 自行编译 | [从源码构建](#从源码构建) |
 
-**先确认两端版本。** 原生模式两端使用同一发布版或同一份源码。v0.1.1 支持原生 TCP。本文的原生 UDP、具名授权、共享路由和原生 Store 需要[当前源码](#从源码构建)。有一端仍使用官方 frp 时，请按 [frp 配置与命令](frp_zh.md)接入。
+**先确认两端版本。** 以下示例使用 v0.2.0。原生模式与 v0.1.1 不兼容，请[同时升级网关和全部客户端](#升级与回退)。有一端仍使用官方 frp 时，请按 [frp 配置与命令](frp_zh.md)接入。
 
 ### 选择压缩包
 
-以下下载命令固定使用 **v0.1.1**。Unix 系统可运行 `uname -s` 和 `uname -m`。`x86_64` 选择 `amd64`，`aarch64` 和 Apple 芯片选择 `arm64`。Windows 压缩包为 ZIP，其他平台为 tar.gz。每个压缩包都包含两端程序。
+以下下载命令固定使用 **v0.2.0**。Unix 系统可运行 `uname -s` 和 `uname -m`。`x86_64` 选择 `amd64`，`aarch64` 和 Apple 芯片选择 `arm64`。Windows 压缩包为 ZIP，其他平台为 tar.gz。每个压缩包都包含两端程序。
 
 | 系统 | 架构后缀 |
 |---|---|
@@ -36,7 +36,7 @@ Linux 版本依赖 glibc 和 libgcc。ARMv5TE 软浮点选 `arm`，ARMv7 硬浮�
 ```sh
 (
   set -eu
-  version=0.1.1
+  version=0.2.0
   platform=linux_amd64  # e.g. linux_arm64 or darwin_arm64
   base="https://github.com/HuChengSheng/rfrp/releases/download/v$version"
   dir="rfrp_${version}_$platform"
@@ -58,8 +58,8 @@ Linux 版本依赖 glibc 和 libgcc。ARMv5TE 软浮点选 `arm`，ARMv7 硬浮�
 **Windows PowerShell。** 在新目录下执行。ARM 设备选择 `windows_arm64`。解压后使用 `.\rfrps.exe` 或 `.\rfrpc.exe`，也可以将解压目录加入用户 PATH。
 
 ```powershell
-$base = "https://github.com/HuChengSheng/rfrp/releases/download/v0.1.1"
-$dir = "rfrp_0.1.1_windows_amd64"
+$base = "https://github.com/HuChengSheng/rfrp/releases/download/v0.2.0"
+$dir = "rfrp_0.2.0_windows_amd64"
 Invoke-WebRequest "$base/$dir.zip" -OutFile "$dir.zip"
 Invoke-WebRequest "$base/rfrp_sha256_checksums.txt" -OutFile "checksums.txt"
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath "$dir.zip").Hash.ToLowerInvariant()
@@ -71,33 +71,33 @@ Set-Location -LiteralPath $dir
 
 ### DEB 与 RPM
 
-按主机角色选择一个包。下面的文件适用于 **x86_64**。安装前核对 [SHA-256 清单](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.1/rfrp_sha256_checksums.txt)。希望通过软件源验签和升级时，可直接[配置软件源](#签名软件源)。
+按主机角色选择一个包。下面的文件适用于 **x86_64**。安装前核对 [SHA-256 清单](https://github.com/HuChengSheng/rfrp/releases/download/v0.2.0/rfrp_sha256_checksums.txt)。希望通过软件源验签和升级时，可直接[配置软件源](#签名软件源)。
 
 | 系统 | 客户端 | 网关 |
 |---|---|---|
-| Debian 12 | [rfrpc.deb](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.1/rfrpc_0.1.1-1_amd64.deb) | [rfrps.deb](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.1/rfrps_0.1.1-1_amd64.deb) |
-| Rocky Linux 9 | [rfrpc.rpm](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.1/rfrpc-0.1.1-1.el9.x86_64.rpm) | [rfrps.rpm](https://github.com/HuChengSheng/rfrp/releases/download/v0.1.1/rfrps-0.1.1-1.el9.x86_64.rpm) |
+| Debian 12 | [rfrpc.deb](https://github.com/HuChengSheng/rfrp/releases/download/v0.2.0/rfrpc_0.2.0-1_amd64.deb) | [rfrps.deb](https://github.com/HuChengSheng/rfrp/releases/download/v0.2.0/rfrps_0.2.0-1_amd64.deb) |
+| Rocky Linux 9 | [rfrpc.rpm](https://github.com/HuChengSheng/rfrp/releases/download/v0.2.0/rfrpc-0.2.0-1.el9.x86_64.rpm) | [rfrps.rpm](https://github.com/HuChengSheng/rfrp/releases/download/v0.2.0/rfrps-0.2.0-1.el9.x86_64.rpm) |
 
 ```sh
 # Debian 12. Choose the role for this host.
-sudo apt install ./rfrpc_0.1.1-1_amd64.deb
-sudo apt install ./rfrps_0.1.1-1_amd64.deb
+sudo apt install ./rfrpc_0.2.0-1_amd64.deb
+sudo apt install ./rfrps_0.2.0-1_amd64.deb
 
 # Rocky Linux 9. Choose the role for this host.
-sudo dnf install ./rfrpc-0.1.1-1.el9.x86_64.rpm
-sudo dnf install ./rfrps-0.1.1-1.el9.x86_64.rpm
+sudo dnf install ./rfrpc-0.2.0-1.el9.x86_64.rpm
+sudo dnf install ./rfrps-0.2.0-1.el9.x86_64.rpm
 ```
 
 `rfrpc` 和 `rfrps` 可分别安装，也可安装在同一台主机上。安装不会自动启动服务或创建凭据。下一步请看[首次启动](#首次启动)。
 
 ### 从源码构建
 
-运行[当前示例](examples/README_zh.md)请构建 `main`。复现 v0.1.1 时把 `--branch main` 换成 `--branch v0.1.1`，配合该标签下的文档使用。请保留 `Cargo.lock`。不同提交构建的程序可能显示相同的包版本，建议同时记录 `git rev-parse HEAD` 的输出。
+使用 `v0.2.0` 标签和仓库中的 `Cargo.lock` 构建[配套示例](examples/README_zh.md)。如需开发版，将 `--branch v0.2.0` 改为 `--branch main`。建议记录 `git rev-parse HEAD` 的输出，确保两端使用同一份源码。
 
 准备 Git、Rust 与 Cargo（已验证 1.97.1）、C/C++ 工具链、CMake 和 Perl。Debian 12 可安装 `build-essential cmake perl pkg-config` 等构建工具。常规编译使用仓库内的仪表盘资源。
 
 ```sh
-git clone --branch main --depth 1 https://github.com/HuChengSheng/rfrp.git
+git clone --branch v0.2.0 --depth 1 https://github.com/HuChengSheng/rfrp.git
 cd rfrp
 git rev-parse HEAD
 cargo build --locked --release --bin rfrps --bin rfrpc
@@ -124,8 +124,8 @@ docker build --target binaries --output type=local,dest=./out .
 ### Docker
 
 ```sh
-docker pull huchengsheng/rfrps:0.1.1
-docker pull huchengsheng/rfrpc:0.1.1
+docker pull huchengsheng/rfrps:0.2.0
+docker pull huchengsheng/rfrpc:0.2.0
 ```
 
 [单机 Compose 演示](docker_zh.md#单机演示)包含测试 HTTP 后端和密钥自动生成。[分机部署](docker_zh.md#分机部署)分别说明公网网关与内网客户端的配置。
@@ -183,7 +183,7 @@ rfrps
 
 分发密钥前请检查 `proxy_bind` 和 `auth.allow_ports`。自动配置默认在所有 IPv4 接口监听映射端口。可在已有 `[auth]` 表中将授权改为 `allow_ports = ["6000"]`，将注册限制在示例端口。修改后先校验再重启。业务应用需单独认证。
 
-当前源码使用自动 TLS 和具名授权时，请先在网关[为账户配置独立 Token](configuration_zh.md#隧道账户)，并用 `rfrps usr office` 核对端口。在客户端新目录运行 `rfrpc -s 192.168.1.3 --user office -m 6000:8080`，只输入 office 的密钥。使用全局授权时运行下面的命令。
+使用自动 TLS 和具名授权时，请先在网关[为账户配置独立 Token](configuration_zh.md#隧道账户)，并用 `rfrps usr office` 核对端口。在客户端新目录运行 `rfrpc -s 192.168.1.3 --user office -m 6000:8080`，只输入 office 的密钥。使用全局授权时运行下面的命令。
 
 ```sh
 # Private host. Replace the gateway address and enter only the Connection Key.
@@ -212,17 +212,17 @@ rfrpc -s 192.168.1.3 -m 6000:8080 --no-save
 | `-l, --local-port` · `-r, --remote-port` · `-i, --local-ip` | 单服务映射可使用这组参数代替 `-m`。远程端口默认与本地相同，后端地址默认 `127.0.0.1`。 |
 | `-n, --name` | 单条映射的名称，默认 `tcp-<远程端口>` 或 `udp-<远程端口>`。自动分配时默认名称形如 `tcp-auto-8080`。 |
 | `--user` | 使用 Token 接入的隧道账户。首次成功接入时保存到 `auth.name`。每套凭据单独配置。 |
-| `-p, --protocol` | 默认 TCP。两端使用当前源码时可指定 `-p udp`。单条 `-m` 的后缀优先。 |
+| `-p, --protocol` | 默认 TCP。可指定 `-p udp`。单条 `-m` 的后缀优先。 |
 | `--key-file` · `--key-stdin` | 无人值守时二选一。文件方式保存路径引用，标准输入方式读取一行密钥。 |
 | `--save` · `--no-save` | 明确追加到已有 TOML，或仅临时运行。 |
 
 首次成功连接后会保存配置，除非指定 `--no-save`。已有配置时，快捷参数仅替换本次运行的映射列表。例如先停止客户端，再用 `rfrpc -m 6001:8081 --save` 向已有列表追加一条映射。替换或移除现有条目时直接编辑文件。换网关地址时需要重新提供凭据。
 
-当前源码临时覆盖映射时会跳过 `store_file` 并关闭本机重载。用 `rfrpc -c rfrpc.toml` 正常重启即可重新使用已保存的映射。要修改运行中的实例，可用 [Store 命令](configuration_zh.md#持久化动态映射)或[重载配置文件](#运行中增加服务)。
+临时覆盖映射时会跳过 `store_file` 并关闭本机重载。用 `rfrpc -c rfrpc.toml` 正常重启即可重新使用已保存的映射。要修改运行中的实例，可用 [Store 命令](configuration_zh.md#持久化动态映射)或[重载配置文件](#运行中增加服务)。
 
 ### 申请空闲的网关端口
 
-两端均需使用当前源码构建。只把远程端口填为 `0`。单个 TCP 服务也可以写成 `-r 0 -l 8080`。
+只把远程端口填为 `0`。单个 TCP 服务也可以写成 `-r 0 -l 8080`。
 
 ```sh
 # Ask for independent TCP and UDP ports and keep the local targets fixed.
@@ -235,7 +235,7 @@ rfrpc st
 
 ### 同时映射 TCP 和 UDP
 
-两端均需使用当前源码构建。v0.1.1 用户请使用 [frp 模式](frp_zh.md)。以下示例把网关 TCP 和 UDP 的 6000 端口分别映射到同一台后端的 5000 端口。
+v0.1.1 用户请使用 [frp 模式](frp_zh.md)。以下示例把网关 TCP 和 UDP 的 6000 端口分别映射到同一台后端的 5000 端口。
 
 ```sh
 rfrpc -s 192.168.1.3 -m 6000:192.168.1.50:5000/tcp -m 6000:192.168.1.50:5000/udp
@@ -247,7 +247,7 @@ rfrps udp 6000 -j
 
 ## 查看运行状态
 
-当前源码还支持 OpenSSH 客户端发起的 [SSH 反向转发](configuration_zh.md#ssh-反向转发)。在网关启用 SSH 监听后，用 `rfrps help ssh`、`rfrps ssh` 和 `rfrps ts -T ssh` 查看用法、公钥指纹和在线会话。
+网关还支持 OpenSSH 客户端发起的 [SSH 反向转发](configuration_zh.md#ssh-反向转发)。在网关启用 SSH 监听后，用 `rfrps help ssh`、`rfrps ssh` 和 `rfrps ts -T ssh` 查看用法、公钥指纹和在线会话。
 
 [网关控制台](http://127.0.0.1:7500/) 使用初始化时生成的控制台密码。Connection Key 仅用于客户端连接。详见[登录与会话配置](configuration_zh.md#管理页面与凭据)。
 
@@ -269,7 +269,7 @@ rfrps help get connections
 
 在内网主机的客户端目录执行 `rfrpc info -j` 或 `rfrpc status`，自定义路径用 `-c FILE` 指定。通过 `rfrpc help map` 查看快捷参数。
 
-先用 `rfrpc st` 确认映射名称。[示例配置](examples/rfrpc.toml)中为 `web`，快捷命令 `-m 6000:8080` 生成的名称是 `tcp-6000`。请将下例中的 `web` 替换为实际名称。当前源码允许把全局参数放在状态命令前后。
+先用 `rfrpc st` 确认映射名称。[示例配置](examples/rfrpc.toml)中为 `web`，快捷命令 `-m 6000:8080` 生成的名称是 `tcp-6000`。请将下例中的 `web` 替换为实际名称。可以把全局参数放在状态命令前后。
 
 ```sh
 rfrpc -c rfrpc.toml st -n web -j
@@ -278,9 +278,9 @@ rfrpc status --name web --mode=native --config=rfrpc.toml -j
 
 修改文件后若配置已经无法解析，可用 `rfrpc --mode native -c rfrpc.toml info -j` 按路径查询运行中的实例，前提是启动时已启用本机管理通道。用 `rfrpc verify -c rfrpc.toml` 定位新文件中的错误。
 
-两端使用当前源码构建时，可运行 `rfrpc st -H` 查看[网关路由健康状态](configuration_zh.md#从客户端查看路由健康状态)，或用 `rfrpc st web -H -j` 查询单个服务的 JSON 结果。
+可运行 `rfrpc st -H` 查看[网关路由健康状态](configuration_zh.md#从客户端查看路由健康状态)，或用 `rfrpc st web -H -j` 查询单个服务的 JSON 结果。
 
-使用当前源码构建时，运行 `rfrps ts` 查看各客户端的 TLS 和 [TCP 多路复用](configuration_zh.md#tcp-多路复用)状态。`rfrps ts -j` 返回 JSON，`rfrps help ts` 显示筛选参数。
+运行 `rfrps ts` 查看各客户端的 TLS 和 [TCP 多路复用](configuration_zh.md#tcp-多路复用)状态。`rfrps ts -j` 返回 JSON，`rfrps help ts` 显示筛选参数。
 
 当前版本可按映射和活动连接查看[原生压缩策略](configuration_zh.md#压缩)。将 `studio` 换成客户端标识。
 
@@ -296,7 +296,7 @@ rfrps conn --comp -j
 
 ### 网关只读 API
 
-当前源码的原生网关开启[管理页面](configuration_zh.md#管理页面与凭据)后，可在网关本机使用 HTTP Basic 认证查询。每条命令都会提示输入控制台密码，使用其他用户名时请替换 `admin`。远程访问请使用管理入口的 HTTPS 地址和受信任的证书。
+原生网关开启[管理页面](configuration_zh.md#管理页面与凭据)后，可在网关本机使用 HTTP Basic 认证查询。每条命令都会提示输入控制台密码，使用其他用户名时请替换 `admin`。远程访问请使用管理入口的 HTTPS 地址和受信任的证书。
 
 ```sh
 base=http://127.0.0.1:7500/api/rfrp/v1
@@ -316,7 +316,7 @@ curl -fsS -u admin "$base/events"
 
 ## 诊断网关运行状态
 
-以下命令使用当前源码构建的原生网关。将 `office` 换成具名账户。省略 `-u` 可查询全部账户。
+以下命令适用于原生网关。将 `office` 换成具名账户。省略 `-u` 可查询全部账户。
 
 ```sh
 rfrps hb
@@ -387,7 +387,7 @@ role=rfrps
 sudo useradd --system --user-group --home-dir "/var/lib/$role" --shell /usr/sbin/nologin "$role"
 sudo install -d -o "$role" -g "$role" -m 0700 "/var/lib/$role"
 sudo install -o "$role" -g "$role" -m 0600 "$role.toml" "/var/lib/$role/$role.toml"
-curl -fsSLo rfrp@.service https://raw.githubusercontent.com/HuChengSheng/rfrp/main/docs/examples/rfrp@.service
+curl -fsSLo rfrp@.service https://raw.githubusercontent.com/HuChengSheng/rfrp/v0.2.0/docs/examples/rfrp@.service
 # Review the unit and adjust the binary path before installing.
 sudo install -m 0644 rfrp@.service /etc/systemd/system/rfrp@.service
 sudo -u "$role" "/usr/bin/$role" verify -c "/var/lib/$role/$role.toml"

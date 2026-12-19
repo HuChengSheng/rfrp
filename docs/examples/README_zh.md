@@ -2,17 +2,17 @@
 
 [中文首页](../../README_zh.md) · [English](README.md) · [从源码构建](../usage_zh.md#从源码构建) · [配置参考](../configuration_zh.md)
 
-**正在使用 v0.1.1？** 请先试用 [Compose 单机演示](../docker_zh.md#单机演示)或 [frp 兼容模式](../frp_zh.md)。本目录的原生示例使用当前源码。请用同一份源码构建两端程序。把密钥和运行数据放在源码目录以外的私有工作目录。
+**v0.2.0 原生示例**　可直接使用发行版程序，也可从同一版本的源码构建两端。v0.1.1 和 v0.2.0 的原生协议不兼容，请同步升级两端后再试用这些示例。[frp 兼容模式](../frp_zh.md)使用单独的配置。将密钥和运行数据放在本目录以外的私有工作目录。
 
 ## 运行本机演示
 
-在仓库根目录构建 Release 程序后，用 Python 3.9 或更高版本运行下列命令。无需安装第三方 Python 包、准备后端服务或预先生成密钥。
+使用 Python 3.9 或更高版本，无需安装第三方包、准备后端服务或预先生成密钥。解压发行版后，进入包含 `rfrps`、`rfrpc` 和 `docs/` 的目录，执行以下命令。
 
 ```sh
-python3 docs/examples/dual/demo.py --bin-dir target/release
+python3 docs/examples/dual/demo.py --bin-dir .
 ```
 
-Windows 可用 `py -3 docs/examples/dual/demo.py --bin-dir target/release`。通过 Docker 导出 Linux 程序时，可在匹配的 Linux 系统上指定 `--bin-dir out`。
+Windows 可用 `py -3 docs/examples/dual/demo.py --bin-dir .`。若[从源码构建](../usage_zh.md#从源码构建)，在仓库根目录执行时改用 `--bin-dir target/release`。通过 Docker 导出 Linux 程序时，可在匹配的 Linux 系统上指定 `--bin-dir out`。
 
 | 步骤 | 如何核对 |
 |---|---|

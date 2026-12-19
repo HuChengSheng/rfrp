@@ -1,4 +1,4 @@
-# Native gateway for the current source. Generate connection.key once in a
+# Native gateway for v0.2.0. Generate connection.key once in a
 # private directory and use the same key on the client. See configuration.md.
 # Verify: rfrps verify -c rfrps.toml. Start: rfrps -c rfrps.toml.
 # This pair is safe for a single-host test. Use dedicated copies for deployment.
@@ -26,7 +26,7 @@ allow_ports = ["6000"]
 # allow_ports = ["6000"]
 
 [transport]
-# With current source builds, set "quic" on both peers and allow UDP 7443.
+# For QUIC, set "quic" on both peers and allow UDP 7443.
 # Or select "websocket" or "wss" on both peers and keep TCP 7443.
 protocol = "tcp"
 # websocket_path = "/rfrp"  # WS and WSS only. Match the client path.
@@ -34,12 +34,12 @@ protocol = "tcp"
 encryption = "required"
 # Set compression only in rfrpc.toml. Each client controls its own link.
 # TCP, WS and WSS gateways accept independent and multiplexed sessions.
-# Uncomment to reject clients requesting multiplexing on current builds.
+# Uncomment to reject clients requesting multiplexing.
 # multiplex = false
 # Maximum idle work connections per client. Zero keeps on-demand connections.
 pool_count = 4
 
-# Optional public UDP limits in current source builds. Each source already has
+# Optional public UDP limits. Each source already has
 # a bounded queue. Lower the totals below to fit the gateway's memory budget.
 # [transport.udp]
 # source_packets = 16
