@@ -1,3 +1,4 @@
+use anyhow::Context;
 use rfrp_server::NativeGateway;
 
 #[tokio::main(flavor = "current_thread")]
@@ -18,7 +19,9 @@ async fn main() -> anyhow::Result<()> {
         signal = tokio::signal::ctrl_c() => {
             signal?;
             let status = observer.query("status", 0)?;
-            println!("Stopping gateway with {} clients and {} mappings", status["clients"], status["proxies"]);
+            let clients = status["clients"].as_u64().context("missing client count")?;
+            let proxies = status["proxies"].as_u64().context("missing mapping count")?;
+            println!("Stopping gateway with {clients} clients and {proxies} mappings");
             Ok(())
         }
     }

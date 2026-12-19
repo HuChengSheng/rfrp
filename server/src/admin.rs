@@ -1552,6 +1552,18 @@ mod ipc {
         ports
     }
 
+    // Reject malformed IPC fields before displaying an authorization change.
+    fn valid_account_ports(item: &Value) -> bool {
+        let Some(ports) = item["allow_ports"].as_array() else { return false };
+        let Some(truncated) = item["allow_ports_truncated"].as_bool() else { return false };
+        ports.len() <= 64 && (!truncated || ports.len() == 64) && ports.iter().all(|value| {
+            let Some(range) = value.as_str() else { return false };
+            if range.len() > 11 || !range.bytes().all(|c| c.is_ascii_digit() || c == b'-') { return false; }
+            let (start, end) = range.split_once('-').unwrap_or((range, range));
+            matches!((start.parse::<u16>(), end.parse::<u16>()), (Ok(a), Ok(b)) if a != 0 && a <= b)
+        })
+    }
+
     fn validate_policy_reply(response: &Value, preview: bool, expected: Option<&str>, scope: Policy) -> Result<()> {
         let d = &response["data"];
         let marker = if preview {
@@ -1572,6 +1584,9 @@ mod ipc {
                     matches!(r["action"].as_str(), Some("add" | "remove" | "rotate" | "disable" | "enable" | "update"
                         | "renewal" | "clear_renewal"))
                     && r.get("user").is_some_and(|u| u.is_null() || u.as_str().is_some_and(rfrp_native::scram::valid_name))
+                    && matches!(r["method"].as_str(), Some("token" | "mtls" | "oidc" | "disabled"))
+                    && valid_account_ports(r)
+                    && r.get("warning").is_none_or(|w| w.as_str().is_some_and(|s| !s.chars().any(char::is_control)))
                     && r["retiredSessions"].is_u64())),
                 "{}", if preview { NO_USERS_PREVIEW } else { UNKNOWN_USERS });
             return Ok(());
@@ -2421,7 +2436,7 @@ mod ipc {
             if d["globalPortsChanged"] == true { println!("Global port permissions changed."); }
             for row in d["changes"].as_array().unwrap() {
                 println!("{}  {}  method={}  ports={}  disconnect={}",row["action"].as_str().unwrap(),
-                    row["user"].as_str().unwrap_or("global access"),row["method"].as_str().unwrap_or("-"),
+                    row["user"].as_str().unwrap_or("global access"),row["method"].as_str().unwrap(),
                     account_ports(row),row["retiredSessions"]);
                 if let Some(warning) = row["warning"].as_str() { println!("  Warning: {warning}"); }
             }
@@ -2843,7 +2858,8 @@ mod ipc {
             for action in ["add", "remove", "rotate", "disable", "enable", "update", "renewal", "clear_renewal"] {
                 let mut reply = json!({"schema_version":1,"data":{"scope":"users","revision":7,
                     "enabled":1,"disabled":0,"changed":true,"retiredSessions":0,"dryRun":true,
-                    "previewId":id,"changes":[{"user":"office","action":action,"retiredSessions":0}]}});
+                    "previewId":id,"changes":[{"user":"office","action":action,"retiredSessions":0,
+                        "method":"mtls","allow_ports":["1","6000-65535"],"allow_ports_truncated":false}]}});
                 validate_policy_reply(&reply,true,None,Policy::Users).unwrap();
                 let body = reply["data"].as_object_mut().unwrap();
                 body.remove("dryRun");
@@ -2856,11 +2872,31 @@ mod ipc {
         }
 
         #[test]
+        fn users_reject_invalid_preview_fields() {
+            let reply = json!({"schema_version":1,"data":{"scope":"users","revision":7,
+                "enabled":0,"disabled":0,"changed":true,"retiredSessions":0,"dryRun":true,
+                "previewId":"ab".repeat(32),"changes":[{"user":null,"action":"remove","retiredSessions":0,
+                    "method":"disabled","allow_ports":[],"allow_ports_truncated":false}]}});
+            validate_policy_reply(&reply,true,None,Policy::Users).unwrap();
+            for (key, value) in [
+                ("method",json!("unexpected")), ("warning",json!("status\nchanged")),
+                ("allow_ports",json!(["0"])), ("allow_ports",json!(["65536"])),
+                ("allow_ports",json!(["20-10"])), ("allow_ports",json!(["6000\nother"])),
+                ("allow_ports_truncated",json!(true)),
+            ] {
+                let mut malformed = reply.clone();
+                malformed["data"]["changes"][0][key] = value;
+                assert!(validate_policy_reply(&malformed,true,None,Policy::Users).is_err());
+            }
+        }
+
+        #[test]
         fn users_sparse_port_preview_fits_ipc_limit() {
             let mut row = json!({"user":"z".repeat(64),"method":"token","action":"clear_renewal",
                 "enabled":true,"inherited":false,"warning":"x".repeat(128),"sessions":64,"retiredSessions":64});
             display_ports(&mut row, &vec!["12345-12346".into();1024]);
             assert_eq!(row["allow_ports"].as_array().unwrap().len(),64);
+            assert!(valid_account_ports(&row));
             assert!(account_ports(&row).ends_with("(truncated)"));
             // A complete replacement can remove 1024 old names and add 1024 new ones.
             let row_bytes = serde_json::to_vec(&row).unwrap().len() + 1;

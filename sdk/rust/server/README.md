@@ -123,6 +123,7 @@ transport.tls.keyFile = "gateway.key"
 Copy this into `src/main.rs` and supply `frps.toml` in the working directory, or pass the configuration path as the first argument.
 
 ```rust
+use anyhow::Context;
 use rfrp_server::Gateway;
 
 #[tokio::main(flavor = "current_thread")]
@@ -136,7 +137,10 @@ async fn main() -> anyhow::Result<()> {
         result = gateway.serve_network() => result,
         signal = tokio::signal::ctrl_c() => {
             signal?;
-            println!("Gateway status: {}", observer.query("status", 0)?);
+            let status = observer.query("status", 0)?;
+            let clients = status["clients"].as_u64().context("missing client count")?;
+            let proxies = status["proxies"].as_u64().context("missing mapping count")?;
+            println!("Gateway status: {clients} clients and {proxies} mappings");
             Ok(())
         }
     }

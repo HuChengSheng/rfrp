@@ -3,11 +3,10 @@
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use http::header::{HeaderMap, HeaderName, HeaderValue};
+use rfrp_proxy::Credentials as ExpectedCredentials;
 use serde::Deserialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use subtle::ConstantTimeEq;
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -23,7 +22,7 @@ struct Registration {
 #[derive(Default)]
 pub struct Policy {
     pub route_user: String,
-    expected: Option<[u8; 32]>,
+    expected: Option<ExpectedCredentials>,
     pub host: Option<HeaderValue>,
     pub request_headers: HeaderMap,
     pub response_headers: HeaderMap,
@@ -44,14 +43,6 @@ impl Credentials {
     pub fn user(&self) -> Option<&str> {
         std::str::from_utf8(&self.0[..self.1]).ok()
     }
-}
-
-fn digest(user: &[u8], password: &[u8]) -> [u8; 32] {
-    let mut hash = Sha256::new();
-    hash.update((user.len() as u64).to_be_bytes());
-    hash.update(user);
-    hash.update(password);
-    hash.finalize().into()
 }
 
 fn headers(input: Option<BTreeMap<String, String>>) -> Result<HeaderMap> {
@@ -80,11 +71,7 @@ impl Policy {
     pub fn parse(req: &Value, kind: &str) -> Result<Self> {
         let r = Registration::deserialize(req)
             .map_err(|_| anyhow::anyhow!("invalid HTTP policy fields"))?;
-        let expected = if r.http_user.is_empty() && r.http_pwd.is_empty() {
-            None
-        } else {
-            Some(digest(r.http_user.as_bytes(), r.http_pwd.as_bytes()))
-        };
+        let expected = ExpectedCredentials::configured(&r.http_user, &r.http_pwd);
         let host = if r.host_header_rewrite.is_empty() {
             None
         } else {
@@ -117,30 +104,50 @@ impl Policy {
     // name case, but never silently inherit different credentials or values.
     pub fn same_group_policy(&self, other: &Self) -> bool {
         self.route_user == other.route_user
-            && self.same_credentials(other)
+            && self.expected == other.expected
             && self.host == other.host
             && self.request_headers == other.request_headers
             && self.response_headers == other.response_headers
     }
 
-    fn same_credentials(&self, other: &Self) -> bool {
-        match (&self.expected, &other.expected) {
-            (Some(a), Some(b)) => bool::from(a.ct_eq(b)),
-            (None, None) => true,
-            _ => false,
-        }
-    }
     pub fn permits(&self, credentials: Option<&Credentials>) -> bool {
         let Some(expected) = &self.expected else {
             return true;
         };
-        credentials
-            .is_some_and(|c| bool::from(expected.ct_eq(&digest(&c.0[..c.1], &c.0[c.1 + 1..]))))
+        credentials.is_some_and(|c| expected.matches(&c.0[..c.1], &c.0[c.1 + 1..]))
     }
 }
 
 pub fn apply(headers: &mut HeaderMap, settings: &HeaderMap) {
     for (key, value) in settings {
         headers.insert(key, value.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn group_credentials_match_independent_registrations_and_basic_auth() {
+        let policy = |user: &str, password: &str| {
+            Policy::parse(&serde_json::json!({"http_user": user, "http_pwd": password}), "http").unwrap()
+        };
+        let open = policy("", "");
+        assert!(open.permits(None));
+        assert!(open.same_group_policy(&Policy::default()));
+        for (user, password) in [("", "abc"), ("abc", ""), ("a", "bc"), ("ab", "c:d")] {
+            let auth = policy(user, password);
+            assert!(auth.same_group_policy(&policy(user, password)));
+            assert!(!auth.same_group_policy(&open));
+            assert!(!auth.same_group_policy(&policy(user, "other")));
+            assert!(!auth.permits(None));
+            let value = STANDARD.encode(format!("{user}:{password}"));
+            let header = HeaderValue::from_str(&format!("Basic {value}")).unwrap();
+            let actual = Credentials::parse(Some(&header)).unwrap();
+            assert!(auth.permits(Some(&actual)));
+            assert!(!policy("other", password).permits(Some(&actual)));
+        }
+        assert!(!policy("a", "bc").same_group_policy(&policy("ab", "c")));
     }
 }

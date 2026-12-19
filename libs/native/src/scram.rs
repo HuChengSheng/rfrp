@@ -243,6 +243,7 @@ mod tests {
 
     #[test]
     fn rfc7677_section_three() {
+        // RFC 7677 §3 fixes both the password and nonces for the published proofs.
         let mut auth = ScramClient::new("user", "pencil");
         let first = auth.start_with_nonce("rOprNGfwEbeRWgbNEkqO").unwrap();
         let first = ClientFirst::parse(first.as_bytes()).unwrap();
@@ -264,11 +265,13 @@ mod tests {
 
     #[tokio::test]
     async fn verifies_both_peers_and_rejects_unknown_or_wrong_credentials() {
-        let stored = verifier("one secret");
+        let password = crate::token::generate().unwrap();
+        let wrong = crate::token::generate().unwrap();
+        let stored = verifier(&password);
         for (user, pass, valid) in [
-            ("user", "one secret", true),
-            ("user", "wrong secret", false),
-            ("other", "one secret", false),
+            ("user", password.as_str(), true),
+            ("user", wrong.as_str(), false),
+            ("other", password.as_str(), false),
         ] {
             let (mut a, mut b) = tokio::io::duplex(2048);
             let (client_result, server_result) = tokio::join!(
@@ -282,7 +285,8 @@ mod tests {
 
     #[tokio::test]
     async fn token_binding_requires_both_proofs_on_the_same_channel() {
-        let stored = verifier("one secret");
+        let password = crate::token::generate().unwrap();
+        let stored = verifier(&password);
         for (binding, ok) in [
             (Some([42; 32]), true),
             (Some([1; 32]), false),
@@ -291,7 +295,7 @@ mod tests {
             let (mut a, mut b) = tokio::io::duplex(4096);
             let (client, server) = tokio::join!(
                 async {
-                    let result = client_proof(&mut a, "Unas", "one secret", binding).await;
+                    let result = client_proof(&mut a, "Unas", &password, binding).await;
                     drop(a);
                     result
                 },

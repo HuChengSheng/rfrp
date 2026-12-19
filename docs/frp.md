@@ -98,6 +98,7 @@ When troubleshooting XTCP, `rfrpc -c frpc.toml nathole -l 127.0.0.1:0 discover -
 - Raw frp files can use TOML, YAML, JSON or legacy INI. See `rfrpc help migrate` and `rfrps help migrate` for INI conversion options. Back up the original files in a separate directory.
 - To pin the compatibility target, save the following wrapper as `launch.toml` and use `rfrpc -c launch.toml`. For the gateway, change `config_file` to `frps.toml` and use `rfrps -c launch.toml`. Check all relative paths against the working directory of the process.
 - Keep token or OIDC authentication in frp mode. Use separate credentials for web management. Setting `transport.tls.force` requires TLS on the gateway. The client still needs to verify the trust root and server name.
+- **OIDC token endpoint.** rfrpc v0.2.0 rejects `auth.oidc.insecureSkipVerify = true`. Remove that setting, use an HTTPS URL for `auth.oidc.tokenEndpointURL` and set `auth.oidc.trustedCaFile` to your identity provider's PEM CA bundle if it uses a private CA. The gateway certificate has a separate trust setting under `transport.tls`. Check the result with `rfrpc --mode frp verify -c frpc.toml`.
 - Test a real request and inspect `rfrps proxies`, `rfrps conn` or your existing frp management interface. To roll back, stop the replacement endpoint, confirm its ports are free and restart the original program with its original files.
 - If your deployment uses `tokenSource.type = "exec"`, add `--allow-unsafe=TokenSourceExec` to the Rust process that runs the helper, including during verification. Offline verification checks the configuration without running the helper. If the client is still waiting for a startup token, Ctrl+C or SIGTERM cancels the command.
 
@@ -174,7 +175,7 @@ Against **official frp v0.72.0**, rfrp v0.2.0 in `--mode frp` **supports 51 of 5
 | B13 | TLS and mutual TLS | Supported | Tested · Both directions | rfrps requires TLS by default. For rfrpc to verify the gateway, set `transport.tls.trustedCaFile` or enable `transport.tls.useSystemCa`. |
 | B14 | Proxy encryption and compression | Supported | Tested · Both directions | Per-proxy encryption and Snappy passed all four on/off combinations. A mixed deployment may lose the final reply after a TCP half-close. |
 | B15 | Token authentication | Supported | Tested · Both directions | Tests cover login, `HeartBeats`, `NewWorkConns` and rejection of invalid credentials. |
-| B16 | OIDC | Supported | Tested · Both directions | A local identity provider exercised token refresh, signature checks and key rotation. rfrps requires nonempty `iss` and `sub`. |
+| B16 | OIDC | Supported | Tested · Both directions | Token refresh, signature checks and key rotation. rfrps requires nonempty `iss` and `sub`. rfrpc [rejects bypassing TLS verification](#using-existing-files). |
 | B17 | Credential sources | Supported | Tested · Both directions | File and command sources. Commands require `--allow-unsafe=TokenSourceExec`. Windows accepts only `.exe` files. Shutdown tests cover blocked helpers and cleanup. |
 
 ### Traffic and configuration

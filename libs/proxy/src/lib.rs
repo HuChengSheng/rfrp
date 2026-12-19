@@ -9,32 +9,50 @@ pub mod socks_client;
 pub use socks5::Socks5;
 
 use anyhow::{ensure, Result};
-use sha2::{Digest, Sha256};
-use std::{collections::HashSet, future::Future, io, net::SocketAddr, pin::Pin, sync::Arc, time::Duration};
+use hmac::{Hmac, Mac};
+use rand::{rngs::OsRng, RngCore};
+use sha2::Sha256;
+use std::{collections::HashSet, future::Future, io, net::SocketAddr, pin::Pin, sync::{Arc, LazyLock}, time::Duration};
 use subtle::ConstantTimeEq;
 use tokio::{net::{lookup_host, TcpStream, ToSocketAddrs}, time::timeout};
+use zeroize::Zeroizing;
 
 pub const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub struct Credentials {
-    username: [u8; 32],
-    password: [u8; 32],
-}
+/// Process-local credential comparison tag. Never persist it as a password hash.
+pub struct Credentials(Zeroizing<[u8; 32]>);
 
 impl Credentials {
     pub fn configured(user: &str, password: &str) -> Option<Self> {
-        (!user.is_empty() || !password.is_empty()).then(|| Self {
-            username: Sha256::digest(user.as_bytes()).into(),
-            password: Sha256::digest(password.as_bytes()).into(),
-        })
+        (!user.is_empty() || !password.is_empty()).then(|| Self::tag(user.as_bytes(), password.as_bytes()))
+    }
+
+    fn tag(user: &[u8], password: &[u8]) -> Self {
+        // Independently registered members of a route group must compare equal.
+        static SIGNER: LazyLock<Hmac<Sha256>> = LazyLock::new(|| {
+            let mut key = Zeroizing::new([0u8; 32]);
+            OsRng.fill_bytes(&mut *key);
+            Hmac::new_from_slice(key.as_slice()).expect("valid HMAC key")
+        });
+        let mut mac = SIGNER.clone();
+        mac.update(&(user.len() as u64).to_be_bytes());
+        mac.update(user);
+        mac.update(password);
+        Self(Zeroizing::new(mac.finalize().into_bytes().into()))
     }
 
     pub fn matches(&self, user: &[u8], password: &[u8]) -> bool {
-        let matched = Sha256::digest(user).as_slice().ct_eq(&self.username)
-            & Sha256::digest(password).as_slice().ct_eq(&self.password);
-        bool::from(matched)
+        self == &Self::tag(user, password)
     }
 }
+
+impl PartialEq for Credentials {
+    fn eq(&self, other: &Self) -> bool {
+        bool::from(self.0.as_slice().ct_eq(other.0.as_slice()))
+    }
+}
+
+impl Eq for Credentials {}
 
 /// An frp client supplies its own resolver. The native allowlist always
 /// applies to the resolved IP and port immediately before dialing.
@@ -98,5 +116,23 @@ impl Destinations {
         Err(last_error.unwrap_or_else(|| if denied {
             io::ErrorKind::PermissionDenied.into()
         } else { io::ErrorKind::AddrNotAvailable.into() }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Credentials;
+
+    #[test]
+    fn credentials_preserve_empty_fields_and_byte_boundaries() {
+        assert!(Credentials::configured("", "").is_none());
+        for (user, password) in [("", "abc"), ("abc", ""), ("a", "bc"), ("ab", "c"), ("用户", "p:a")] {
+            let expected = Credentials::configured(user, password).unwrap();
+            assert!(expected.matches(user.as_bytes(), password.as_bytes()));
+            assert!(!expected.matches(b"", b""));
+            assert!(!expected.matches(b"other", password.as_bytes()));
+            assert!(!expected.matches(user.as_bytes(), b"other"));
+        }
+        assert!(!Credentials::configured("a", "bc").unwrap().matches(b"ab", b"c"));
     }
 }

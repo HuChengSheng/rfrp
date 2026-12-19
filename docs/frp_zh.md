@@ -98,6 +98,7 @@ rfrpc status --name web --config=frpc.toml --mode=frp -j
 - 原始 frp 配置支持 TOML、YAML、JSON 及旧 INI。可先通过 `rfrpc help migrate` 或 `rfrps help migrate` 查看 INI 转换选项。迁移前在单独目录保留原配置。
 - 需要通过 `rfrpc -c launch.toml` 固定兼容版本时，使用下面的包装文件。网关对应将 `config_file` 改成 `frps.toml` 并用 `rfrps -c launch.toml` 启动。文件内引用的相对路径要按实际运行目录核对。
 - 沿用 frp 模式的 Token 或 OIDC。连接密钥与 Web 密码分开。服务端的 `transport.tls.force` 只规定必须使用 TLS，客户端仍需明确信任根和名称。
+- **OIDC 令牌端点。** rfrpc v0.2.0 拒绝 `auth.oidc.insecureSkipVerify = true`。请移除此项，为 `auth.oidc.tokenEndpointURL` 填写 HTTPS 地址。若身份服务使用私有 CA，请用 `auth.oidc.trustedCaFile` 指向该 CA 的 PEM 文件。网关证书的信任配置独立放在 `transport.tls` 下。修改后执行 `rfrpc --mode frp verify -c frpc.toml` 校验。
 - 验收时先测试一条真实业务请求，再检查 `rfrps proxies`、`rfrps conn` 或原有 frp 管理接口。回退时停止替换的进程，确认端口释放，再恢复相应官方程序与原配置。
 - 使用 `tokenSource.type = "exec"` 时，在需要执行该命令的 Rust 进程上添加 `--allow-unsafe=TokenSourceExec`，离线校验时也要带上。校验不会执行命令。若客户端启动时仍在等待凭据，按 Ctrl+C 或发送 SIGTERM 可以取消命令。
 
@@ -174,7 +175,7 @@ config_file = "frpc.toml"
 | B13 | TLS 与双向 TLS | 支持 | 已测 · 双向替换 | rfrps 默认要求 TLS。rfrpc 需配置 `transport.tls.trustedCaFile` 或启用 `transport.tls.useSystemCa` 才会验证网关身份。 |
 | B14 | 代理加密与压缩 | 支持 | 已测 · 双向替换 | 按代理启用加密和 Snappy，四种开关组合均已测。混合部署时 TCP 半关闭后可能收不到最后的回复。 |
 | B15 | Token 认证 | 支持 | 已测 · 双向替换 | 已测登录、`HeartBeats`、`NewWorkConns` 及凭据错误时的拒绝行为。 |
-| B16 | OIDC | 支持 | 已测 · 双向替换 | 使用本地身份服务验证令牌更新、签名和密钥轮换。rfrps 要求 `iss` 和 `sub` 非空。 |
+| B16 | OIDC | 支持 | 已测 · 双向替换 | 已验证令牌更新、签名和密钥轮换。rfrps 要求 `iss` 和 `sub` 非空。rfrpc [拒绝跳过证书校验](#继续沿用现有配置)。 |
 | B17 | 凭据来源 | 支持 | 已测 · 双向替换 | 支持文件和外部命令。命令需显式启用 `--allow-unsafe=TokenSourceExec`，Windows 仅限 `.exe`。已测阻塞时退出与回收。 |
 
 ### 流量与配置

@@ -59,7 +59,16 @@ struct TokenResponse {
 }
 
 impl ClientSettings {
+    fn check_tls(&self) -> Result<()> {
+        ensure!(
+            !self.insecure_skip_verify,
+            "auth.oidc.insecureSkipVerify=true is not supported. Remove this setting and use an HTTPS token endpoint. For a private CA, set auth.oidc.trustedCaFile to its PEM file."
+        );
+        Ok(())
+    }
+
     pub fn external_source(&self, policy: ExecPolicy) -> Result<Option<Client>> {
+        self.check_tls()?;
         if let Some(source) = &self.token_source {
             let cfg = self;
             ensure!(
@@ -70,7 +79,6 @@ impl ClientSettings {
                     && cfg.token_endpoint.is_empty()
                     && cfg.additional_endpoint_params.is_empty()
                     && cfg.trusted_ca_file.as_os_str().is_empty()
-                    && !cfg.insecure_skip_verify
                     && cfg.proxy_url.is_empty(),
                 "auth.oidc.tokenSource is exclusive with other OIDC fields"
             );
@@ -122,6 +130,7 @@ impl AccessProvider {
 
 impl Client {
     pub fn from_credentials(cfg: &ClientSettings) -> Result<Self> {
+        cfg.check_tls()?;
         ensure!(!cfg.client_id.is_empty(), "auth.oidc.clientID is required");
         let url = endpoint(&cfg.token_endpoint).context("invalid auth.oidc.tokenEndpointURL")?;
         let mut form = cfg.additional_endpoint_params.clone();
@@ -144,19 +153,16 @@ impl Client {
             );
         }
         let mut builder = http();
-        if !cfg.trusted_ca_file.as_os_str().is_empty() && !cfg.insecure_skip_verify {
+        if !cfg.trusted_ca_file.as_os_str().is_empty() {
             builder = crate::with_roots(builder, &cfg.trusted_ca_file)
                 .context("read auth.oidc.trustedCaFile")?;
-        }
-        if cfg.insecure_skip_verify {
-            builder = builder.danger_accept_invalid_certs(true);
         }
         if !cfg.proxy_url.is_empty() {
             builder = builder.proxy(
                 reqwest::Proxy::all(&cfg.proxy_url)
                     .map_err(|_| anyhow::anyhow!("invalid auth.oidc.proxyURL"))?,
             );
-        } else if cfg.insecure_skip_verify || !cfg.trusted_ca_file.as_os_str().is_empty() {
+        } else if !cfg.trusted_ca_file.as_os_str().is_empty() {
             builder = builder.no_proxy();
         }
         Ok(Self::Credentials(Credentials {
@@ -260,5 +266,27 @@ impl Credentials {
             None
         };
         Ok(token.access_token)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oidc_rejects_disabling_certificate_checks_before_loading_credentials() {
+        let cfg: ClientSettings = serde_json::from_str(
+            r#"{"insecureSkipVerify":true,"trustedCaFile":"missing.pem"}"#,
+        ).unwrap();
+        for error in [
+            cfg.external_source(ExecPolicy::default()).err().unwrap(),
+            Client::from_credentials(&cfg).err().unwrap(),
+        ] {
+            let message = error.to_string();
+            assert!(message.contains("auth.oidc.insecureSkipVerify"));
+            assert!(message.contains("auth.oidc.trustedCaFile"));
+            assert!(!message.contains("missing.pem"));
+        }
+        ClientSettings::default().check_tls().unwrap();
     }
 }

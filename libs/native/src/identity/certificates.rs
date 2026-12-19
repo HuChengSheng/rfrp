@@ -64,7 +64,7 @@ pub(super) fn renew_device(out: &Path, ca_dir: &Path, grant_path: &Path, current
         println!("{}", serde_json::json!({"renewed":true,"currentSha256":digest,"sha256":fingerprint,
             "notAfterUnix":next_end, "renewBeforeDays":days, "ports":device.ports}));
     } else {
-        println!("Created agent.pem, renewal.toml and grant.toml for {name}. Replacing the old grant disconnects this device.");
+        println!("Created agent.pem, renewal.toml and grant.toml. Replacing the old grant disconnects this device.");
     }
     Ok(())
 }

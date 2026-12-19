@@ -40,14 +40,12 @@ def submit(root, source, v):
     required(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9:_.+-]*", project), "Invalid OBS project")
     required(user and password and "\n" not in user + password and "\r" not in user + password,
              "Missing or invalid OBS credentials")
-    config = root / "oscrc"
-    config.touch(mode=0o600)
-    config.write_text(f"[general]\napiurl = {API}\n[{API}]\nuser = {user}\npass = {password}\n",
-                      encoding="utf-8")
     checkout = root / "checkout"
 
     def osc(*args):
-        subprocess.run(["osc", "--config", str(config), "-A", API, *args], check=True,
+        # Use osc's process-scoped credentials without creating or reading an oscrc.
+        subprocess.run(["osc", "--config", os.devnull, "-A", API, *args], check=True,
+                       env=dict(os.environ, OSC_USERNAME=user, OSC_PASSWORD=password),
                        cwd=checkout if checkout.exists() else root, stdin=subprocess.DEVNULL, timeout=600)
 
     osc("checkout", "-o", str(checkout), project, "rfrp")

@@ -6,10 +6,18 @@ use tokio::{
     time::timeout,
 };
 
+fn test_password() -> String {
+    STANDARD.encode(rand::random::<[u8; 24]>())
+}
+
 async fn fixture() -> (Client, TcpListener) {
+    fixture_with_password(&test_password()).await
+}
+
+async fn fixture_with_password(password: &str) -> (Client, TcpListener) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let client = Client::http("127.0.0.1", listener.local_addr().unwrap().port()).unwrap()
-        .with_auth("op", "hidden-password").unwrap();
+        .with_auth("op", password).unwrap();
     (client, listener)
 }
 
@@ -51,12 +59,14 @@ async fn dashboard_rejects_mismatched_owner_and_scopes() {
 
 #[tokio::test]
 async fn dashboard_validates_pages_envelope_and_names() {
-    let (c, l) = fixture().await;
+    let password = test_password();
+    let (c, l) = fixture_with_password(&password).await;
+    let reflected = serde_json::json!({"code":401,"msg":password,"data":null}).to_string();
     for body in [
         r#"{"code":200,"msg":"success","data":{"total":1,"page":1,"pageSize":50,"items":[]}}"#,
         r#"{"code":200,"msg":"success","data":{"total":0,"page":2,"pageSize":50,"items":[]}}"#,
         r#"{"code":200,"msg":"success","data":{"total":0,"page":1,"pageSize":200,"items":[]}}"#,
-        r#"{"code":401,"msg":"hidden-password","data":null}"#,
+        &reflected,
         r#"{"code":200,"code":200,"msg":"success","data":{"total":0,"page":1,"pageSize":50,"items":[]}}"#,
     ] {
         let (answer, ()) = tokio::join!(c.dashboard_users(Default::default()),
@@ -164,17 +174,20 @@ async fn exact_response_boundary_and_oversized_writes() {
 
 #[tokio::test]
 async fn refuse_redirects_and_do_not_leak_invalid_responses() {
-    let (client, listener) = fixture().await;
+    let password = test_password();
+    let (client, listener) = fixture_with_password(&password).await;
     for code in [302, 403, 409, 200] {
         let server = async {
             let mut socket = accept(&listener, "/api/status").await;
-            let raw = format!("HTTP/1.1 {code} test\r\nLocation: /other\r\nContent-Length: 15\r\n\r\nhidden-password");
+            let raw = format!("HTTP/1.1 {code} test\r\nLocation: /other\r\nContent-Length: {}\r\n\r\n{password}", password.len());
             socket.write_all(raw.as_bytes()).await.unwrap();
             released(socket).await;
         };
         let (result, ()) = tokio::join!(client.get_all_proxy_status(), server);
         let error = result.err().unwrap();
-        assert!(!format!("{error:?} {error}").contains("hidden-password"));
+        let description = format!("{error:?} {error}");
+        assert!(!description.contains(&password));
+        assert!(!description.contains(&STANDARD.encode(format!("op:{password}"))));
         assert!(matches!((code, error),
             (302, Error::Rejected(302)) | (403, Error::Unauthorized(403))
             | (409, Error::Conflict(409)) | (200, Error::InvalidResponse)));
@@ -465,7 +478,7 @@ fn plaintext_requires_loopback_and_unambiguous_auth() {
     }
     let local = Client::http("::1", 7400).unwrap();
     assert_eq!(local.authority, "[::1]:7400");
-    assert!(local.with_auth("user:admin", "pw").is_err());
+    assert!(local.with_auth("user:admin", &test_password()).is_err());
     assert!(Client::http("127.0.0.1", 0).is_err());
 }
 

@@ -22,18 +22,9 @@ fn terminal() -> bool {
         && std::env::var_os("RFRP_NONINTERACTIVE").is_none()
 }
 
-fn deliver(path: &Path, text: &str) -> Result<()> {
-    if terminal() {
-        eprint!("{text}");
-    } else {
-        private_file::write_new(path, text.as_bytes())
-            .context("cannot save initial credentials, check directory permissions and existing bootstrap file")?;
-        eprintln!(
-            "Private credentials saved to {}. Remove after secure collection.",
-            path.display()
-        );
-    }
-    Ok(())
+fn save_credentials(path: &Path, text: &str) -> Result<()> {
+    private_file::write_new(path, text.as_bytes())
+        .context("cannot save credentials, check directory permissions and existing credentials file")
 }
 
 impl FirstRun {
@@ -70,12 +61,13 @@ impl FirstRun {
             discovery::find("rfrps")?.is_none(),
             "configuration appeared during startup"
         );
-        let secret = Path::new(".rfrps-bootstrap");
-        if !terminal() {
-            deliver(secret, &self.display)?;
+        let interactive = terminal();
+        if !interactive {
+            save_credentials(Path::new(".rfrps-bootstrap"), &self.display)?;
+            eprintln!("Private credentials saved to .rfrps-bootstrap beside the configuration. Remove after secure collection.");
         }
         private_file::write_new(path, self.config.as_bytes())?;
-        if terminal() {
+        if interactive {
             eprint!("{}", *self.display);
         }
         if self.web {
@@ -131,12 +123,13 @@ pub(super) fn reset(args: &[String]) -> Result<()> {
     let password = token::generate()?;
     doc["web"]["password_hash"] = toml_edit::value(web_auth::hash_password(&password)?);
     let display = Zeroizing::new(format!("New password    {}\n", *password));
-    let dest = path.with_file_name(".rfrps-admin-reset");
-    if !terminal() {
-        deliver(&dest, &display)?;
+    let interactive = terminal();
+    if !interactive {
+        save_credentials(&path.with_file_name(".rfrps-admin-reset"), &display)?;
+        eprintln!("New password saved to .rfrps-admin-reset beside the configuration. Remove after secure collection.");
     }
     private_file::replace_checked(&path, &previous, &doc.to_string())?;
-    if terminal() {
+    if interactive {
         eprint!("{}", *display);
     }
     eprintln!("Administrator password updated on disk. Restart the gateway to apply it.");

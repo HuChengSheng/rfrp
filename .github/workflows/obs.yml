@@ -46,8 +46,14 @@ jobs:
           python3 -B packaging/submit_obs.py verify
       - name: Install the OBS client
         run: |
+          # Ubuntu 24.04's osc predates OSC_USERNAME and OSC_PASSWORD.
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends osc
+          sudo apt-get install -y --no-install-recommends python3-venv python3-cryptography python3-rpm python3-ruamel.yaml python3-urllib3
+          /usr/bin/python3 -m venv --system-site-packages "$RUNNER_TEMP/osc"
+          "$RUNNER_TEMP/osc/bin/python" -m pip install --no-deps --require-hashes --only-binary=:all: -r /dev/stdin <<'REQUIREMENTS'
+          osc==1.28.0 --hash=sha256:405512b908ca60b1d6aef9d89ea11edcb88c85eb4ec834c1d32986fb6c9cc9ab
+          REQUIREMENTS
+          echo "$RUNNER_TEMP/osc/bin" >> "$GITHUB_PATH"
       - name: Commit the source to the configured OBS package
         env:
           OBS_PROJECT: ${{ vars.OBS_PROJECT }}
