@@ -1,0 +1,35 @@
+# Native access client. Replace the loopback address with the gateway on another host.
+server = "127.0.0.1:7443"
+client_id = "laptop-01" # Instance label used in diagnostics.
+
+# Uncomment both before starting to enable online listener changes.
+# Preview with rfrpc reload -c access.toml --dry-run -j.
+# local_reload = true
+# dynamic_services = true
+
+# Leave source_ip unset to try multiple LAN interfaces and mapped exits.
+# To pin this client, set a local IP of the same family as the gateway.
+# [transport]
+# This client's policy applies to its gateway link and both directions of a direct connection.
+# compression = "auto"
+# source_ip = "192.168.1.20"
+
+[auth]
+name = "laptop"
+token_file = "laptop.key"
+
+# Only local applications can connect. TCP and UDP may use the same port.
+[[access]]
+provider = "studio"
+service = "web"
+type = "ptcp"
+bind = "127.0.0.1:16000"
+# PTCP defaults to auto. Try LAN, then mapped QUIC, then gateway relay.
+# Choose direct to forbid relay or relay to skip all direct probes.
+# path = "auto"
+
+[[access]]
+provider = "studio"
+service = "echo"
+type = "pudp"
+bind = "127.0.0.1:16000"

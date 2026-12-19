@@ -19,10 +19,8 @@ pub enum VisitorPlugin {
     VirtualNet { #[serde(rename = "destinationIP")] destination: IpAddr },
 }
 
-pub fn peer_allowed(net: IpNet, peer: IpAddr) -> bool {
-    net.contains(&peer) && peer != net.addr() && !peer.is_unspecified() && !peer.is_multicast() &&
-        !peer.is_loopback() && !matches!((net,peer), (IpNet::V4(n), IpAddr::V4(ip)) if n.prefix_len() < 31 && (ip == n.broadcast() || ip == n.network()))
-}
+pub use rfrp_native::tun::peer_allowed;
+use rfrp_native::tun::{endpoints, Device};
 
 type Queue = mpsc::Sender<Vec<u8>>;
 #[derive(Default)]
@@ -53,26 +51,16 @@ impl Drop for Lease<'_> {
 }
 
 pub struct Controller {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    device: tun_rs::AsyncDevice,
+    device: Device,
     network: IpNet,
     routes: Table,
 }
 
 impl Controller {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn open(network: IpNet) -> Result<Arc<Self>> {
-        let builder = tun_rs::DeviceBuilder::new().mtu(1420);
-        let builder = match network {
-            IpNet::V4(n) => builder.ipv4(n.addr(), n.prefix_len(), None),
-            IpNet::V6(n) => builder.ipv6(n.addr(), n.prefix_len()),
-        };
-        let device = builder.build_async().context("create VirtualNet TUN interface (requires TUN access and network administration privileges)")?;
+        let device = Device::open(network)?;
         Ok(Arc::new(Self { device, network, routes: Table::default() }))
     }
-
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    pub fn open(_: IpNet) -> Result<Arc<Self>> { anyhow::bail!("VirtualNet requires Linux or macOS") }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub async fn pump(&self) -> Result<()> {
@@ -124,19 +112,6 @@ impl Controller {
             Ok(())
         };
         tokio::select! { result = incoming => result, result = forward => result }
-    }
-}
-
-fn endpoints(p: &[u8]) -> Option<(IpAddr, IpAddr)> {
-    match p.first()? >> 4 {
-        4 if p.len() >= 20 => {
-            let header = usize::from(p[0] & 15) * 4;
-            if header < 20 || header > p.len() || usize::from(u16::from_be_bytes([p[2],p[3]])) != p.len() { return None; }
-            Some((IpAddr::from(<[u8;4]>::try_from(&p[12..16]).ok()?), IpAddr::from(<[u8;4]>::try_from(&p[16..20]).ok()?)))
-        }
-        6 if p.len() >= 40 && usize::from(u16::from_be_bytes([p[4],p[5]])) + 40 == p.len() =>
-            Some((IpAddr::from(<[u8;16]>::try_from(&p[8..24]).ok()?), IpAddr::from(<[u8;16]>::try_from(&p[24..40]).ok()?))),
-        _ => None,
     }
 }
 

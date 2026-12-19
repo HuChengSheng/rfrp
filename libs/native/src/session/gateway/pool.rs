@@ -131,8 +131,8 @@ impl Pool {
         for mut wire in self.idle.drain(..) {
             self.handshakes.spawn(async move {
                 timeout(DEADLINE, async {
-                    send(&mut wire, &Message::Ping).await?;
-                    ensure!(matches!(recv(&mut wire).await?, Message::Pong), "invalid standby reply");
+                    send(&mut wire, &Message::Ping {}).await?;
+                    ensure!(matches!(recv(&mut wire).await?, Message::Pong {}), "invalid standby reply");
                     Ok::<_, anyhow::Error>(())
                 }).await??;
                 Ok(Some(wire))
@@ -231,7 +231,7 @@ mod tests {
         }));
         let mut peer = admitted(&mut pool, 3).await;
         pool.heartbeat();
-        assert!(matches!(recv(&mut peer).await.unwrap(), Message::Ping));
+        assert!(matches!(recv(&mut peer).await.unwrap(), Message::Ping {}));
         let (server, mut joining) = tokio::io::duplex(256);
         pool.admit(3, Some(0), Box::new(server));
         assert!(matches!(recv(&mut joining).await.unwrap(), Message::StandingBy { pool_count: 2 }));
@@ -282,8 +282,8 @@ mod tests {
         let mut peer = admitted(&mut pool, 1).await;
         pool.heartbeat();
         assert!(pool.take().is_none());
-        assert!(matches!(recv(&mut peer).await.unwrap(), Message::Ping));
-        send(&mut peer, &Message::Pong).await.unwrap();
+        assert!(matches!(recv(&mut peer).await.unwrap(), Message::Ping {}));
+        send(&mut peer, &Message::Pong {}).await.unwrap();
         timeout(Duration::from_secs(1), pool.maintain()).await.unwrap();
         let wire = pool.take().unwrap();
         assert!(pool.take().is_none());

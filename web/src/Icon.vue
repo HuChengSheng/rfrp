@@ -8,6 +8,7 @@ const paths = {
   warning:'M12 3 2 21h20L12 3M12 10v4m0 3v.2',
   dashboard:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
   monitor:'M2 12h5l3-9 4 18 3-9h5',
+  traffic:'M4 20V4m0 16h17M8 16v-5m5 5V5m5 11V8',
   clients:'M4 4h16a1 1 0 0 1 1 1v11H3V5a1 1 0 0 1 1-1 M12 16v4 M8 20h8',
   mappings:'M4 7h16l-4-4 M20 17H4l4 4 M7 4 4 7l3 3 M17 14l3 3-3 3',
   connections:'M9 15l6-6 M7 9 5 11a5 5 0 0 0 7 7l2-2 M10 8l2-2a5 5 0 0 1 7 7l-2 2',

@@ -56,6 +56,11 @@ export const lang = computed<Language>({
 })
 watchEffect(() => { document.documentElement.lang = lang.value })
 export const t = (id:Word) => words[lang.value][id]
+export function account(row:{user?:string|null,auth_method?:string}) {
+  if (!row.auth_method) return row.user || undefined
+  const method = row.auth_method==='mtls' ? 'mTLS' : row.auth_method==='oidc' ? 'OIDC' : 'Token'
+  return (row.user || t('globalAccess')) + ' · ' + method
+}
 export function since(seconds:number) {
   return ['fr','de','es'].includes(lang.value) ? t('ago') + duration(seconds) : duration(seconds) + t('ago')
 }

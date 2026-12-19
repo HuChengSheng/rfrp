@@ -10,6 +10,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+mod connection;
+pub(crate) use connection::{Failure, RetryLog, Stage};
+
 #[derive(Default, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum Format {
@@ -25,6 +28,16 @@ pub struct Settings {
     level: Level,
     format: Format,
     max_days: i64,
+}
+
+impl Settings {
+    pub(crate) fn changed_field(&self, next: &Self) -> &'static str {
+        if self.to != next.to { "log.to" }
+        else if self.level != next.level { "log.level" }
+        else if self.format != next.format { "log.format" }
+        else if self.max_days != next.max_days { "log.max_days" }
+        else { "log" }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -123,7 +136,11 @@ impl Logger {
         })
     }
 
-    pub fn event(&self, level: Level, event: &'static str, mut fields: Fields<'_>) {
+    pub fn event(&self, level: Level, event: &'static str, fields: Fields<'_>) {
+        self.emit(level, event, fields, None);
+    }
+
+    fn emit(&self, level: Level, event: &'static str, mut fields: Fields<'_>, failure: Option<Failure>) {
         let Some(out) = &self.0 else { return };
         if level < out.sink.level() {
             return;
@@ -141,6 +158,9 @@ impl Logger {
             let mut values =
                 serde_json::to_value(&fields).expect("native event fields are serializable");
             values["event"] = event.into();
+            if let Some(failure) = failure {
+                values["failure"] = json!(failure);
+            }
             values["instance_id"] = out.instance.as_str().into();
             values["role"] = out.role.into();
             values["level"] = json!(level);
@@ -193,11 +213,22 @@ impl Logger {
 /// Classify only known rejection reasons, never copy a peer-supplied message.
 pub(crate) fn rejection(reason: &str) -> &'static str {
     match reason {
+        "native multiplexing disabled" => "multiplex_disabled",
         "requested port is not granted" => "port_not_granted",
+        "TCP port reserved for SSH" => "ssh_port_reserved",
+        "no port available for automatic assignment" => "automatic_port_unavailable",
+        "private access not granted" => "private_access_denied",
+        "private service not granted" => "private_service_denied",
+        "no matching gateway route" => "route_not_granted",
+        "visitor TLS already terminated on gateway" => "route_tls_conflict",
+        "visitor TLS requires termination" => "route_needs_tls",
+        "invalid source metadata request" => "source_unsupported",
         "device already connected" => "device_online",
         "device renewal required" => "renewal_required",
         "gateway session limit reached" => "session_limit",
         "gateway policy busy" | "port update in progress" => "policy_busy",
+        "standby assignment in progress" => "standby_busy",
+        "remove old port before reusing" => "port_reuse",
         s if s.starts_with("cannot bind service port ") => "port_unavailable",
         _ => "registration_rejected",
     }

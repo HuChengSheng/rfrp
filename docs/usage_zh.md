@@ -167,9 +167,11 @@ mkdir -m 700 gateway && cd gateway
 rfrps
 ```
 
-网关会为客户端生成**连接密钥**，另为仪表盘生成独立的 **admin 密码**。非交互启动时请在私有终端中从 `.rfrps-bootstrap` 领取。安全保存凭据后移除这个临时文件，保留 `rfrps.toml`。首次运行 `rfrps --no-web` 可跳过管理页初始化。
+网关会为客户端生成**连接密钥**，另为仪表盘生成独立的**登录密码**。非交互启动时请在私有终端中从 `.rfrps-bootstrap` 领取。安全保存凭据后移除这个临时文件，保留 `rfrps.toml`。首次运行 `rfrps --no-web` 可跳过管理页初始化。
 
 分发密钥前请检查 `proxy_bind` 和 `auth.allow_ports`。自动配置默认在所有 IPv4 接口监听映射端口。可在已有 `[auth]` 表中将授权改为 `allow_ports = ["6000"]`，将注册限制在示例端口。修改后先校验再重启。业务应用需单独认证。
+
+**具名授权**　需要分别限制客户端端口时，配置[独立的隧道账户](configuration_zh.md#隧道账户)。自动 TLS 下运行 `rfrpc -s 192.168.1.3 --user office -m 6000:8080` 并输入 office 的密钥。用 `rfrps usr office` 查看允许的端口。只向该客户端提供 office 的密钥。
 
 ```sh
 # Private host. Replace the gateway address and enter only the Connection Key.
@@ -194,18 +196,43 @@ rfrpc -s 192.168.1.3 -m 6000:8080 --no-save
 |---|---|
 | `-s, --server` | 网关主机名或地址，可带端口。IPv6 地址使用方括号。 |
 | `-P, --server-port` | 也可以单独指定控制端口，默认 7443。 |
-| `-m, --map` | 格式为 `远程端口:本地端口` 或 `远程端口:目标主机:本地端口`，可重复，允许添加 `/tcp` 后缀。 |
+| `-m, --map` | 格式为 `远程端口:本地端口` 或 `远程端口:目标主机:本地端口`，可重复，允许添加 `/tcp` 或 `/udp` 后缀。 |
 | `-l, --local-port` · `-r, --remote-port` · `-i, --local-ip` | 单服务映射可使用这组参数代替 `-m`。远程端口默认与本地相同，后端地址默认 `127.0.0.1`。 |
-| `-n, --name` | 单条映射的名称，默认 `tcp-<远程端口>`。 |
-| `-p, --protocol` | 原生快捷映射目前支持 TCP。需要 UDP 等代理类型时使用 [frp 兼容模式](frp_zh.md)。 |
+| `-n, --name` | 单条映射的名称，默认 `tcp-<远程端口>` 或 `udp-<远程端口>`。自动分配时默认名称形如 `tcp-auto-8080`。 |
+| `--user` | 使用 Token 接入的隧道账户。首次成功接入时保存到 `auth.name`。每套凭据单独配置。 |
+| `-p, --protocol` | 默认 TCP。两端使用当前源码时可指定 `-p udp`。单条 `-m` 的后缀优先。 |
 | `--key-file` · `--key-stdin` | 无人值守时二选一。文件方式保存路径引用，标准输入方式读取一行密钥。 |
 | `--save` · `--no-save` | 明确追加到已有 TOML，或仅临时运行。 |
 
 首次成功连接后会保存配置，除非指定 `--no-save`。已有配置时，快捷参数仅替换本次运行的映射列表。例如先停止客户端，再用 `rfrpc -m 6001:8081 --save` 向已有列表追加一条映射。替换或移除现有条目时直接编辑文件。换网关地址时需要重新提供凭据。
 
+### 申请空闲的网关端口
+
+两端均需使用当前源码构建。只把远程端口填为 `0`。单个 TCP 服务也可以写成 `-r 0 -l 8080`。
+
+```sh
+# Ask for independent TCP and UDP ports and keep the local targets fixed.
+rfrpc -s 192.168.1.3 -m 0:8080 -m 0:5353/udp
+# In a second terminal in the same directory, read the PORT column.
+rfrpc st
+```
+
+保存的配置保留 `":0"`，以便客户端下次启动时重新申请。重连后请确认实际端口。使用 Docker 时，将[自动分配范围](configuration_zh.md#自动分配端口)限定在宿主机已发布的端口内。
+
+### 同时映射 TCP 和 UDP
+
+两端均需使用当前源码构建。v0.1.1 用户请使用 [frp 模式](frp_zh.md)。以下示例把网关 TCP 和 UDP 的 6000 端口分别映射到同一台后端的 5000 端口。
+
+```sh
+rfrpc -s 192.168.1.3 -m 6000:192.168.1.50:5000/tcp -m 6000:192.168.1.50:5000/udp
+rfrpc status -t udp -j
+```
+
 ## 查看运行状态
 
-[网关控制台](http://127.0.0.1:7500/) 使用初始化时生成的管理员密码。Connection Key 仅用于客户端连接。详见[登录与会话配置](configuration_zh.md#管理页面与凭据)。
+当前源码还支持 OpenSSH 客户端发起的 [SSH 反向转发](configuration_zh.md#ssh-反向转发)。在网关启用 SSH 监听后，用 `rfrps help ssh`、`rfrps ssh` 和 `rfrps ts -T ssh` 查看用法、公钥指纹和在线会话。
+
+[网关控制台](http://127.0.0.1:7500/) 使用初始化时生成的控制台密码。Connection Key 仅用于客户端连接。详见[登录与会话配置](configuration_zh.md#管理页面与凭据)。
 
 ![网关控制台登录页](assets/sign-in-zh.png)
 
@@ -224,6 +251,59 @@ rfrps help get connections
 `rfrps conn` 只显示活动连接。查看时短 HTTP 请求可能已经结束。用 `rfrps ev` 查看最近的注册和断开记录。仪表盘默认展示运行概况，自动选择浏览器语言，未匹配时使用英语。沿**客户端 → 端口映射 → 连接**查看活动流量的归属。
 
 在内网主机的客户端目录执行 `rfrpc info -j` 或 `rfrpc status`，自定义路径用 `-c FILE` 指定。通过 `rfrpc help map` 查看快捷参数。
+
+两端使用当前源码构建时，可运行 `rfrpc st -H` 查看[网关路由健康状态](configuration_zh.md#从客户端查看路由健康状态)，或用 `rfrpc st web -H -j` 查询单个服务的 JSON 结果。
+
+使用当前源码构建时，运行 `rfrps ts` 查看各客户端的 TLS 和 [TCP 多路复用](configuration_zh.md#tcp-多路复用)状态。`rfrps ts -j` 返回 JSON，`rfrps help ts` 显示筛选参数。
+
+当前版本可按映射和活动连接查看[原生压缩策略](configuration_zh.md#压缩)。将 `studio` 换成客户端标识。
+
+```sh
+rfrps client studio --comp
+rfrps proxy --client studio --comp -j
+rfrps conn --comp -j
+```
+
+前两条命令按映射显示当前策略，JSON 的 `data.items[].compression` 为 `auto`、`on` 或 `off`。`compression_enabled` 为真表示允许压缩，实际仍可发送原始帧。已有连接在客户端重载后仍沿用建立时的策略，可用 `rfrps conn --comp` 查看。私有连接还可查看 `private_path`、`access_compression` 和 `provider_compression`，直连使用访问端策略，中转时两个客户端各自决定自己到网关一段的策略。
+
+受限网络下可选用 [WebSocket 与 WSS](configuration_zh.md#websocket-与-wss) 和[自定义 DNS 与环境代理](configuration_zh.md#自定义-dns-与环境代理)。用 `rfrps ts -T wss` 或 `rfrps ts -T websocket` 查询实际会话。客户端 `rfrpc info -j` 显示 `custom_dns`、代理来源 `proxy_source`、代理跳数 `proxy_hops`、配置的源地址 `source_ip` 和拨号超时 `dial_timeout_ms`。源地址为 null 时由系统选择。修改路径后需重启。要恢复 TCP 直连，关闭 `transport.proxy_from_env`，删除代理表和 WebSocket 路径，将两端改为 `protocol = "tcp"` 并重启。
+
+## 诊断网关运行状态
+
+以下命令使用当前源码构建的原生网关。将 `office` 换成具名账户。省略 `-u` 可查询全部账户。
+
+```sh
+rfrps hb
+rfrps pool -w
+rfrps quota
+rfrps hb -u office -j
+rfrps help get heartbeats
+```
+
+| 命令 | 结果解读 |
+|---|---|
+| `rfrps hb` | 查看各会话的 Ping 和 Pong 次数、最近一次 Pong 及控制消息距今多久、当前读取剩余时间。任何完整控制消息都能结束本次读取，剩余时间不代表网络延迟。 |
+| `rfrps pool -w` | 查看按需申请的工作连接，包括等待中、已分配、后端失败、超时和取消。命中预热连接不会计入等待。运行 `rfrps pool -d` 查看目标数和空闲数。 |
+| `rfrps quota` | 查看全网关原生会话数及其上限，以及每个客户端已注册、生效、暂停的映射数和活动连接数。暂停映射仍计入注册数量。SSH 会话不占用原生会话名额。 |
+
+会话计数在重连后重新开始。需要持续采集时，可开启[独立 Prometheus 入口](configuration_zh.md#prometheus-指标)。
+
+## 排空与停止客户端
+
+网关和客户端都需使用支持排空的原生版本。用运行客户端的同一操作系统用户执行命令，指定启动时的配置路径。默认启用的 `local_status` 提供本机管理入口，无需打开 `local_reload`。
+
+**计划维护**时，直接运行 `rfrpc stop --grace 30s` 可停止新接入，最多等待 30 秒后退出。省略 `--grace` 会立即停止。若要先观察连接是否结束，再决定何时退出，可分步执行。
+
+```sh
+rfrpc drain -c rfrpc.toml
+rfrpc info -c rfrpc.toml -j
+rfrpc stop -c rfrpc.toml --grace 30s
+```
+
+- `drain` 会撤下本客户端的映射并关闭本地访问入口。共享监听端口继续服务其他成员。已建立的流可继续传输，包括 PTCP 中转与直连。UDP、PUDP、VNET 和空闲预热连接不延长等待时间。
+- `info -j` 中的 `phase` 为 `draining`、`drained` 或 `drain_failed`，`drain_streams` 表示客户端尚在处理的流数。排空期间不再重连，拒绝新的重载和 Store 写入。排空后进程保留本机查询和停止功能。恢复服务需要先停止再启动。
+- `stop -j` 返回 `outcome`。立即停止为 `stopped`，正常排空为 `drained`，超时强制关闭为 `timed_out`，网关提前断开为 `disconnected`。显式指定的 `--api-timeout` 只限制命令等待时间，已接受的停止操作仍会执行。
+- 目录模式下，`-c` 只停止对应实例。进程收到 SIGTERM 或 Ctrl+C 后，所有原生实例共用 5 秒排空时间。再次发送信号将直接退出。即使关闭 `local_status`，系统信号仍可使用。使用容器或服务管理器时，请留足停止时间并核对自动重启策略。
 
 ## 运行中增加服务
 
@@ -274,20 +354,30 @@ sudo -u rfrpc /usr/bin/rfrpc status -c /var/lib/rfrpc/rfrpc.toml
 
 ### 升级与回退
 
-保存两端配置、引用的凭据、证书、插件数据及旧版程序或安装包。备份应与原文件同等保密。Linux 上的 `rfrp-backup` 支持特定的离线身份和 Store 布局，外置 Token 文件需要单独备份。v0.1.1 的原生备份读取器要求完整的双向 TLS 文件组或显式明文 SCRAM。默认自动证书的 Token 部署请另外妥善备份实际配置和密钥。
+**从 v0.1.1 升级**　v0.1.1 仍可继续使用 frp 兼容模式（`--mode frp`）。新版原生模式有较大升级，与 v0.1.1 不兼容。请先停止所有 v0.1.1 原生客户端，再在同一维护窗口升级网关和全部客户端。回退时同时恢复两端程序及配套配置。
+
+**原生压缩配置变更**　请移除网关的 `transport.compression`。如果客户端配置包含 `dynamic_compression` 和 `services.compressible`，请将它们移除。客户端默认策略已改为 `auto`，需要保持不压缩的服务请显式设置 `compression = "off"`。使用旧开发版 Store 时先备份，在受保护的离线副本中移除服务条目的 `compressible` 字段。让客户端配置引用副本并通过校验后再切换。详见[压缩策略与继承规则](configuration_zh.md#压缩)。
+
+保留两端配置、凭据、证书、插件数据和旧程序。Linux 上当前源码构建的 `rfrp-backup` 支持自动 TLS 与原生账户，包含配置目录内相对路径引用的密钥文件、OIDC 凭据和账户证书。归档最多包含 2048 个文件（含主配置），编码后总载荷上限为 16 MiB。签发私钥请离线保管。外部命令、环境变量、绝对路径、SSH 密钥和 Store 数据需单独准备。v0.1.1 的原生备份读取器要求完整双向 TLS 文件或显式明文 SCRAM。备份与原文件应同等保密。
 
 先升级网关，后升级客户端。校验配置，用 `sudo systemctl restart rfrp@rfrps.service` 或 `sudo systemctl restart rfrp@rfrpc.service` 重启对应服务，并发起一次真实请求。回退时先停止受影响的实例，恢复配套的程序和配置，校验后再启动。Docker 部署见[容器维护](docker_zh.md#维护与排查)。
 
 ## 常见问题
 
+**配置检查**　在服务实际使用的目录和环境中执行 `rfrps verify -c rfrps.toml` 或 `rfrpc verify -c rfrpc.toml`。原生模式会尽量指出 TOML、YAML、JSON 文件中的字段和行列。`services[1]` 指第二条映射，重载提示中的 `includes[0]` 指第一份分片。缺失字段可能指向所属配置段。按提示修改后重新校验。离线检查无法确认网络可达或端口空闲。
+
+**重载失败**　按 `Field`、`Reason`、`Action` 检查涉及的字段、原因和建议操作。参见[可在线修改和需重启的设置](configuration_zh.md#重载)。如果请求超时，先查运行状态，再决定是否重试。
+
+**连接失败**　在启用本机状态查询的原生客户端上执行 `rfrpc info -c rfrpc.toml -j`。查看 `last_failure.code` 和 `last_failure.hint`。代理错误还可能包含从 0 开始的 `proxy_hop` 和响应码 `status`。例如，`proxy_hop = 0` 且 `status = 407` 时先检查第一跳代理的凭据。相同失败在持续重试时 30 秒内只记录一次警告，重连成功后清空 `last_failure`。
+
 会话过期后会自动显示登录表单。403 表示当前账号无权访问。遇到 404 可检查资源是否已移除，或返回仪表盘。已加载的控制台显示 503 时，请检查网关与网络后重试。服务完全离线时，新打开的浏览器标签页可能直接显示网络错误。
 
 | 现象 | 优先检查 |
 |---|---|
-| 客户端无法连接 | 核对 TCP 7443、网关地址和两端模式。对接官方 frp 时需要 `--mode frp`。 |
-| 身份认证失败 | 使用对应网关的 Connection Key。管理员密码用于仪表盘。文件证书模式还要检查时钟及信任根。 |
-| 端口注册失败 | 核对 `auth.allow_ports`、控制端口、仪表盘端口以及已有监听。 |
+| 客户端无法连接 | 核对网关地址和两端协议。默认放通 TCP 7443，使用 [QUIC](configuration_zh.md#quic) 时放通 UDP 7443。对接官方 frp 时需要 `--mode frp`。 |
+| 身份认证失败 | 核对 `auth.name` 和对应的凭据。省略名称时请求全局授权，填写名称时只验证该账户。自备证书时还要检查时钟、服务端名称及信任根。 |
+| 端口注册失败 | 用 `rfrps usr office` 查看该账户的有效端口，核对全局上限 `auth.allow_ports`、控制端口、仪表盘端口及已有监听。 |
 | 映射存在但业务请求失败 | 在客户端所在网络环境中直接访问后端，确认业务认证和请求协议。 |
 | 两台客户端互相冲突 | 使用不同的 `client_id`，分别申请不同的网关端口。 |
 | 目录里存在多个候选配置 | 用 `-c` 显式指定文件，重启前执行 `verify`。 |
-| 忘记管理员密码 | 在网关目录执行 `rfrps admin reset` 后重启，详见[凭据说明](configuration_zh.md#管理页面与凭据)。 |
+| 忘记控制台密码 | 在网关目录执行 `rfrps admin reset` 后重启，详见[凭据说明](configuration_zh.md#管理页面与凭据)。 |

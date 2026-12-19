@@ -23,6 +23,14 @@ __pycache__/
 *.local.toml
 *.pem
 *.key
+gateway_ssh_key
+known_hosts
+/docs/examples/ssh/studio
+/docs/examples/ssh/*.pub
+*.jwt
+*.secret
+*.store
+*.store.lock
 password.txt
 verifier.json
 /frp.token
@@ -43,6 +51,9 @@ rfrps.toml
 !docs/examples/docker/rfrps.toml
 !docs/examples/mtls/rfrpc.toml
 !docs/examples/mtls/rfrps.toml
+!docs/examples/oidc/rfrpc.toml
+!docs/examples/oidc/rfrps.toml
+!docs/examples/accounts/rfrps.toml
 rfrpc.yaml
 rfrps.yaml
 rfrpc.yml

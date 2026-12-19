@@ -15,7 +15,40 @@ anyhow = "1"
 tokio = { version = "1", features = ["macros", "rt", "signal", "time", "net"] }
 ```
 
-## Run a local tunnel
+## Native gateway
+
+The current source also supports [SSH reverse forwarding](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#ssh-reverse-forwarding). An explicit `[ssh]` table starts a separate public-key-only listener with `serve_network()`. Omit the table to keep SSH disabled. Dropping the serving future stops both listeners.
+
+Use a local path dependency for the new `NativeGateway` API. Supply an existing native `rfrps.toml` and omit `[web]` or set `web.enabled = false`. The host owns the serving future. Dropping it stops the listener. Use `observer()` for in-process queries.
+
+Obtain `let policy = gateway.private_policy();` before calling `serve_network()`. Edit `[[private_services]]` in the original file, call `policy.preview().await?` and review the changes. Pass the returned `previewId` string to `policy.apply(id).await?`. Use `policy.summary()` for the revision and rule count. The read-only `observer()` has no reload authority.
+
+For native tunnel accounts, obtain `Some(Users)` from `gateway.users()` before `serve_network()`. Standalone device grants have no account handle. Use `users.list()` to view account names, authentication methods and effective ports. `users.summary()` returns the revision, enabled count and disabled count. To revoke `office`, replace its `[auth.users.office]` settings with `enabled = false` in the original file. Inspect `users.preview().await?` and pass its `previewId` to `users.apply(id).await?`. Revocation disconnects every session of that account. The host cannot execute credential commands.
+
+Obtain `SharedRoutes` with `gateway.shared_routes()` before calling `serve_network()`. Edit `[[routes]]` on existing listeners, review `routes.preview().await?` and pass its `previewId` string to `routes.apply(id).await?`. Use `routes.summary()` for the active revision and rule count. New requests on persistent HTTP connections use the updated routes.
+
+Call `gateway.site_certificates()` before `serve_network()` to obtain a site certificate handle. It returns `None` when the gateway terminates neither HTTPS nor secure TCPMUX. After deploying the new files, call `sites.preview().await?`, review `changes` and pass the returned `previewId` to `sites.apply(id).await?`. Use `sites.snapshot()` to inspect the active revision and certificate digests.
+
+The native gateway follows each client's [compression policy](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#compression). Keep `transport.compression` out of `rfrps.toml`. A private relay applies each endpoint's policy to its own link. Direct traffic uses the access client's policy in both directions.
+
+Control and work connections default to TLS 1.3 even for HTTP services. Plaintext requires explicit `transport.encryption = "off"` and separate SCRAM credentials on both peers. Only use it on an independently protected network.
+
+With current source builds, set `protocol = "quic"` under `[transport]` on both peers and allow UDP on the gateway port (7443 by default). QUIC always uses TLS 1.3 and independent bidirectional streams. Plaintext SCRAM is available only over TCP.
+
+```rust
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> anyhow::Result<()> {
+let gateway = rfrp_server::NativeGateway::load("rfrps.toml").await?;
+let observer = gateway.observer();
+tokio::select! {
+    result = gateway.serve_network() => result?,
+    stop = tokio::signal::ctrl_c() => stop?,
+}
+Ok(())
+}
+```
+
+## Run a local tunnel in frp mode
 
 Use the frp configuration format with TLS and a nonempty token or OIDC. Native quick-start configuration files use a different protocol. The example forwards gateway port 6000 to a service on the client's loopback port 8080.
 

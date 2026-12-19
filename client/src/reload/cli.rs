@@ -50,7 +50,7 @@ struct Arguments<'a> {
     kind: Option<&'a str>,
     grace: Option<&'a str>,
     preview: Option<&'a str>,
-    timeout: Duration,
+    timeout: Option<Duration>,
     local_only: bool,
     dry_run: bool,
     reload_dns: bool,
@@ -62,7 +62,7 @@ struct Arguments<'a> {
 
 fn parse(args: &[String]) -> Result<Parsed<'_>> {
     if matches!(args, [help, topic, sub] if help == "help" && topic == "store"
-                && matches!(sub.as_str(), "get" | "list" | "ls" | "explain")) {
+                && matches!(sub.as_str(), "get" | "list" | "ls" | "explain" | "add" | "set" | "rm" | "remove")) {
         println!("{}\n{TIMEOUT_HELP}", store_view::HELP);
         return Ok(Parsed::Help);
     }
@@ -107,8 +107,8 @@ fn parse(args: &[String]) -> Result<Parsed<'_>> {
                 local_only = true;
                 continue;
             }
-            "-j" | "--json" if query.is_some() || matches!(verb, "store" | "reload" | "cfg" | "config-status") => { json_output = true; continue; }
-            "--dry-run" if verb == "reload" => {
+            "-j" | "--json" if query.is_some() || matches!(verb, "store" | "reload" | "cfg" | "config-status" | "drain" | "stop") => { json_output = true; continue; }
+            "--dry-run" if matches!(verb,"reload"|"store") => {
                 ensure!(!dry_run, "duplicate --dry-run");
                 dry_run = true;
                 continue;
@@ -159,6 +159,11 @@ fn parse(args: &[String]) -> Result<Parsed<'_>> {
             "--help" | "-h" => { println!("{}\n{TIMEOUT_HELP}", command_help(verb).unwrap()); return Ok(Parsed::Help); }
             "-c" | "--config" => &mut file,
             "--mode" => &mut mode,
+            value if verb == "store" && seen_verb && matches!(value,"--if-revision"|"-f"|"--file") => {
+                store_args.push(value);
+                store_args.push(iter.next().filter(|v| !v.starts_with('-')).context("missing Store option value")?);
+                continue;
+            }
             value if verb == "store" && seen_verb && !value.starts_with('-') => {
                 store_args.push(value);
                 continue;
@@ -168,25 +173,38 @@ fn parse(args: &[String]) -> Result<Parsed<'_>> {
         ensure!(field.is_none(), "duplicate {verb} option");
         *field = Some(iter.next().filter(|v| !v.starts_with('-')).context("missing option value")?);
     }
-    let timeout = api_timeout.unwrap_or(Duration::from_secs(30));
     ensure!(!local_only || mode == Some("frp"), "--local requires --mode frp and raw frpc configuration paths");
-    if is_status { validate_status(name, kind)?; }
+    if is_status {
+        let native_private = matches!(kind, Some("ptcp" | "pudp" | "vnet")) && mode != Some("frp");
+        validate_status(name, kind.filter(|_| !native_private))?;
+    }
     ensure!(!(health && tls2raw), "choose either --health or --tls2raw");
     Ok(Parsed::Run(Arguments {
-        verb, query, file, mode, directory, name, after, kind, grace, preview, timeout,
+        verb, query, file, mode, directory, name, after, kind, grace, preview, timeout: api_timeout,
         local_only, dry_run, reload_dns, json_output, health, tls2raw, store_args,
     }))
 }
 
+fn native_grace(value: &str) -> Result<u32> {
+    let hint = "--grace requires positive seconds or a duration such as 500ms, 30s or 2m";
+    let millis = if !value.is_empty() && value.bytes().all(|c| c.is_ascii_digit()) {
+        value.parse::<u32>().ok().and_then(|s| s.checked_mul(1000))
+    } else {
+        api_timeout::parse(value).ok().and_then(|d| d.as_millis().try_into().ok())
+    };
+    millis.filter(|n| *n != 0).context(hint)
+}
+
 pub(crate) async fn command(args: &[String], options: ConfigOptions) -> Result<bool> {
     let Arguments {
-        verb, query, file, mode, directory, name, after, kind, grace, preview, timeout,
+        verb, query, file, mode, directory, name, after, kind, grace, preview, timeout: api_timeout,
         local_only, dry_run, reload_dns, json_output, health, tls2raw, store_args,
     } = match parse(args)? {
         Parsed::Other => return Ok(false),
         Parsed::Help => return Ok(true),
         Parsed::Run(args) => args,
     };
+    let timeout = api_timeout.unwrap_or(Duration::from_secs(30));
     let is_status = query == Some(ReadQuery::Status);
     if let Some(dir) = directory {
         ensure!(!tls2raw, "--tls2raw requires a single configuration file");
@@ -205,10 +223,8 @@ pub(crate) async fn command(args: &[String], options: ConfigOptions) -> Result<b
     let selected = rfrp_config::select(mode, &path)?;
     let path = match selected {
         rfrp_config::Selection::Native(path) => {
-            ensure!(!tls2raw, "--tls2raw requires frp mode");
-            ensure!(!health, "--health requires frp mode");
             ensure!(!reload_dns, "--dns requires frp mode");
-            ensure!(is_status || matches!(verb, "info" | "reload"), "{verb} requires frp mode");
+            ensure!(is_status || matches!(verb, "info" | "reload" | "store" | "drain" | "stop"), "{verb} requires frp mode");
             // Explicit native mode identifies a running instance by path,
             // even during a failed edit. The listener enforces its startup
             // policy and reads any reload candidate from its own file.
@@ -217,20 +233,52 @@ pub(crate) async fn command(args: &[String], options: ConfigOptions) -> Result<b
                         "native client management is disabled by local_status = false");
             }
             let address = crate::native_admin::address(&path)?;
+            if matches!(verb, "drain" | "stop") {
+                let grace_ms = if verb == "stop" { Some(grace.map(native_grace).transpose()?.unwrap_or(0)) } else { None };
+                let grace = Duration::from_millis(grace_ms.unwrap_or(0).into());
+                let timeout = api_timeout.unwrap_or_else(|| timeout.max(grace + Duration::from_secs(3)));
+                crate::native_admin::lifecycle(&address, timeout, grace_ms, json_output).await?;
+                return Ok(true);
+            }
+            if verb == "store" {
+                store_view::native(&address, &store_args, timeout, dry_run, json_output).await?;
+                return Ok(true);
+            }
             if verb == "reload" {
                 crate::native_admin::reload(&address, timeout, dry_run, preview, json_output).await?;
                 return Ok(true);
             }
-            let mut report = crate::native_admin::read(&address, timeout).await?;
+            let mut report = if health {
+                crate::native_admin::health(&address, timeout).await?
+            } else {
+                crate::native_admin::read(&address, timeout).await?
+            };
             if is_status && (name.is_some() || kind.is_some()) {
                 let rows = report["services"].as_array_mut().context("invalid native services")?;
-                rows.retain(|row| kind.is_none_or(|ty| ty == "tcp")
+                rows.retain(|row| kind.is_none_or(|ty| row["type"].as_str() == Some(ty))
                     && name.is_none_or(|n| row["name"].as_str() == Some(n)));
+                if let Some(access) = report["access"].as_array_mut() {
+                    access.retain(|row| kind.is_none_or(|ty| row["type"].as_str()==Some(ty))
+                        && name.is_none_or(|n|row["service"].as_str()==Some(n)));
+                }
             }
-            crate::native_admin::print(&mut report, verb == "info", json_output)?;
+            if tls2raw {
+                print_status(crate::native_admin::groups(&mut report)?, kind, json_output, false, true)?;
+            } else if health && !json_output {
+                crate::native_admin::print_health(&report)?;
+            } else {
+                crate::native_admin::print(&mut report, verb == "info", json_output)?;
+            }
             return Ok(true);
         }
-        rfrp_config::Selection::Frp(path) => path,
+        rfrp_config::Selection::Frp(path) => {
+            ensure!(verb != "drain", "drain requires native mode. For frp mode use 'rfrpc stop -g 10'");
+            ensure!(verb != "stop" || !json_output, "stop -j requires native mode");
+            ensure!(verb != "store" || (!dry_run && !store_args.iter().any(|a| a.starts_with('-'))),
+                "Store write options require native mode");
+            if is_status { validate_status(name, kind)?; }
+            path
+        }
     };
     ensure!(verb != "reload" || (!dry_run && preview.is_none() && !json_output),
             "--dry-run, --if-preview and reload -j require native mode");

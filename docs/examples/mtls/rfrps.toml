@@ -9,6 +9,7 @@ disconnect_on_device_expiry = true
 auto_reload_tls = true
 # Supply gateway_ca_file if the gateway and devices have different issuers.
 # gateway_ca_file = "gateway-issuer.pem"
+# Allow selected clients to report private TCP or UDP destinations over mTLS.
 accept_backend_reports = false
 
 [tls]

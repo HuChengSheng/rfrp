@@ -17,5 +17,6 @@ ca_file = "ca.pem"
 name = "web"
 port = 6000
 target = "127.0.0.1:8080"
-# Keep the target private unless both sides explicitly enable backend reports.
+# Optional for direct TCP and UDP targets. Only enable if the gateway may see
+# private addresses. UDP reports identify each source's socket destination.
 report_backend = false

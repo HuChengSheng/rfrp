@@ -13,7 +13,7 @@ struct Snapshot {
 pub(crate) struct VisitorIdentity {
     cert: PathBuf,
     key: PathBuf,
-    http2: bool,
+    http2: Option<bool>,
     current: RwLock<Snapshot>,
 }
 
@@ -25,7 +25,7 @@ fn pem(path: &Path) -> Result<Vec<u8>> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
     }
-    let file = options.open(path).context("open visitor PEM file")?;
+    let file = options.open(path).map_err(|err| rfrp_config::discovery::read_error(path, err))?;
     ensure!(file.metadata()?.is_file(), "visitor PEM must be a regular file");
     let mut bytes = Vec::new();
     file.take((LIMIT + 1) as u64).read_to_end(&mut bytes)?;
@@ -33,7 +33,7 @@ fn pem(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn read_pair(cert: &Path, key: &Path, http2: bool, active: Option<[u8; 32]>) -> Result<Option<Snapshot>> {
+fn read_pair(cert: &Path, key: &Path, http2: Option<bool>, active: Option<[u8; 32]>) -> Result<Option<Snapshot>> {
     let cert = pem(cert).context("read visitor certificate")?;
     let key = pem(key).context("read visitor private key")?;
     let file_digest = Sha256::new().chain_update((cert.len() as u64).to_be_bytes())
@@ -41,12 +41,12 @@ fn read_pair(cert: &Path, key: &Path, http2: bool, active: Option<[u8; 32]>) -> 
     if active == Some(file_digest) { return Ok(None); }
     let chain = CertificateDer::pem_slice_iter(&cert).collect::<Result<Vec<_>,_>>().context("invalid visitor PEM chain")?;
     let key = PrivateKeyDer::from_pem_slice(&key).context("invalid visitor PEM private key")?;
-    let (acceptor, fingerprint) = crate::tls::visitor_acceptor(chain, key, Some(http2))?;
+    let (acceptor, fingerprint) = crate::tls::visitor_acceptor(chain, key, http2)?;
     Ok(Some(Snapshot { acceptor, fingerprint, file_digest }))
 }
 
 impl VisitorIdentity {
-    pub(crate) fn load(cert: PathBuf, key: PathBuf, http2: bool) -> Result<Self> {
+    pub(crate) fn load(cert: PathBuf, key: PathBuf, http2: Option<bool>) -> Result<Self> {
         let initial = read_pair(&cert, &key, http2, None)?.context("missing visitor identity")?;
         Ok(Self { cert, key, http2, current: RwLock::new(initial) })
     }

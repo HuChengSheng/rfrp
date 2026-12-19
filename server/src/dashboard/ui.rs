@@ -122,9 +122,6 @@ pub(super) fn page(uri: &Uri, state: &State, info: &Value, admin: bool) -> Reply
     if !frp && filters.transport.is_some() {
         return fallback(StatusCode::BAD_REQUEST, "传输筛选仅适用于 frp 模式");
     }
-    if !frp && filters.user.is_some() {
-        return fallback(StatusCode::BAD_REQUEST, "用户筛选仅适用于 frp 模式");
-    }
     if !frp && filters.local_name.is_some() {
         return fallback(StatusCode::BAD_REQUEST, "配置名筛选仅适用于 frp 模式");
     }
@@ -144,8 +141,8 @@ pub(super) fn page(uri: &Uri, state: &State, info: &Value, admin: bool) -> Reply
            NAV[current].1, filters.url(uri.path(),filters.after)).unwrap();
     if let Some(user) = &filters.user {
         let clear = Filters { user: None, ..filters.clone() };
-        write!(html, "<p class=\"retention\">登录用户 {} · <a href=\"{}\">全部用户</a></p>",
-               user_label(user), clear.url(uri.path(), 0)).unwrap();
+        let label = if !frp && user.is_empty() { "全局授权".to_owned() } else { format!("登录用户 {}", user_label(user)) };
+        write!(html, "<p class=\"retention\">{label} · <a href=\"{}\">清除筛选</a></p>", clear.url(uri.path(), 0)).unwrap();
     }
     if data.missing {
         write!(html,"<section class=\"card empty\"><h2>当前记录已结束</h2><a href=\"{}\">返回{}列表</a></section>",NAV[current].0,NAV[current].1).unwrap();
@@ -189,6 +186,7 @@ fn backend_detail(html: &mut String, row: &Value, view: View, admin: bool) {
     let datagram = matches!(row["type"].as_str(), Some("udp" | "sudp"));
     let label = match (datagram, view) {
         (true, View::Mapping(_)) => "最近工作连接的 UDP 目标",
+        (true, _) if backend["scope"] == "source" => "当前来源的 UDP 目标",
         (true, _) => "共享工作连接的 UDP 目标",
         (false, View::Mapping(_)) => "最近后端拨号",
         _ => "本连接后端",
@@ -210,6 +208,7 @@ fn backend_detail(html: &mut String, row: &Value, view: View, admin: bool) {
             Some("bind_failed") => "本地绑定失败".to_owned(),
             Some("send_failed") => "数据报发送失败".to_owned(),
             Some(_) => "连接失败".to_owned(),
+            None if datagram && backend["status"] == "connected" => format!("{}（已关联，未确认送达）", text(backend, "address")),
             None if datagram => format!("{}（已发送，未确认送达）", text(backend, "address")),
             None => format!("{}（已连接）", text(backend, "address")),
         };
@@ -231,16 +230,6 @@ fn pool_usage(row: &Value) -> String {
         value.push_str("<small>已达预热上限</small>");
     }
     value
-}
-
-fn compression_state(row: &Value) -> String {
-    let c = &row["compression"];
-    match (c["dynamic"].as_bool(), c["pending_revision"].as_u64()) {
-        (Some(false), _) => "未启用".into(),
-        (Some(true), Some(next)) => format!("等待确认版本 {next}"),
-        (Some(true), None) => "已启用".into(),
-        _ => "—".into(),
-    }
 }
 
 fn details(html: &mut String, view: View, data: &Page, frp: bool, admin: bool) {
@@ -271,7 +260,19 @@ fn details(html: &mut String, view: View, data: &Page, frp: bool, admin: bool) {
             field(html, "会话 UDP 来源用量", &format!("{} / {limit}", udp["active_sources"]));
             field(html, "会话丢弃数据报", &udp["dropped_packets"].to_string());
         }
-        if let Some(user) = c["user"].as_str() {
+        if c["auth_method"].is_string() {
+            if let Some(user) = c["user"].as_str() {
+                field(html, "具名授权", &escape(user));
+            } else {
+                field(html, "授权方式", "全局授权");
+            }
+            field(html, "认证方式", &text(c, "auth_method"));
+            if let Some(ports) = c["allow_ports"].as_array() {
+                let mut list = ports.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+                if c["allow_ports_truncated"] == true { list.push_str(" …"); }
+                field(html, "授权端口", if list.is_empty() { "无" } else { &list });
+            }
+        } else if let Some(user) = c["user"].as_str() {
             field(html, "登录用户", &format!("<a href=\"/ui/clients?{}\">{}</a>", user_query(user), user_label(user)));
         }
         if let Some(expiry) = c.get("certificate_expires_unix") {
@@ -407,11 +408,6 @@ fn details(html: &mut String, view: View, data: &Page, frp: bool, admin: bool) {
     }
     field(html,"会话 ID",&text(row,"run_id"));
     field(html,"建立时间 (UTC)",&time(&row["since_unix"]));
-    if matches!(view, View::Client(_)) && !frp && row["compression"].is_object() {
-        field(html, "在线切换压缩", &compression_state(row));
-        field(html, "当前网关压缩策略", &text(&row["compression"], "policy"));
-        field(html, "当前压缩版本", &row["compression"]["revision"].to_string());
-    }
     if matches!(view, View::Client(_)) && row.get("prewarmed_connections").is_some() {
         let policy = &row["pool_policy"];
         if let Some(limit) = policy["limit"].as_u64() {
@@ -447,7 +443,18 @@ fn details(html: &mut String, view: View, data: &Page, frp: bool, admin: bool) {
             }
         }
     }
-    if let Some(c) = row["compression_enabled"].as_bool() { field(html,"压缩",if c { "启用" } else { "关闭" }); }
+    if let Some(path) = row["private_path"].as_str() {
+        field(html, "连接路径", match path { "relay" => "中转", "direct" => "直连", _ => "连接中" });
+        field(html, "访问端压缩策略", &text(row, "access_compression"));
+        if path == "relay" && row["provider_compression"].is_string() {
+            field(html, "提供端压缩策略", &text(row, "provider_compression"));
+        }
+    } else if row["compression"].is_string() {
+        field(html, "压缩策略", &text(row, "compression"));
+    }
+    if let Some(c) = row["compression_enabled"].as_bool().filter(|_| row["private_path"].is_null()) {
+        field(html,"压缩",if c { "启用" } else { "关闭" });
+    }
     if let Some(client) = row["client_id"].as_str().filter(|s| !s.is_empty()) {
         let user = data.client.as_ref().and_then(|c| c["user"].as_str()).or_else(|| row["user"].as_str());
         field(html, "历史事件", &format!("<a href=\"/ui/events?{}\">查看该客户端的事件</a>", owner_history(client, user)));
@@ -474,7 +481,8 @@ fn listing(html: &mut String, view: View, data: &Page, path: &str, filters: &Fil
     let index = match view { View::Clients => 1, View::Mappings | View::Client(_) => 2, _ => 3 };
     let headers: &[&str] = match index {
         1 if frp => &["客户端","会话 ID","传输协议","线路版本","空闲 / 预热目标","连接时间 (UTC)"],
-        1 => &["客户端","会话 ID","在线切换压缩","空闲 / 预热目标","连接时间 (UTC)"],
+        1 => &["客户端","会话 ID","传输协议","空闲 / 预热目标","连接时间 (UTC)"],
+        2 if !frp => &["映射名称","入口端口","类型","客户端","压缩策略"],
         2 => &["映射名称","入口端口","类型","客户端"],
         _ => &["连接 ID","访问者地址","所属映射","流量（字节）"],
     };
@@ -538,13 +546,15 @@ fn listing(html: &mut String, view: View, data: &Page, path: &str, filters: &Fil
                 }
                 vec![label,text(row,"run_id"),text(row,"transport_protocol"),text(row,"wire_protocol"),pool_usage(row),time(&row["since_unix"])]
             }
-            1 => vec![link(1,row,&text(row,"client_id")),text(row,"run_id"),compression_state(row),pool_usage(row),time(&row["since_unix"])],
+            1 => vec![link(1,row,&text(row,"client_id")),text(row,"run_id"),text(row,"transport_protocol"),pool_usage(row),time(&row["since_unix"])],
             2 => {
                 let mut label = link(2, row, &text(row, "name"));
                 if let Some(local) = row["local_name"].as_str().filter(|&s| row["name"] != s) {
                     write!(label, "<small>配置名 {}</small>", escape(local)).unwrap();
                 }
-                vec![label, port(row), text(row,"type"), text(row,"client_id")]
+                let mut cells = vec![label, port(row), text(row,"type"), text(row,"client_id")];
+                if !frp { cells.push(text(row, "compression")); }
+                cells
             }
             _ => {
                 let mut owner = text(row, "proxy");

@@ -70,14 +70,41 @@ mod tests {
     use crate::transport::{Ingress, Protocol, Security};
     use std::sync::Arc;
 
+    #[test]
+    fn native_probes_are_scoped_to_the_control_session_without_ssh() {
+        use rfrp_native::session::{Events, PoolStats};
+        let state = State::default();
+        let info = json!({"mode":"native"});
+        let q = Query { command: "heartbeats".into(), ..Default::default() };
+        let _ssh = state.ssh_session("ssh", &Arc::from("ops"), &Value::Null, "127.0.0.1:22".parse().unwrap(), None);
+        let owner = state.session_with_account("a", "desk", Arc::new(PoolStats::default()),
+            None, Some("lab"), "token", &["6000".to_owned()]);
+        let page = state.snapshot(&q, &info).unwrap();
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        let item = &page["items"][0];
+        assert_eq!(item["client_id"], "desk");
+        assert_eq!(item["user"], "lab");
+        assert!(item.get("allow_ports").is_none());
+        assert_eq!(item["heartbeat"]["sent"], 0);
+        assert!(item["heartbeat"]["last_pong_ms_ago"].is_null());
+        let clients = Query { command: "clients".into(), ..Default::default() };
+        let page = state.snapshot(&clients, &info).unwrap();
+        assert_eq!(page["native_sessions_used"], 1);
+        assert_eq!(page["items"].as_array().unwrap().len(), 2);
+        assert!(page["items"][0].get("registered_services").is_none());
+        drop(owner);
+        assert_eq!(state.snapshot(&clients, &info).unwrap()["native_sessions_used"], 0);
+        assert_eq!(state.snapshot(&q, &info).unwrap()["items"], json!([]));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn projection_follows_session_ids_across_pages_and_reconnections() {
         let state = State::default();
         let info = json!({"mode": "frp"});
         let query = Query { command: "heartbeats".into(), transport: Some("kcp".into()), ..Default::default() };
-        assert!(state.snapshot(&query, &json!({"mode": "native"})).is_err());
-        assert!(state.snapshot(&Query { command: "heartbeats".into(), ..Default::default() },
-            &json!({"mode": "native"})).is_err());
+        let empty = state.snapshot(&query, &json!({"mode": "native"})).unwrap();
+        assert_eq!(empty["items"], json!([]));
+        assert_eq!(empty["mode"], "native");
         let open = |n: usize| {
             let name = format!("client-{n}");
             let (guard, stats) = state.frp_session(&name, &Arc::from(name.as_str()), 1, 5,

@@ -1,4 +1,4 @@
-//! frp's independent monitoring listener; no administration handlers are installed here.
+//! Independent monitoring listener. No administration handlers are installed here.
 mod cpu;
 mod runtime;
 pub use runtime::RuntimeSnapshot;
@@ -83,13 +83,22 @@ pub struct Listener {
 }
 
 impl Listener {
+    /// Native scrapes are anonymous, always local, and never expose profiles.
+    pub async fn loopback(addr: SocketAddr) -> std::io::Result<Self> {
+        if !addr.ip().is_loopback() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "expected loopback IP"));
+        }
+        Ok(Self { tcp: TcpListener::bind(addr).await?, tls: None, certificate: None,
+            credentials: None, profiles: false })
+    }
+
     pub fn certificate(&self) -> Option<&crate::tls::Certificate> {
         self.certificate.as_ref()
     }
 }
 
-pub fn process_metrics(binary: &'static str) -> String {
-    let mut out = format!("# HELP rfrp_build_info Running rfrp binary and version.\n# TYPE rfrp_build_info gauge\nrfrp_build_info{{binary=\"{binary}\",version=\"{}\"}} 1\n",env!("CARGO_PKG_VERSION"));
+pub fn process_metrics(binary: &'static str, version: &'static str) -> String {
+    let mut out = format!("# HELP rfrp_build_info Running rfrp binary and version.\n# TYPE rfrp_build_info gauge\nrfrp_build_info{{binary=\"{binary}\",version=\"{version}\"}} 1\n");
     runtime::append(&mut out);
     #[cfg(target_os="linux")]
     let out = {
@@ -141,11 +150,12 @@ where F: Fn() -> String + Send + Sync + 'static {
         "block"|"goroutine"|"mutex"|"threadcreate"));
     if path != "/metrics" && !profile { return Ok(reply(StatusCode::NOT_FOUND,"404 page not found\n")); }
     if let Some(addr) = loopback.filter(|_| credentials.is_none()) {
-        let host = r.headers().get(header::HOST).and_then(|v| v.to_str().ok())
+        let mut hosts = r.headers().get_all(header::HOST).iter();
+        let host = hosts.next().filter(|_| hosts.next().is_none()).and_then(|v| v.to_str().ok())
             .and_then(|s| s.parse::<hyper::http::uri::Authority>().ok());
-        if !host.is_some_and(|h| (h.host().eq_ignore_ascii_case("localhost") ||
+        if !host.is_some_and(|h| !h.as_str().contains('@') && (h.host().eq_ignore_ascii_case("localhost") ||
             h.host().trim_matches(['[',']']).parse::<std::net::IpAddr>().ok()==Some(addr.ip()))
-            && h.port_u16().is_none_or(|port|port==addr.port())) {
+            && (h.host().len() == h.as_str().len() || h.port_u16()==Some(addr.port()))) {
             return Ok(reply(StatusCode::FORBIDDEN,"unexpected monitoring host\n"));
         }
     }
@@ -230,5 +240,32 @@ where F: Fn() -> String + Send + Sync + 'static {
             }
             Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn native_metrics_cancel_releases_the_port_and_partial_scrapes() {
+        assert!(Listener::loopback("0.0.0.0:0".parse().unwrap()).await.is_err());
+        let listener = Listener::loopback("127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let addr = listener.tcp.local_addr().unwrap();
+        let task = tokio::spawn(serve(Some(listener), || "test 1\n".into()));
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client.write_all(b"GET /metrics HTTP/1.1\r\n").await.unwrap();
+        // A complete request proves the accept loop is already running.
+        let mut probe = tokio::net::TcpStream::connect(addr).await.unwrap();
+        probe.write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+        let mut response = String::new();
+        timeout(Duration::from_secs(3), probe.read_to_string(&mut response)).await.unwrap().unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 ") && response.contains("\r\n\r\ntest 1\n"));
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        let _bound = TcpListener::bind(addr).await.unwrap();
+        let result = timeout(Duration::from_secs(1), client.read_u8()).await.unwrap().unwrap_err();
+        assert!(matches!(result.kind(), std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset));
     }
 }

@@ -370,6 +370,35 @@ async fn old_gateway_rejection_does_not_widen_mapping_query() {
 }
 
 #[test]
+fn native_compression_fields_round_trip_by_resource() {
+    let mapping = serde_json::json!({
+        "id": 3, "client_id": "nas", "run_id": "r", "since_unix": 10, "name": "docs",
+        "port": 6000, "type": "tcp", "compression_enabled": true, "compression": "auto"
+    });
+    let live: LiveMapping = serde_json::from_value(mapping.clone()).unwrap();
+    let m: Mapping = serde_json::from_value(mapping.clone()).unwrap();
+    assert_eq!(live.compression, Some(CompressionPolicy::Auto));
+    assert_eq!(serde_json::to_value(m).unwrap(), mapping);
+    let mut private = mapping;
+    private.as_object_mut().unwrap().remove("port");
+    private["type"] = "ptcp".into();
+    let m: Mapping = serde_json::from_value(private.clone()).unwrap();
+    assert_eq!(m.port, None);
+    assert_eq!(serde_json::to_value(m).unwrap(), private);
+    let flow = serde_json::json!({
+        "id": 7, "client_id": "nas", "run_id": "r", "since_unix": 10, "proxy": "ssh",
+        "mapping_id": 4, "peer": "127.0.0.1:9000", "type": "ptcp", "compression_enabled": false,
+        "compression": "off", "private_path": "direct", "provider_compression": "on", "access_compression": "off"
+    });
+    let live: LiveConnection = serde_json::from_value(flow.clone()).unwrap();
+    let c: Connection = serde_json::from_value(flow.clone()).unwrap();
+    assert_eq!(live.private_path, Some(PrivatePath::Direct));
+    assert_eq!(live.provider_compression, Some(CompressionPolicy::On));
+    assert_eq!(live.access_compression, Some(CompressionPolicy::Off));
+    assert_eq!(serde_json::to_value(c).unwrap(), flow);
+}
+
+#[test]
 fn legacy_connection_without_mapping_id_round_trips() {
     let old = serde_json::json!({
         "id": 7, "client_id": "nas", "run_id": "a", "since_unix": 10, "proxy": "docs",

@@ -20,7 +20,7 @@
 
 ## 仪表盘
 
-在网关主机上用浏览器打开 [127.0.0.1:7500](http://127.0.0.1:7500/)。选择客户端即可查看其端口映射，再选择一条映射即可查看相关的活动连接。只读仪表盘每 5 秒刷新一次。
+在网关主机上用浏览器打开 [127.0.0.1:7500](http://127.0.0.1:7500/)。选择客户端即可查看其端口映射，再选择一条映射即可查看相关的活动连接。当前源码仅在仪表盘和运维监控页每 5 秒刷新，其余页面按需刷新。管理页还可查看[端口流量和发布版本](docs/configuration_zh.md#管理页面与凭据)。
 
 下图使用兼容模式的演示数据，展示 5 个在线客户端、50 条映射和 186 条活动连接。点击映射分布中的类型即可筛选对应服务。
 
@@ -54,7 +54,7 @@
 rfrps
 ```
 
-首次启动时，`rfrps` 会生成 `rfrps.toml`。请通过可信渠道将连接密钥（**Connection Key**）传给客户端，并在网关上单独保管仪表盘管理员密码。如果在 Docker 中或以非交互方式启动 `rfrps`，请从访问权限受限的 `.rfrps-bootstrap` 文件中读取这两项凭据。
+首次启动时，`rfrps` 会生成 `rfrps.toml`。请通过可信渠道将连接密钥（**Connection Key**）传给客户端，并在网关上单独保管仪表盘登录密码。如果在 Docker 中或以非交互方式启动 `rfrps`，请从访问权限受限的 `.rfrps-bootstrap` 文件中读取这两项凭据。
 
 ### 2. 映射本地服务
 
@@ -68,6 +68,8 @@ rfrpc -s 192.168.1.3 -m 6000:8080
 
 首次注册成功后，`rfrpc` 会将配置保存到 `rfrpc.toml`。下次在各自的原工作目录中运行 `rfrps` 和 `rfrpc` 即可恢复连接。
 
+两端均使用当前源码构建时，可以用 `-m 0:8080` 让网关[自动分配端口](docs/configuration_zh.md#自动分配端口)。运行 `rfrpc st` 查看实际端口，用它替换下文的 6000。
+
 ### 3. 验证连接
 
 如果本地应用提供 HTTP 服务，请将 `http://192.168.1.3:6000/` 中的示例 IP 替换为实际的网关地址，再从另一台主机访问该网址。在网关主机上运行以下命令，查看网关状态、端口映射和活动连接。
@@ -78,6 +80,8 @@ rfrps proxies -p 6000
 rfrps conn -p 6000 -j
 ```
 
+使用当前源码构建时，原生客户端默认启用 [Zstandard 自动压缩](docs/configuration_zh.md#压缩)。在 `rfrpc.toml` 的服务条目中设置 `compression = "off"` 即可关闭。运行 `rfrps client --comp` 可查看各映射的策略。使用 v0.1.1 时，请[同时升级原生网关和客户端](docs/usage_zh.md#升级与回退)。
+
 ## 详细文档
 
 | 需求 | 文档 |
@@ -85,6 +89,12 @@ rfrps conn -p 6000 -j
 | 端口映射、热更新、systemd 服务与故障排查 | [使用指南与命令行](docs/usage_zh.md) |
 | 从带英文注释的配置起步 | [网关 rfrps.toml](docs/examples/rfrps.toml) · [客户端 rfrpc.toml](docs/examples/rfrpc.toml) · [运行示例](docs/configuration_zh.md#运行示例) |
 | 配置 TLS、凭据、端口范围、压缩与管理页面 | [原生配置参考](docs/configuration_zh.md) |
+| 在当前源码中为各客户端分别配置凭据和端口 | [隧道账户](docs/configuration_zh.md#隧道账户) · [混合认证示例](docs/examples/accounts/rfrps.toml) |
+| 使用当前源码转发 UDP、同号 TCP 和 UDP | [原生 UDP 映射](docs/configuration_zh.md#udp-端口映射) · [Docker 端口](docs/docker_zh.md#udp-映射) |
+| 使用当前源码按域名和路径共享端口，透传或解密 HTTPS | [原生 HTTP 和 HTTPS](docs/configuration_zh.md#共享-http-和-https-端口) |
+| 使用当前源码按 CONNECT 目标分流或限制流量 | [共享 TCP 入口](docs/configuration_zh.md#共享-tcp-入口) · [带宽限制](docs/configuration_zh.md#带宽限制) |
+| 分配后端流量、探测故障和传递真实来源地址 | [负载均衡与健康检查](docs/configuration_zh.md#负载均衡与健康检查) · [PROXY 协议](docs/configuration_zh.md#向后端传递来源地址) |
+| 仅让授权设备访问内网 TCP 或 UDP 服务，网关不开放业务端口 | [原生 PTCP 和 PUDP](docs/configuration_zh.md#私有-tcp-和-udp) |
 | 接入现有 frp 部署，使用 UDP、HTTP、STCP 和 XTCP | [frp 兼容模式](docs/frp_zh.md) · [上游用法示例](docs/upstream/frp-v0.72.0.md) |
 | 对照吞吐、延迟、CPU 和内存 | [性能说明](docs/performance_zh.md) · [CSV 数据](docs/tcp-results.csv) |
 | 在 Rust 应用中嵌入客户端或网关 | [客户端 SDK](sdk/rust/client/README_zh.md) · [服务端 SDK](sdk/rust/server/README_zh.md) · [rfrp-client](https://crates.io/crates/rfrp-client) · [rfrp-server](https://crates.io/crates/rfrp-server) |

@@ -4,7 +4,7 @@ use std::{path::PathBuf, sync::Arc};
 use tokio::{sync::Semaphore, task::JoinSet};
 
 pub(super) async fn run(dir: PathBuf, mode: Option<String>, options: ConfigOptions,
-                        shutdown: tokio_util::task::TaskTracker) -> Result<()> {
+                        shutdown: tokio_util::task::TaskTracker, signal: tokio_util::sync::CancellationToken) -> Result<()> {
     let scan = rfrp_config::directory::scan(&dir)?;
     let mut errors = scan.errors;
     let count = scan.files.len();
@@ -18,29 +18,23 @@ pub(super) async fn run(dir: PathBuf, mode: Option<String>, options: ConfigOptio
         let mode = mode.clone();
         let slots = slots.clone();
         let shutdown = shutdown.clone();
+        let signal = signal.clone();
         clients.spawn(async move {
-            let slot = slots.acquire_owned().await?;
-            super::run_client(path.clone(), mode, options, Some(slot), shutdown).await
+            let slot = tokio::select! {
+                _ = signal.cancelled() => return Ok(()),
+                slot = slots.acquire_owned() => slot?,
+            };
+            super::run_client(path.clone(), mode, options, Some(slot), shutdown, signal).await
                 .with_context(|| format!("client service for {}", path.display()))
         });
     }
-    let stop = shutdown_signal();
-    tokio::pin!(stop);
-    while !clients.is_empty() {
-        tokio::select! {
-            signal = &mut stop => {
-                signal.context("listening for shutdown")?;
-                clients.shutdown().await;
-                return Ok(());
-            }
-            Some(result) = clients.join_next() => {
-                if let Err(err) = result.context("directory client task stopped").and_then(|r| r) {
-                    eprintln!("{err:#}");
-                    errors += 1;
-                }
-            }
+    while let Some(result) = clients.join_next().await {
+        if let Err(err) = result.context("directory client task stopped").and_then(|r| r) {
+            eprintln!("{err:#}");
+            errors += 1;
         }
     }
+    if signal.is_cancelled() { return Ok(()); }
     ensure!(errors == 0, "{errors} errors running client directory {}", dir.display());
     if count == 0 { println!("no configuration files in {}", dir.display()); }
     Ok(())

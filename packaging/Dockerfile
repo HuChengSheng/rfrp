@@ -10,6 +10,8 @@ USER 65532:65532
 
 FROM runtime AS rfrpc
 ARG TARGETARCH
+# Seed a new named state volume for the non-root client, separate from read-only configuration.
+COPY --chown=65532:65532 --chmod=0700 config/ /var/lib/rfrp/
 COPY --chmod=0755 ${TARGETARCH}/rfrpc /usr/local/bin/
 COPY --chmod=0755 ${TARGETARCH}/rfrp-backup /usr/local/bin/
 ENTRYPOINT ["/usr/local/bin/rfrpc"]

@@ -47,9 +47,6 @@ nav a[aria-current]{color:#087264;background:#e3f5f0;font-weight:650}
 nav a small{margin-left:auto;min-width:22px;text-align:center;border-radius:6px;background:#eff3f6;padding:1px 5px}
 nav a[aria-current] small{background:#cff0e6;color:var(--green)}
 .rail-footer{margin:auto 14px 16px;padding:18px 5px 2px;border-top:1px solid var(--line);font-size:13px;font-weight:650}
-.rail-footer .github-link{gap:9px;padding:3px 5px;margin:-3px -5px}
-.rail-footer .github-link:hover,.rail-footer .github-link:focus-visible{background:#edf8f6}
-.rail-footer .github-link img{width:22px;height:22px}
 main{min-width:0}
 .bar{height:68px;background:white;border-bottom:1px solid var(--line);padding:0 var(--space);gap:20px;font-size:13px}
 .crumb{color:var(--muted);gap:10px;margin-right:auto}
@@ -58,7 +55,9 @@ main{min-width:0}
 .language{gap:2px;color:#445469}
 .language select{border:0;background:transparent;padding:0 5px;max-width:160px}
 .mode{padding:3px 11px;background:#f2f5f8;color:#526579;border-radius:7px;font-size:12px}
-.workspace{display:grid;gap:20px;padding:26px var(--space);max-width:1610px;margin:auto;grid-template-columns:minmax(0,1fr)}
+.workspace{display:grid;gap:20px;padding:26px var(--space);width:100%;grid-template-columns:minmax(0,1fr)}
+.closed-info{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:14px 21px;color:#74501d;background:#fff6e7}
+.closed-info a{margin-left:auto}
 .title-row,header{justify-content:space-between;gap:14px;flex-wrap:wrap}
 .titles{gap:13px}
 h1{font-size:26px;letter-spacing:-.6px;font-weight:690}
@@ -104,7 +103,14 @@ header{min-height:64px;padding:16px 21px}
 .axis{display:flex;flex-direction:column;justify-content:space-between;text-align:right}
 .times{grid-column:2;display:flex;justify-content:space-between}
 .donut-wrap{display:flex;align-items:center;justify-content:space-evenly;gap:22px;min-height:236px;padding:0 22px 20px}
-.donut{width:min(53%,184px);position:relative;flex-shrink:1}
+.donut{width:min(53%,clamp(184px,12vw,300px));position:relative;flex-shrink:1}
+@media(min-width:1850px){
+  .workspace{gap:clamp(22px,1.25vw,36px);padding:clamp(28px,1.6vw,54px)}
+  .workspace .graph>svg{height:clamp(190px,11vw,345px)}
+  .workspace .truncate,.workspace .truncate small{max-width:clamp(240px,18vw,560px)}
+  .workspace table,.workspace .metric{font-size:clamp(14px,.76vw,17px)}
+  .workspace td,.workspace th{padding:clamp(14px,.8vw,24px) 20px}
+}
 .donut svg{display:block;width:100%}
 .donut div{position:absolute;inset:0;display:grid;place-content:center;text-align:center;gap:5px}
 .legend{font-size:12px;min-width:111px}

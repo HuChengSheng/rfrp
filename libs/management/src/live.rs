@@ -43,6 +43,12 @@ pub struct LiveSession {
     pub run_id: String,
     pub since_unix: u64,
     pub user: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_method: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_ports: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_ports_truncated: Option<bool>,
     pub wire_protocol: Option<String>,
     pub transport_protocol: Option<String>,
     pub transport_tls: Option<bool>,
@@ -69,12 +75,16 @@ pub struct LiveMapping {
     pub run_id: String,
     pub since_unix: u64,
     pub user: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_method: Option<String>,
     pub name: String,
     pub local_name: Option<String>,
     pub port: Option<u16>,
     #[serde(rename = "type")]
     pub kind: String,
     pub compression_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compression: Option<crate::CompressionPolicy>,
     pub draining: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub udp: Option<LiveUdp>,
@@ -102,12 +112,22 @@ pub struct LiveConnection {
     pub run_id: String,
     pub since_unix: u64,
     pub user: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_method: Option<String>,
     pub proxy: String,
     pub local_name: Option<String>,
     pub peer: SocketAddr,
     #[serde(rename = "type")]
     pub kind: String,
     pub compression_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compression: Option<crate::CompressionPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private_path: Option<crate::PrivatePath>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access_compression: Option<crate::CompressionPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_compression: Option<crate::CompressionPolicy>,
     pub http_version: Option<String>,
     pub http_kind: Option<String>,
     pub traffic: Option<LiveTraffic>,
@@ -128,7 +148,8 @@ pub struct LivePage<T> {
 }
 
 /// Keep the same filters when continuing. A changed list or instance returns
-/// Error::Conflict(409). An empty user selects the unnamed frp user.
+/// Error::Conflict(409). An empty user selects global access in native mode
+/// or the unnamed frp user, depending on the gateway mode.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LiveQuery<'a> {
     pub client: Option<&'a str>,
@@ -201,7 +222,7 @@ impl Client {
             || q.instance.is_some_and(|s| !hex(s, 32)) || q.cursor.is_some_and(|s| !hex(s, 80))
             || id.is_some() && (q.client.is_some() || q.user.is_some() || q.port.is_some()
                 || q.mapping.is_some() || q.withdrawn || (resource == "connections" && q.cursor.is_some()))
-            || q.kind.is_some_and(|ty| !crate::PROXY_TYPES.contains(&ty))
+            || q.kind.is_some_and(|ty| !crate::PROXY_TYPES.contains(&ty) && !matches!(ty,"ptcp"|"pudp"|"vnet"))
             || (q.port.is_some() || q.kind.is_some()) && (id.is_some() || !matches!(resource, "mappings" | "connections"))
             || (q.mapping.is_some() || q.withdrawn) && resource != "connections" {
             return Err(Error::InvalidArgument);
@@ -221,7 +242,7 @@ impl Client {
         let page: LivePage<T> = serde_json::from_slice(&self.get(&uri).await?.data)
             .map_err(|_| Error::InvalidResponse)?;
         if !hex(&page.instance_id, 32) || q.instance.is_some_and(|s| s != page.instance_id)
-            || (q.user.is_some() && page.mode != LiveMode::Frp) || page.items.len() > 100 {
+            || page.items.len() > 100 {
             return Err(Error::InvalidResponse);
         }
         let parent = page.client.as_ref();

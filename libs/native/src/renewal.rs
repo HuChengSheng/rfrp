@@ -14,21 +14,32 @@ pub(super) struct Device {
     pub name: String,
     pub fingerprint: String,
     pub ports: Vec<u16>,
+    #[serde(skip)]
+    pub account: bool,
 }
 
 #[cfg(feature = "identity-cli")]
 pub(super) fn read_grant(path: &Path) -> Result<Device> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Grants { grants: Vec<Device> }
+    struct Grants {
+        #[serde(default)]
+        grants: Vec<Device>,
+        auth: Option<crate::token::Auth>,
+    }
     let bytes = crate::tls::identity_pem(path).context("reading device grant")?;
     let text = std::str::from_utf8(&bytes).context("invalid grant encoding")?;
     let data: Grants = toml::from_str(text).map_err(|_| anyhow::anyhow!("invalid device grant file"))?;
+    if let Some(auth) = data.auth {
+        ensure!(data.grants.is_empty(), "supply one named mTLS account or one device grant");
+        let (name, fingerprint, ports) = auth.certificate_grant(path)?;
+        return Ok(Device { name, fingerprint: hex::encode(fingerprint), ports, account: true });
+    }
     let [mut device]: [Device; 1] = data.grants.try_into()
         .map_err(|_| anyhow::anyhow!("expected exactly one device grant"))?;
     ensure!(!device.name.is_empty() && device.name.len() <= 128 && !device.name.chars().any(char::is_control),
             "invalid grant name");
-    ensure!(!device.ports.is_empty() && !device.ports.contains(&0), "invalid device ports");
+    ensure!(!device.ports.contains(&0), "invalid device ports");
     device.ports.sort_unstable();
     device.ports.dedup();
     Ok(device)

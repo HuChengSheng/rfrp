@@ -4,7 +4,7 @@ use serde::Serialize;
 use std::sync::Mutex;
 
 #[derive(Default)]
-pub(crate) struct Stats(Mutex<Counts>);
+pub struct Stats(Mutex<Counts>);
 
 #[derive(Default, Clone, Copy, Serialize)]
 struct Counts {
@@ -29,7 +29,7 @@ fn record<T>(outcome: &Timed<T>, ok: &mut u64, failed: &mut u64, timed_out: &mut
 }
 
 impl Stats {
-    pub(crate) fn handshake<T>(&self, result: &Timed<T>) {
+    pub fn handshake<T>(&self, result: &Timed<T>) {
         let mut counts = self.0.lock().unwrap();
         let Counts {
             handshake_ok,
@@ -40,7 +40,7 @@ impl Stats {
         record(result, handshake_ok, handshake_failed, handshake_timeout);
     }
 
-    pub(crate) fn dial<T>(&self, result: &Timed<T>) {
+    pub fn dial<T>(&self, result: &Timed<T>) {
         let mut counts = self.0.lock().unwrap();
         let Counts {
             dial_ok,
@@ -51,7 +51,7 @@ impl Stats {
         record(result, dial_ok, dial_failed, dial_timeout);
     }
 
-    pub(crate) fn snapshot(&self) -> serde_json::Value {
+    pub fn snapshot(&self) -> serde_json::Value {
         let counts = *self.0.lock().unwrap();
         serde_json::json!(counts)
     }

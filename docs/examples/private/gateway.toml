@@ -1,0 +1,34 @@
+# Native gateway. On a remote host, change listen to a reachable TCP address.
+listen = "127.0.0.1:7443"
+# Optional PTCP direct paths. Publish both UDP ports with unchanged numbers.
+# direct_ports = [7444, 7445]
+
+[auth]
+# No public application ports. Both clients dial the control listener.
+allow_ports = []
+
+# Use independent account tokens. Never give either client the other token.
+[auth.users.studio]
+token_file = "studio.key"
+
+[auth.users.laptop]
+token_file = "laptop.key"
+# To revoke access, replace this token_file line with enabled = false.
+# Preview affected sessions with rfrps reload users --dry-run -j.
+
+# Only laptop may access these two services on studio.
+# Set allow = [] on one rule to pause access to just that service.
+# Check the impact with rfrps reload priv --dry-run before applying.
+[[private_services]]
+provider = "studio"
+service = "web"
+type = "ptcp"
+allow = ["laptop"]
+# Also enable direct on studio. The access client defaults to auto.
+# direct = true
+
+[[private_services]]
+provider = "studio"
+service = "echo"
+type = "pudp"
+allow = ["laptop"]

@@ -1,9 +1,41 @@
 //! Publish the per-session ceiling without replacing any assigned work.
 use super::*;
-use super::compression::{AttemptGuard, PendingAck};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use tokio::sync::oneshot;
+
+struct PendingAck {
+    retire: Option<watch::Sender<bool>>,
+    ack: oneshot::Receiver<()>,
+}
+
+impl PendingAck {
+    async fn finish(&mut self) -> bool {
+        if (&mut self.ack).await.is_err() { return false; }
+        self.retire = None;
+        true
+    }
+}
+
+impl Drop for PendingAck {
+    fn drop(&mut self) {
+        // A slow client must renegotiate before it can accept any new work.
+        if let Some(retire) = &self.retire { retire.send_replace(true); }
+    }
+}
+
+struct AttemptGuard(Registry);
+
+impl Drop for AttemptGuard {
+    fn drop(&mut self) {
+        let Self(registry) = self;
+        let mut inner = registry.0.lock().unwrap();
+        let status = inner.last_pool_reload.as_mut().expect("admitted pool update");
+        if status.phase == "validating" { status.phase = "rejected"; }
+        if status.phase == "confirming" { status.phase = "confirmation_incomplete"; }
+        status.finished_at_unix_ms = Some(now_ms());
+    }
+}
 
 pub(in crate::session::gateway) struct Change {
     pub revision: u64,
@@ -50,7 +82,7 @@ impl GrantReloader {
         ensure!(!preview || expected.is_none(), "preview does not accept a guard");
         let permit = Arc::new(self.writer.clone().try_acquire_owned()
             .context("another native reload is in progress")?);
-        let (old, revision, grants, compression) = {
+        let (old, revision) = {
             let mut inner = self.registry.0.lock().unwrap();
             if !preview {
                 inner.last_pool_reload = Some(ReloadStatus {
@@ -58,25 +90,14 @@ impl GrantReloader {
                     started_at_unix_ms:now_ms(), finished_at_unix_ms:None, retired_sessions:None,
                 });
             }
-            (inner.pool_limit, inner.pool_revision, inner.policy.clone(), inner.compression)
+            (inner.pool_limit, inner.pool_revision)
         };
-        let _attempt = (!preview).then(|| AttemptGuard::Pool(self.registry.clone()));
-        let config = self.config.clone();
-        let path = self.path.clone();
+        let _attempt = (!preview).then(|| AttemptGuard(self.registry.clone()));
+        let reloader = self.clone();
         let held = permit.clone();
         let read = tokio::task::spawn_blocking(move || {
             let _held = held;
-            let mut candidate = ServerConfig::load(&path).context("invalid gateway configuration")?;
-            let next = candidate.transport.pool_limit();
-            ensure!(candidate.transport.compression == compression, "reload compression separately before pool");
-            candidate.transport.compression = config.transport.compression;
-            candidate.transport.pool_count = config.transport.pool_count;
-            ensure!(config.same_server(&candidate), "only transport.pool_count can change");
-            let supplied = Policy::new(candidate.grants, Some(&grants));
-            ensure!(grants.by_name.len() == supplied.by_name.len()
-                && grants.by_name.iter().all(|(name,g)| supplied.by_name.get(name).is_some_and(|v| Arc::ptr_eq(v,g))),
-                "grants changed, reload them separately");
-            Ok::<_, anyhow::Error>(next)
+            Ok::<_, anyhow::Error>(reloader.candidate(Scope::Pool)?.transport.pool_limit())
         });
         let next = timeout(Duration::from_secs(5), read).await.context("pool validation timed out")?
             .context("pool validation task failed")??;
@@ -84,21 +105,23 @@ impl GrantReloader {
         let mut result = {
             let mut inner = self.registry.0.lock().unwrap();
             let changed = old != next;
-            let mut sessions: Vec<_> = inner.entries.values().collect();
+            let mut sessions: Vec<_> = inner.entries.values().filter(|e| !e.access.is_closed()).collect();
             sessions.sort_unstable_by_key(|e| &e.run);
             let mut mac = Hmac::<Sha256>::new_from_slice(&self.preview_key).expect("HMAC key");
             mac.update(b"rfrp/native-pool-limit/v1");
             mac.update(&revision.to_be_bytes());
             mac.update(&inner.revision.to_be_bytes());
-            mac.update(&inner.compression_revision.to_be_bytes());
             mac.update(&(next as u64).to_be_bytes());
             let mut affected = 0;
             let mut before = 0;
             let mut after = 0;
             for entry in &sessions {
                 ensure!(!*entry.retire.borrow(), "client retirement in progress");
-                ensure!(!changed || entry.pool_limit.is_some(),
-                        "all connected clients must enable dynamic_pool_limit");
+                if changed && entry.pool_limit.is_none() {
+                    return Err(crate::config::reload::rejected("transport.pool_count",
+                        "All connected clients must enable dynamic_pool_limit before a live pool limit change",
+                        "Set dynamic_pool_limit = true at the top of each affected client file, restart rfrpc and preview 'rfrps reload pool --dry-run' again."));
+                }
                 let policy = *entry.stats.policy.lock().unwrap();
                 ensure!(!changed || !policy.pending, "client pool update in progress");
                 mac.update(entry.run.as_bytes());

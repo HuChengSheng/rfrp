@@ -8,9 +8,13 @@ services:
       - type: bind
         source: ./client
         target: /etc/rfrp
-        read_only: true
+        # Writable for client-managed state such as routes.store. UID 65532 needs directory access.
+        read_only: false
         bind:
           create_host_path: false
+      # Optional split layout. Set read_only above to true, set store_file to
+      # /var/lib/rfrp/routes.store and uncomment this mount and the volume below.
+      # - client_state:/var/lib/rfrp
     # The client opens outbound connections. No host ports are needed here.
     depends_on: [origin]
 
@@ -18,3 +22,6 @@ services:
     # Replace the demo with your app, or remove this service and its depends_on entry.
     image: busybox:1.37.0
     command: ["sh", "-ec", "echo 'Hello through rfrp' > /tmp/index.html && exec httpd -f -p 8080 -h /tmp"]
+
+# volumes:
+#   client_state:

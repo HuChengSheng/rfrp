@@ -1,0 +1,10 @@
+# List each file explicitly. Relative paths start at this file's directory.
+includes = ["rules/http.toml"]
+listen = "127.0.0.1:7443"
+proxy_bind = "127.0.0.1"
+
+[auth]
+method = "token"
+# Only the variable name is stored here. Both processes need the same secret.
+token_env = "RFRP_KEY"
+allow_ports = ["18080"]

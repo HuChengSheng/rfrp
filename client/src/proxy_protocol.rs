@@ -15,11 +15,7 @@ pub enum Version {
     V2,
 }
 
-#[derive(Clone, Copy)]
-enum Transport {
-    Stream = 1,
-    Datagram = 2,
-}
+use rfrp_proxy::header::{Transport, Version as Header};
 
 #[derive(Deserialize)]
 struct WorkAddresses<'a> {
@@ -63,38 +59,11 @@ impl Version {
     }
 
     fn encode(self, transport: Transport, source: SocketAddr, dest: SocketAddr) -> Option<Vec<u8>> {
-        if self == Self::Disabled {
-            return None;
-        }
-        let source_ip = source.ip().to_canonical();
-        let dest_ip = dest.ip().to_canonical();
-        let v4 = source_ip.is_ipv4() && dest_ip.is_ipv4();
-        let family_ip = |ip: IpAddr| match ip {
-            IpAddr::V4(ip) if !v4 => IpAddr::V6(ip.to_ipv6_mapped()),
-            _ => ip,
+        let version = match self {
+            Self::Disabled => return None,
+            Self::V1 => Header::V1,
+            Self::V2 => Header::V2,
         };
-        let ips = [family_ip(source_ip), family_ip(dest_ip)];
-        if self == Self::V1 {
-            if matches!(transport, Transport::Datagram) {
-                return Some(b"PROXY UNKNOWN\r\n".to_vec());
-            }
-            let family = if v4 { "TCP4" } else { "TCP6" };
-            let [src, dst] = ips;
-            let header = format!("PROXY {family} {src} {dst} {} {}\r\n", source.port(), dest.port());
-            return Some(header.into_bytes());
-        }
-        let mut header = Vec::with_capacity(if v4 { 28 } else { 52 });
-        header.extend_from_slice(b"\r\n\r\n\0\r\nQUIT\n");
-        let (family, len) = if v4 { (0x10, 12) } else { (0x20, 36) };
-        header.extend_from_slice(&[0x21, family | transport as u8, 0, len]);
-        for ip in ips {
-            match ip {
-                IpAddr::V4(ip) => header.extend_from_slice(&ip.octets()),
-                IpAddr::V6(ip) => header.extend_from_slice(&ip.octets()),
-            }
-        }
-        header.extend_from_slice(&source.port().to_be_bytes());
-        header.extend_from_slice(&dest.port().to_be_bytes());
-        Some(header)
+        Some(version.encode(transport, source, dest))
     }
 }

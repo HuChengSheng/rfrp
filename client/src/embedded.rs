@@ -1,4 +1,4 @@
-//! Explicit frp-mode embedding. The host owns the runtime and the shutdown policy.
+//! The host owns the runtime and the shutdown policy.
 use crate::{config::{Config, Routes}, status::Status, store::Sources, tls, VirtualConnector};
 use anyhow::{ensure, Context, Result};
 use rfrp_config::compat::{self, ConfigOptions, Role};
@@ -9,6 +9,67 @@ use tokio::{sync::watch, task::JoinSet};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 pub use rfrp_client_state::DrainOutcome;
+pub use rfrp_native::config::{AccessPath, Compression, ServiceKind, StoreEdit, StoreEntry};
+
+/// Native tunnel worker. No signal handlers, config generation or IPC listeners.
+pub struct NativeClient {
+    worker: JoinSet<Result<()>>,
+    transport_tasks: TaskTracker,
+    status: rfrp_native::session::AgentStatus,
+    reloader: Option<rfrp_native::session::TargetReloader>,
+}
+
+impl NativeClient {
+    /// Load the native transport policy (TLS 1.3 by default). Registration is asynchronous.
+    pub async fn start(path: impl Into<PathBuf>) -> Result<Self> {
+        let path = path.into();
+        let ((status, reloader, task), transport_tasks) = tokio::task::spawn_blocking(move || {
+            let config = rfrp_native::config::ClientConfig::load(&path)?;
+            ensure!(!config.auth.as_ref().is_some_and(|a| a.uses_helper()),
+                "embedded clients cannot run credential commands. Supply a token file or environment variable");
+            rfrp_native::session::verify_client(&config)?;
+            let tasks = config.transport_tasks.clone();
+            rfrp_native::session::connect_managed(config, path).map(|session| (session, tasks))
+        }).await??;
+        let mut worker = JoinSet::new();
+        worker.spawn(task);
+        Ok(Self { worker, status, reloader, transport_tasks })
+    }
+
+    pub fn status(&self) -> Value { self.status.snapshot() }
+
+    /// Read gateway routing health for this session without probing any backends.
+    pub async fn health(&self) -> Value { self.status.health().await }
+
+    /// Read the committed mappings and persistent revision of a native Store.
+    pub fn store(&self) -> Result<Value> {
+        self.reloader.as_ref().context("enable local_reload, dynamic_services and store_file")?.store()
+    }
+
+    /// Validate or apply one local mapping. A revision guard survives client restarts.
+    pub async fn edit_store(&self, change: StoreEdit, expected_revision: Option<u64>, dry_run: bool) -> Result<Value> {
+        self.reloader.as_ref().context("enable local_reload, dynamic_services and store_file")?
+            .edit_store(change, expected_revision, dry_run).await
+    }
+
+    /// Reload the same trusted file with the permissions granted at startup.
+    pub async fn reload(&self, dry_run: bool, preview_id: Option<String>) -> Result<Value> {
+        self.reloader.as_ref().context("set local_reload = true before starting")?
+            .reload(dry_run, preview_id).await
+    }
+
+    /// Stop reconnecting and join the worker. Dropping the handle also cancels it.
+    pub async fn close(mut self) -> Result<()> {
+        self.worker.abort_all();
+        let result = match self.worker.join_next().await {
+            Some(Ok(result)) => result,
+            Some(Err(err)) if !err.is_cancelled() => Err(err.into()),
+            _ => Ok(()),
+        };
+        crate::finish_transports(&self.transport_tasks).await;
+        result
+    }
+}
 
 pub(crate) fn withdraw(updates: &watch::Sender<Arc<Routes>>) -> Result<u64> {
     let previous = updates.borrow().clone();
@@ -230,7 +291,7 @@ impl Client {
         if let Some(result) = self.worker.join_next().await { result??; }
         self.stream_transfers.close();
         self.stream_transfers.wait().await;
-        crate::finish_kcp(&self.kcp_shutdown).await;
+        crate::finish_transports(&self.kcp_shutdown).await;
         Ok(())
     }
 }

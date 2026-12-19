@@ -35,6 +35,7 @@ pub(super) fn selected(args: &[String]) -> bool {
                 | "--remote-port"
                 | "--local-ip"
                 | "--name"
+                | "--user"
                 | "--protocol"
                 | "--key-stdin"
                 | "--key-file"
@@ -48,16 +49,18 @@ fn command() -> Command {
     let flag = |name: &'static str, short, help: &'static str| {
         Arg::new(name).long(name).short(short).help(help)
     };
-    Command::new("rfrpc").about("Publish native TCP services over TLS 1.3")
+    Command::new("rfrpc").about("Publish native TCP or UDP services over TLS 1.3")
         .arg(flag("server",'s',"Gateway hostname or IP, optionally with port"))
         .arg(flag("server-port",'P',"Control port (default 7443)"))
-        .arg(flag("map",'m',"REMOTE:[HOST:]LOCAL[/tcp] (repeatable)").action(ArgAction::Append)
+        .arg(flag("map",'m',"REMOTE:[HOST:]LOCAL[/tcp|/udp] (repeatable, use 0:8080 for automatic allocation)").action(ArgAction::Append)
             .conflicts_with_all(["local-port","remote-port","local-ip"]))
-        .arg(flag("local-port",'l',"Local TCP port"))
-        .arg(flag("remote-port",'r',"Gateway port (defaults to local port)").requires("local-port"))
+        .arg(flag("local-port",'l',"Local service port"))
+        .arg(flag("remote-port",'r',"Gateway port (default local port, 0 requests a free port)").requires("local-port"))
         .arg(flag("local-ip",'i',"Local backend (default 127.0.0.1)").requires("local-port"))
         .arg(flag("name",'n',"Name of a single mapping"))
-        .arg(flag("protocol",'p',"Native service protocol").value_parser(["tcp"]))
+        .arg(Arg::new("user").long("user").value_name("ACCOUNT")
+            .help("Select a named account. First setup defaults to global access"))
+        .arg(flag("protocol",'p',"Default mapping protocol (tcp unless overridden by a suffix)").value_parser(["tcp", "udp"]))
         .arg(flag("config",'c',"Existing native token configuration"))
         .arg(Arg::new("key-file").long("key-file").help("Read a private Connection Key file"))
         .arg(Arg::new("key-stdin").long("key-stdin").action(ArgAction::SetTrue)
@@ -65,7 +68,7 @@ fn command() -> Command {
         .arg(Arg::new("no-save").long("no-save").action(ArgAction::SetTrue).help("Do not save configuration"))
         .arg(Arg::new("save").long("save").action(ArgAction::SetTrue)
             .conflicts_with("no-save").help("Append new mappings to the existing TOML after registration"))
-        .after_help("rfrpc -s 192.168.1.3 -m 6000:8080\nFirst use creates rfrpc.toml. Existing mappings are replaced for this run only.\nGateway ports may be reachable from other networks. Keep the Connection Key private.")
+        .after_help("rfrpc -s 192.168.1.3 --user office -m 6000:8080\nFirst use creates rfrpc.toml. Existing mappings are replaced for this run only.\nA saved account is reused. Use a separate configuration to change accounts.\nGateway ports may be reachable from other networks. Keep the Connection Key private.")
 }
 
 fn port(text: &str) -> Result<u16> {
@@ -106,20 +109,41 @@ fn address(host: &str, control: Option<&str>) -> Result<String> {
     endpoint(host, port(control.unwrap_or("7443"))?)
 }
 
+fn parse_map<'a>(raw: &'a str, default: &'a str) -> Result<(&'a str, &'a str, &'a str, &'a str)> {
+    let (map, protocol) = raw.split_once('/').unwrap_or((raw, default));
+    ensure!(matches!(protocol, "tcp" | "udp"), "expected /tcp or /udp");
+    let (remote, rest) = map.split_once(':').context("expected REMOTE:[HOST:]LOCAL")?;
+    let (ip, local) = rest.rsplit_once(':').unwrap_or(("127.0.0.1", rest));
+    Ok((remote,ip,local,protocol))
+}
+
+pub(super) fn store_mapping(name: &str, raw: &str) -> Result<rfrp_native::config::StoreEntry> {
+    use rfrp_native::config::{ServiceKind, StoreEntry};
+    let (remote,ip,local,protocol) = parse_map(raw,"tcp")?;
+    Ok(StoreEntry::Service {
+        name:name.into(),
+        protocol:if protocol=="udp" {ServiceKind::Udp} else {ServiceKind::Tcp},
+        port:Some(remote.parse().context("expected gateway port 0..65535")?),
+        target:endpoint(ip,port(local)?)?,compression:None,direct:false,
+    })
+}
+
 fn mappings(args: &ArgMatches) -> Result<ArrayOfTables> {
     let mut routes = ArrayOfTables::new();
     let one = |key: &str| args.get_one::<String>(key).map(String::as_str);
-    let mut add = |remote: &str, ip: &str, local: &str| -> Result<()> {
-        let remote = port(remote)?;
+    let default = one("protocol").unwrap_or("tcp");
+    let mut add = |remote: &str, ip: &str, local: &str, protocol: &str| -> Result<()> {
+        let remote = remote.parse::<u16>().context("expected gateway port 1..65535 or 0 for automatic allocation")?;
+        let local = port(local)?;
         let mut row = Table::new();
         row["name"] = value(
             one("name")
                 .map(str::to_owned)
-                .unwrap_or_else(|| format!("tcp-{remote}")),
+                .unwrap_or_else(|| if remote == 0 { format!("{protocol}-auto-{local}") } else { format!("{protocol}-{remote}") }),
         );
-        row["type"] = value("tcp");
+        row["type"] = value(protocol);
         row["listen"] = value(format!(":{remote}"));
-        row["target"] = value(endpoint(ip, port(local)?)?);
+        row["target"] = value(endpoint(ip, local)?);
         routes.push(row);
         Ok(())
     };
@@ -128,16 +152,12 @@ fn mappings(args: &ArgMatches) -> Result<ArrayOfTables> {
             one("remote-port").unwrap_or(local),
             one("local-ip").unwrap_or("127.0.0.1"),
             local,
+            default,
         )?;
     }
     for raw in args.get_many::<String>("map").into_iter().flatten() {
-        let map = raw.strip_suffix("/tcp").unwrap_or(raw);
-        ensure!(!map.contains('/'), "native quick mappings support TCP only");
-        let (remote, rest) = map
-            .split_once(':')
-            .context("expected REMOTE:[HOST:]LOCAL")?;
-        let (ip, local) = rest.rsplit_once(':').unwrap_or(("127.0.0.1", rest));
-        add(remote, ip, local)?;
+        let (remote,ip,local,protocol) = parse_map(raw,default)?;
+        add(remote, ip, local, protocol)?;
     }
     ensure!(
         !routes.is_empty() && (routes.len() == 1 || one("name").is_none()),
@@ -150,7 +170,7 @@ fn read_key(stdin: bool) -> Result<Zeroizing<String>> {
     let key = if stdin {
         let mut line = String::new();
         use std::io::BufRead;
-        io::stdin().lock().take(46).read_line(&mut line)?;
+        io::stdin().lock().take(token::MAX_KEY_BYTES as u64 + 3).read_line(&mut line)?;
         line.truncate(line.trim_end_matches(['\r', '\n']).len());
         line
     } else {
@@ -165,7 +185,8 @@ fn read_key(stdin: bool) -> Result<Zeroizing<String>> {
     Ok(key)
 }
 
-pub(super) async fn run(input: &[String]) -> Result<()> {
+pub(super) async fn run(input: &[String], shutdown: tokio_util::task::TaskTracker,
+                        signal: tokio_util::sync::CancellationToken) -> Result<()> {
     let args = match command().try_get_matches_from(std::iter::once("rfrpc").chain(
         if input == ["help", "map"] {
             vec!["--help"]
@@ -181,6 +202,11 @@ pub(super) async fn run(input: &[String]) -> Result<()> {
         Err(_) => bail!("invalid native arguments. Try 'rfrpc help map'"),
     };
     let routes = mappings(&args)?;
+    let user = args.get_one::<String>("user").map(String::as_str);
+    if let Some(name) = user {
+        ensure!(rfrp_native::scram::valid_name(name),
+            "--user requires 1–64 ASCII letters, digits, '.', '_' or '-'");
+    }
     let existing = match args.get_one::<String>("config") {
         Some(path) => Some(PathBuf::from(path)),
         None => discovery::find("rfrpc")?,
@@ -200,8 +226,9 @@ pub(super) async fn run(input: &[String]) -> Result<()> {
     } else {
         discovery::read(&path)?
     });
-    if !new {
-        ensure!(ClientConfig::load(&path)?.auth.is_some(), "quick overrides require a native token configuration");
+    let current = (!new).then(|| ClientConfig::load(&path)).transpose()?;
+    if let Some(cfg) = &current {
+        ensure!(cfg.auth.as_ref().is_some_and(|a| a.method() == "token"), "quick overrides require a native token configuration");
     }
     let mut doc = if new {
         DocumentMut::new()
@@ -236,6 +263,9 @@ pub(super) async fn run(input: &[String]) -> Result<()> {
         doc["dynamic_services"] = value(save);
         doc["auth"] = toml_edit::Item::Table(Table::new());
         doc["auth"]["method"] = value("token");
+        if let Some(name) = user {
+            doc["auth"]["name"] = value(name);
+        }
         if let Some(file) = args.get_one::<String>("key-file") {
             doc["auth"]["token_file"] = value(
                 std::fs::canonicalize(file)?
@@ -247,6 +277,10 @@ pub(super) async fn run(input: &[String]) -> Result<()> {
             doc["auth"]["token"] = value(read_key(args.get_flag("key-stdin"))?.as_str());
         }
     } else {
+        if let Some(name) = user {
+            let saved = current.as_ref().and_then(|cfg| cfg.auth.as_ref()).and_then(|auth| auth.name());
+            ensure!(saved == Some(name), "--user differs from the saved account. Use a separate configuration for another account");
+        }
         ensure!(
             !args.contains_id("key-file") && !args.get_flag("key-stdin"),
             "edit auth in your existing configuration"
@@ -270,8 +304,11 @@ pub(super) async fn run(input: &[String]) -> Result<()> {
     } else {
         doc["services"] = toml_edit::Item::ArrayOfTables(routes);
     }
+    // A one-shot map override must not publish separate persistent entries.
+    if !save { doc.remove("store_file"); }
     let text = Zeroizing::new(doc.to_string());
     let mut cfg = ClientConfig::parse(&path, &text)?;
+    cfg.transport_tasks = shutdown;
     if !save {
         // Never reload an unrelated on-disk snapshot into a temporary session.
         cfg.dynamic_services = false;
@@ -280,7 +317,7 @@ pub(super) async fn run(input: &[String]) -> Result<()> {
         cfg.local_reload = false;
     }
     ensure!(
-        cfg.auth.is_some(),
+        cfg.auth.as_ref().is_some_and(|a| a.method() == "token"),
         "quick startup requires a native token configuration"
     );
     let dest = path.clone();
@@ -299,5 +336,5 @@ pub(super) async fn run(input: &[String]) -> Result<()> {
         }
         Ok(())
     });
-    super::native_admin::run_ready(&path, cfg, Some(callback)).await
+    super::native_admin::run_ready(&path, cfg, Some(callback), signal).await
 }

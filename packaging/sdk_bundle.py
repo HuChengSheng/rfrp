@@ -169,8 +169,10 @@ unexpected_cfgs = {{ level = "warn", check-cfg = ['cfg(feature, values("standalo
         gate = '#[cfg(feature = "client")]\n' if role == "client" else ""
         if role == "client":
             shutil.copyfile(root / "libs/wire/src/virtual_link.rs", src / "virtual_link.rs")
+            link = "pub use rfrpc::{virtual_link, VirtualConnector, VirtualListener};"
+            required(exports.count(link) == 1, "Review client SDK link exports")
             exports = ('pub mod virtual_link;\npub use virtual_link::{VirtualConnector, VirtualListener};\n'
-                       + gate + 'pub use rfrpc::{Client, DrainOutcome};\n')
+                       + gate + exports.replace(link, "").strip() + "\n")
         declarations = []
         for path, module in modules.items():
             bundle_module(root / path / "src", src / module, path, module, modules.values(), role)

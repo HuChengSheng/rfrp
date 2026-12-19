@@ -1,18 +1,33 @@
 //! One writer prepares the candidate outside the async runtime. Once a
 //! registration request is sent, the session owns it through confirmation.
-use super::{status::{AgentStatus, Targets}, ClientConfig};
+use super::{
+    status::{AgentStatus, Targets},
+    ClientConfig,
+};
+use crate::config::{store::Publication, StoreEdit};
 use anyhow::{ensure, Context, Result};
 use hmac::{Hmac, Mac};
 use rand::{rngs::OsRng, RngCore};
 use serde_json::{json, Value};
 use sha2::Sha256;
 use std::{path::PathBuf, sync::Arc};
-use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{oneshot, OwnedSemaphorePermit};
 
 pub(super) struct Update {
     pub targets: Targets,
-    pub result: oneshot::Sender<Result<()>>,
+    pub registration: bool,
+    pub result: oneshot::Sender<Result<bool>>,
+    pub publication: Option<Publication>,
     pub _permit: OwnedSemaphorePermit,
+}
+
+impl Update {
+    pub(super) async fn publish_store(&mut self) -> Result<bool> {
+        match self.publication.take() {
+            Some(pending) => pending.commit().await,
+            None => Ok(true),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -24,57 +39,146 @@ struct Inner {
     file: PathBuf,
     canonical: PathBuf,
     key: [u8; 32],
-    writer: Arc<Semaphore>,
 }
 
 impl TargetReloader {
-    pub(super) fn new(config: Arc<ClientConfig>, status: AgentStatus, file: PathBuf) -> Result<Self> {
-        let mut key = [0;32];
+    pub(super) fn new(
+        config: Arc<ClientConfig>,
+        status: AgentStatus,
+        file: PathBuf,
+    ) -> Result<Self> {
+        let mut key = [0; 32];
         OsRng.fill_bytes(&mut key);
-        let canonical = if file.try_exists()? { file.canonicalize()? } else {
-            let parent = file.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
-            parent.canonicalize()?.join(file.file_name().context("missing config filename")?)
+        let canonical = if file.try_exists()? {
+            file.canonicalize()?
+        } else {
+            let parent = file
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(std::path::Path::new("."));
+            parent
+                .canonicalize()?
+                .join(file.file_name().context("missing config filename")?)
         };
         Ok(Self(Arc::new(Inner {
-            config, status, file, canonical, key, writer: Arc::new(Semaphore::new(1)),
+            config,
+            status,
+            file,
+            canonical,
+            key,
         })))
     }
 
     pub async fn reload(&self, dry_run: bool, expected: Option<String>) -> Result<Value> {
         use crate::diagnostics::Fields;
-        let result = self.apply(dry_run, expected).await;
-        let event = if dry_run { "config_preview" } else { "config_reload" };
+        let result = self.apply(dry_run, expected, None).await;
+        let event = if dry_run {
+            "config_preview"
+        } else {
+            "config_reload"
+        };
         let log = &self.0.config.logger;
         match &result {
-            Ok(summary) => log.info(event, Fields {
-                revision: summary["revision"].as_u64(),
-                code: Some(if dry_run { "validated" } else { "applied" }),
-                ..Fields::default()
-            }),
-            Err(err) => log.warn(event, Fields::code(match err.to_string().as_str() {
-                "invalid configuration or unsupported service change" => "invalid_config",
-                "target preview no longer matches" => "stale_preview",
-                "target reload busy" => "busy",
-                "service changes require an online compatible gateway" => "offline",
-                _ => "rejected_or_incomplete",
-            })),
+            Ok(summary) => log.info(
+                event,
+                Fields {
+                    revision: summary["revision"].as_u64(),
+                    code: Some(if dry_run { "validated" } else { "applied" }),
+                    ..Fields::default()
+                },
+            ),
+            Err(err) if err.is::<crate::config::InvalidChange>() => log.warn(event, Fields::code("invalid_config")),
+            Err(err) => log.warn(
+                event,
+                Fields::code(match err.to_string().as_str() {
+                    "target preview no longer matches" => "stale_preview",
+                    "target reload busy" => "busy",
+                    "service changes require an online compatible gateway" => "offline",
+                    _ => "rejected_or_incomplete",
+                }),
+            ),
         }
         result
     }
 
-    async fn apply(&self, dry_run: bool, expected: Option<String>) -> Result<Value> {
-        ensure!(!dry_run || expected.is_none(), "preview does not accept a guard");
+    /// Return the last committed snapshot, even while a new one is being checked.
+    pub fn store(&self) -> Result<Value> {
+        let targets = self.0.status.targets();
+        let store = targets.store.context("Store disabled. Set store_file and dynamic_services in the client configuration and restart")?;
+        Ok(
+            json!({"schema_version":1,"mode":"native","revision":store.revision(),"entries":store.entries()}),
+        )
+    }
+
+    /// Apply one entry using the same writer and gateway confirmation as a file reload.
+    pub async fn edit_store(
+        &self,
+        op: StoreEdit,
+        expected: Option<u64>,
+        dry_run: bool,
+    ) -> Result<Value> {
+        self.apply(dry_run, None, Some((op, expected))).await
+    }
+
+    async fn apply(
+        &self,
+        dry_run: bool,
+        expected: Option<String>,
+        edit: Option<(StoreEdit, Option<u64>)>,
+    ) -> Result<Value> {
+        ensure!(
+            !dry_run || expected.is_none(),
+            "preview does not accept a guard"
+        );
         let inner = self.0.clone();
-        let permit = inner.writer.clone().try_acquire_owned().context("target reload busy")?;
+        let permit = inner.status.write_permit()?;
         let old = inner.status.targets();
         let revision = old.revision;
         let previous_default = old.default_compression;
         let previous_pool = old.pool_count;
-        let (permit, mut targets, changes, mac, registration, removed, details) = tokio::task::spawn_blocking(move || {
-            ensure!(inner.file.canonicalize()? == inner.canonical, "configuration location changed");
-            let (default_compression, pool_count, next) = inner.config.target_changes(&inner.file, &inner.canonical, &old.routes)?;
+        let previous_access = old.access.clone();
+        let editing = edit.is_some();
+        let (permit, mut targets, changes, mac, registration, removed, details, publication) = tokio::task::spawn_blocking(move || {
+            ensure!(inner.file.canonicalize().ok().as_ref() == Some(&inner.canonical), "configuration location changed");
+            if let Some(active) = &old.store {
+                active.check_disk()?;
+            }
+            let mut store = match edit {
+                Some((op, expected)) => {
+                    let active = old.store.as_ref().context(
+                        "Store disabled. Set store_file and dynamic_services before starting the client"
+                    )?;
+                    Some(active.edit(op, expected)?)
+                }
+                None => old.store.clone(),
+            };
+            let (default_compression, pool_count, next, entries) = inner.config.target_changes(&inner.file, &inner.canonical, &old.routes, store.as_deref())
+                .map_err(|error| crate::config::reload_error(error, editing))?;
+            // Services and access travel separately on reload but must still
+            // fit in a single login after a disconnect. Check before staging.
+            let offers: Vec<_> = next.iter().map(|s| super::offer(s, default_compression)).collect();
+            super::check_login_size(&super::login(&inner.config, &offers, default_compression, &entries, pool_count))?;
+            let mut publication = None;
+            if let (true, Some(before), Some(after)) = (editing, &old.store, &mut store) {
+                let base = old.routes.len() - before.service_count();
+                let access_base = old.access.len() - before.access_count();
+                // Never apply pending main-file edits as a side effect of a Store write.
+                ensure!(default_compression == previous_default && pool_count == previous_pool
+                    && base == next.len() - after.service_count()
+                    && old.routes[..base].iter().zip(&next).all(|(a,b)| Arc::ptr_eq(a,b))
+                    && access_base == entries.len() - after.access_count()
+                    && old.access[..access_base].iter().zip(&entries).all(|(a,b)| a.as_ref() == b),
+                    "pending configuration changes. Apply 'rfrpc reload' separately");
+                if !dry_run && before.revision() != after.revision() {
+                    publication = Some(before.stage(after)?);
+                }
+            }
             let mut mac = Hmac::<Sha256>::new_from_slice(&inner.key).expect("valid key");
-            mac.update(b"rfrp/native-services/5");
+            mac.update(b"rfrp/native-services/6");
+            let access = super::access::reconcile(&old.access, entries);
+            let encoded = serde_json::to_vec(&access.iter().map(Arc::as_ref).collect::<Vec<_>>())?;
+            mac.update(&(encoded.len() as u64).to_be_bytes());
+            mac.update(&encoded);
             mac.update(&revision.to_be_bytes());
             mac.update(&(pool_count as u64).to_be_bytes());
             // Protect even a default masked by overrides or an empty list.
@@ -90,7 +194,7 @@ impl TargetReloader {
             let mut registration = old.routes.len() != next.len() || previous_pool != pool_count;
             for (i, service) in next.iter().enumerate() {
                 let existing = old.routes.iter().find(|a| a.name == service.name);
-                let prior = existing.map(|a| a.port);
+                let prior = existing.and_then(|a| a.port);
                 if existing.is_some_and(|a| a.target != service.target && a.port == service.port
                     && a.request_route.as_ref().zip(service.request_route.as_ref())
                         .is_some_and(|(before,after)| Arc::ptr_eq(before,after))) {
@@ -103,18 +207,19 @@ impl TargetReloader {
                                             "to":service.plugin_name(), "close_existing":existing.is_some()}));
                     }
                 }
-                if prior != Some(service.port) {
-                    ensure!(!old.routes.iter().any(|a| a.port == service.port), "port still in use");
-                    if prior.is_none() { added.push(service.name.clone()); }
-                    ports.push(json!({"name": service.name, "from":prior, "to":service.port}));
+                if existing.is_none() || prior != service.port {
+                    ensure!(service.kind.shared() || service.port == Some(0) || !old.routes.iter().any(|a| a.kind == service.kind && a.port == service.port), "port still in use");
+                    if existing.is_none() { added.push(service.name.clone()); }
+                    if !service.kind.private() {
+                        ports.push(json!({"name": service.name, "from":prior, "to":service.port}));
+                    }
                 }
                 let offer = super::offer(service, default_compression);
                 let inherited_change = service.compression.is_none() && previous_default != default_compression;
                 if let Some(a) = existing.filter(|a| inherited_change || !a.same_compression(service)) {
                     let old_offer = super::offer(a, previous_default);
                     compression.push(json!({
-                        "name":service.name, "from":old_offer.compression, "to":offer.compression,
-                        "was_compressible":old_offer.compressible, "compressible":offer.compressible,
+                        "name":service.name, "from":old_offer.policy(), "to":offer.policy(),
                         "inherited":service.compression.is_none(),
                     }));
                 }
@@ -123,6 +228,9 @@ impl TargetReloader {
                 mac.update(&[u8::from(service.compression.is_some())]);
                 mac.update(&(wire.len() as u64).to_be_bytes());
                 mac.update(&wire);
+                if let Some(protocol)=service.proxy_protocol {mac.update(&serde_json::to_vec(&protocol)?);}
+                if let Some(peer)=service.peer {mac.update(&serde_json::to_vec(&peer)?);}
+                mac.update(&service.bandwidth_bytes().unwrap_or(0).to_be_bytes());
                 mac.update(&(service.target.len() as u64).to_be_bytes());
                 mac.update(service.target.as_bytes());
                 registration |= old.routes.get(i).is_none_or(|a| super::offer(a, previous_default) != offer);
@@ -130,20 +238,23 @@ impl TargetReloader {
                     changes.push(service.name.clone());
                 }
             }
-            for a in old.routes.iter().filter(|a| removed.contains(&a.name)) {
+            for a in old.routes.iter().filter(|a| !a.kind.private() && removed.contains(&a.name)) {
                 ports.push(json!({"name":a.name, "from":a.port, "to":null}));
             }
-            let targets = Targets { revision, default_compression, pool_count, routes: Arc::new(next) };
+            let targets = Targets { store, revision, default_compression, pool_count, routes: Arc::new(next), access };
             Ok::<_, anyhow::Error>((permit, targets, changes, mac, registration, removed,
-                                    (added, ports, plugins, per_request, compression)))
-        }).await.context("target reload worker stopped")?
-            .map_err(|_| anyhow::anyhow!("invalid configuration or unsupported service change"))?;
+                                    (added, ports, plugins, per_request, compression), publication))
+        }).await.context("target reload worker stopped")??;
         let (added, ports, plugins, per_request, compression) = details;
         let default_changed = previous_default != targets.default_compression;
+        let access_changed = !Arc::ptr_eq(&previous_access, &targets.access);
         let mut result = json!({"schema_version":1, "mode":"native", "revision":revision, "added": added,
                                 "dry_run":dry_run, "changed":changes, "removed":removed,
-                                "gateway_update":registration, "ports":ports, "plugins":plugins,
+                                "gateway_update":registration || access_changed, "ports":ports, "plugins":plugins,
                                 "per_request":per_request, "compression_changes":compression});
+        if access_changed {
+            result["access_changes"] = super::access::diff(&previous_access, &targets.access);
+        }
         if default_changed {
             result["default_compression_change"] = json!({
                 "from":previous_default, "to":targets.default_compression,
@@ -152,23 +263,52 @@ impl TargetReloader {
         if previous_pool != targets.pool_count {
             result["pool_count_change"] = json!({"from":previous_pool, "to":targets.pool_count});
         }
-        if dry_run {
+        if editing {
+            let store = targets.store.as_ref().unwrap();
+            result["store_revision"] = store.revision().into();
+            result["store_entries"] = store.entries().len().into();
+        }
+        if dry_run && !editing {
             result["preview_id"] = hex::encode(mac.finalize().into_bytes()).into();
-        } else {
+        } else if !dry_run {
             if let Some(expected) = expected {
-                let mut bytes = [0;32];
-                ensure!(expected.len() == 64 && hex::decode_to_slice(expected, &mut bytes).is_ok()
-                    && mac.verify_slice(&bytes).is_ok(), "target preview no longer matches");
+                let mut bytes = [0; 32];
+                ensure!(
+                    expected.len() == 64
+                        && hex::decode_to_slice(expected, &mut bytes).is_ok()
+                        && mac.verify_slice(&bytes).is_ok(),
+                    "target preview no longer matches"
+                );
             }
-            if registration || !changes.is_empty() || default_changed {
-                let revision = revision.checked_add(1).context("target revision exhausted")?;
+            if registration
+                || access_changed
+                || !changes.is_empty()
+                || default_changed
+                || publication.is_some()
+            {
+                let revision = revision
+                    .checked_add(1)
+                    .context("target revision exhausted")?;
                 targets.revision = revision;
-                if registration {
-                    let updater = self.0.status.updater().context("service changes require an online compatible gateway")?;
+                if registration || access_changed || publication.is_some() {
+                    let updater = self
+                        .0
+                        .status
+                        .updater()
+                        .context("service changes require an online compatible gateway")?;
                     let (result, ack) = oneshot::channel();
-                    updater.try_send(Update { targets, result, _permit: permit })
+                    updater
+                        .try_send(Update {
+                            targets,
+                            registration,
+                            result,
+                            publication,
+                            _permit: permit,
+                        })
                         .map_err(|_| anyhow::anyhow!("service update unavailable"))?;
-                    ack.await.context("gateway session ended during service update")??;
+                    if !ack.await.context("gateway session ended during service update. Check 'rfrpc info' before retrying")?? {
+                        anyhow::bail!("Store applied but directory sync failed. Check the saved file before restarting")
+                    }
                 } else {
                     self.0.status.publish(targets);
                 }

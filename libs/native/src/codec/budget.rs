@@ -1,5 +1,4 @@
-//! Resource ownership for provider-side UDP and SUDP forwarding. A work
-//! stream owns its channels. A packet and a source each own their quota
+//! Shared UDP queue accounting. A packet and a source each own their quota
 //! until dequeued or released, even on cancellation.
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
@@ -8,20 +7,28 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(default, rename_all(deserialize = "camelCase"), deny_unknown_fields)]
-pub(crate) struct Limits {
-    max_sources: Option<usize>,
-    max_queued_packets: Option<usize>,
-    max_queued_bytes: Option<usize>,
+pub struct Limits {
+    pub(crate) max_sources: Option<usize>,
+    pub(crate) max_queued_packets: Option<usize>,
+    pub(crate) max_queued_bytes: Option<usize>,
 }
 
 impl Limits {
-    pub(crate) fn validate(&self) -> Result<()> {
-        ensure!(self.max_sources.is_none_or(|n| (1..=65536).contains(&n)),
-                "rfrpDatagramLimits.maxSources must be between 1 and 65536");
-        ensure!(self.max_queued_packets.is_none_or(|n| (1..=1048576).contains(&n)),
-                "rfrpDatagramLimits.maxQueuedPackets must be between 1 and 1048576");
-        ensure!(self.max_queued_bytes.is_none_or(|n| (1..=1073741824).contains(&n)),
-                "rfrpDatagramLimits.maxQueuedBytes must be between 1 and 1073741824");
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.max_sources.is_none_or(|n| (1..=65536).contains(&n)),
+            "rfrpDatagramLimits.maxSources must be between 1 and 65536"
+        );
+        ensure!(
+            self.max_queued_packets
+                .is_none_or(|n| (1..=1048576).contains(&n)),
+            "rfrpDatagramLimits.maxQueuedPackets must be between 1 and 1048576"
+        );
+        ensure!(
+            self.max_queued_bytes
+                .is_none_or(|n| (1..=1073741824).contains(&n)),
+            "rfrpDatagramLimits.maxQueuedBytes must be between 1 and 1073741824"
+        );
         Ok(())
     }
 }
@@ -58,58 +65,82 @@ struct Inner {
     dropped_packets: u64,
 }
 
-pub(crate) struct Account(Mutex<Inner>);
+pub struct Account(Mutex<Inner>);
 
 impl Account {
-    pub(crate) fn new(limits: Limits) -> Arc<Self> {
-        Arc::new(Self(Mutex::new(Inner { usage: Usage { limits, ..Default::default() }, ..Default::default() })))
+    pub fn new(limits: Limits) -> Arc<Self> {
+        Arc::new(Self(Mutex::new(Inner {
+            usage: Usage {
+                limits,
+                ..Default::default()
+            },
+            ..Default::default()
+        })))
     }
 }
 
-pub(crate) struct Budget {
+pub struct Budget {
     proxy: Arc<Account>,
     session: Arc<Account>,
 }
 
 #[derive(Clone, Copy)]
-enum Resource { Source, Packet(usize) }
+enum Resource {
+    Source,
+    Packet(usize),
+}
 
-pub(super) struct Lease {
+pub struct Lease {
     budget: Arc<Budget>,
     resource: Resource,
 }
 
-pub(super) struct Queued<T>(T, Lease);
+pub struct Queued<T>(T, Lease);
 
 impl<T> Queued<T> {
-    pub(super) fn take(self) -> T {
+    pub fn take(self) -> T {
         drop(self.1);
         self.0
     }
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum DropReason { StreamSources, QueueFull, RequestTooLarge, ReplyTooLarge, InvalidSource, BackendError }
+pub enum DropReason {
+    StreamSources,
+    QueueFull,
+    RequestTooLarge,
+    ReplyTooLarge,
+    InvalidSource,
+    BackendError,
+}
 
 impl Budget {
-    pub(crate) fn new(session: Arc<Account>, limits: Limits) -> Arc<Self> {
-        Arc::new(Self { proxy: Account::new(limits), session })
+    pub fn new(session: Arc<Account>, limits: Limits) -> Arc<Self> {
+        Arc::new(Self {
+            proxy: Account::new(limits),
+            session,
+        })
     }
 
-    pub(crate) fn update(&self, limits: Limits) {
+    pub fn update(&self, limits: Limits) {
         self.proxy.0.lock().unwrap().usage.limits = limits;
     }
 
-    pub(crate) fn snapshot(&self) -> Value {
+    pub fn snapshot(&self) -> Value {
         let (usage, drops, total, session) = {
             let proxy = self.proxy.0.lock().unwrap();
             let session = self.session.0.lock().unwrap();
-            (proxy.usage, proxy.drops, proxy.dropped_packets, session.usage)
+            (
+                proxy.usage,
+                proxy.drops,
+                proxy.dropped_packets,
+                session.usage,
+            )
         };
         json!({"proxy":usage, "session":session, "drops":drops, "dropped_packets":total})
     }
 
-    pub(super) fn discard(&self, reason: DropReason) {
+    pub fn discard(&self, reason: DropReason) {
         let mut proxy = self.proxy.0.lock().unwrap();
         let drops = &mut proxy.drops;
         let counter = match reason {
@@ -124,11 +155,21 @@ impl Budget {
         proxy.dropped_packets = proxy.dropped_packets.saturating_add(1);
     }
 
-    pub(super) fn source(self: &Arc<Self>) -> Option<Lease> { self.reserve(Resource::Source) }
+    pub fn source(self: &Arc<Self>) -> Option<Lease> {
+        self.reserve(Resource::Source)
+    }
 
-    pub(super) fn queue_with<T>(self: &Arc<Self>, size: usize, build: impl FnOnce() -> T) -> Option<Queued<T>> {
+    pub fn queue_with<T>(
+        self: &Arc<Self>,
+        size: usize,
+        build: impl FnOnce() -> T,
+    ) -> Option<Queued<T>> {
         let slot = self.reserve(Resource::Packet(size))?;
         Some(Queued(build(), slot))
+    }
+
+    pub(super) fn packet(self: &Arc<Self>, size: usize) -> Option<Lease> {
+        self.reserve(Resource::Packet(size))
     }
 
     fn reserve(self: &Arc<Self>, resource: Resource) -> Option<Lease> {
@@ -140,12 +181,39 @@ impl Budget {
             let limits = usage.limits;
             let drops = &mut proxy.drops;
             let count = match resource {
-                Resource::Source if limits.max_sources.is_some_and(|n| usage.active_sources >= n) =>
-                    if local { &mut drops.proxy_sources } else { &mut drops.session_sources },
-                Resource::Packet(_) if limits.max_queued_packets.is_some_and(|n| usage.queued_packets >= n) =>
-                    if local { &mut drops.proxy_packets } else { &mut drops.session_packets },
-                Resource::Packet(size) if limits.max_queued_bytes.is_some_and(|n| usage.queued_bytes.saturating_add(size) > n) =>
-                    if local { &mut drops.proxy_bytes } else { &mut drops.session_bytes },
+                Resource::Source
+                    if limits
+                        .max_sources
+                        .is_some_and(|n| usage.active_sources >= n) =>
+                {
+                    if local {
+                        &mut drops.proxy_sources
+                    } else {
+                        &mut drops.session_sources
+                    }
+                }
+                Resource::Packet(_)
+                    if limits
+                        .max_queued_packets
+                        .is_some_and(|n| usage.queued_packets >= n) =>
+                {
+                    if local {
+                        &mut drops.proxy_packets
+                    } else {
+                        &mut drops.session_packets
+                    }
+                }
+                Resource::Packet(size)
+                    if limits
+                        .max_queued_bytes
+                        .is_some_and(|n| usage.queued_bytes.saturating_add(size) > n) =>
+                {
+                    if local {
+                        &mut drops.proxy_bytes
+                    } else {
+                        &mut drops.session_bytes
+                    }
+                }
                 _ => continue,
             };
             *count = count.saturating_add(1);
@@ -161,7 +229,10 @@ impl Budget {
                 }
             }
         }
-        Some(Lease { budget: self.clone(), resource })
+        Some(Lease {
+            budget: self.clone(),
+            resource,
+        })
     }
 }
 
@@ -187,10 +258,20 @@ mod tests {
 
     #[test]
     fn sudp_budget_rejects_whole_datagrams_and_returns_both_scopes() {
-        let limits = Limits { max_sources: Some(2), max_queued_packets: Some(2), max_queued_bytes: Some(8) };
+        let limits = Limits {
+            max_sources: Some(2),
+            max_queued_packets: Some(2),
+            max_queued_bytes: Some(8),
+        };
         let session = Account::new(limits);
-        let a = Budget::new(session.clone(), Limits { max_sources: Some(1), max_queued_packets: Some(1),
-                                                      max_queued_bytes: Some(5) });
+        let a = Budget::new(
+            session.clone(),
+            Limits {
+                max_sources: Some(1),
+                max_queued_packets: Some(1),
+                max_queued_bytes: Some(5),
+            },
+        );
         let b = Budget::new(session, Limits::default());
         let first = a.source().unwrap();
         let second = b.source().unwrap();

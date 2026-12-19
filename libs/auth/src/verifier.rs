@@ -69,6 +69,45 @@ pub struct Verifier {
 }
 
 impl Verifier {
+    pub fn access_tokens(
+        issuer: &str,
+        audience: &str,
+        ca: Option<&std::path::Path>,
+    ) -> Result<Self> {
+        crate::secure_endpoint(issuer)?;
+        ensure!(
+            !audience.trim().is_empty(),
+            "auth.oidc.audience is required"
+        );
+        let mut builder = http().https_only(true).no_proxy();
+        if let Some(path) = ca {
+            builder = crate::with_roots(builder, path)?;
+        }
+        Ok(Self {
+            issuer: issuer.into(),
+            audience: audience.into(),
+            skip_expiry: false,
+            skip_issuer: false,
+            http: builder.build()?,
+            provider: OnceCell::new(),
+            keys: Default::default(),
+            refresh: Default::default(),
+        })
+    }
+
+    /// Access tokens have an explicit type and a signed, absolute deadline.
+    /// The compatibility verifier also accepts ID tokens, so keep these
+    /// constraints local to callers that require an access token.
+    pub async fn access(&self, raw: &str) -> Result<(Principal, u64)> {
+        ensure!(
+            !self.skip_expiry && !self.skip_issuer && !self.audience.is_empty(),
+            "strict OIDC policy required"
+        );
+        let principal = self.principal(raw).await?;
+        let expires = signature::access_expiry(raw, self)?;
+        Ok((principal, expires))
+    }
+
     pub fn new(cfg: &ServerSettings) -> Result<Self> {
         let url = endpoint(&cfg.issuer).context("invalid auth.oidc.issuer")?;
         ensure!(

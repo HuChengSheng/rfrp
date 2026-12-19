@@ -97,7 +97,7 @@ pub enum Plugin {
     Http2Http(Arc<Bridge>),
     Http2Https(Arc<Bridge>, bool),
     #[cfg(unix)]
-    UnixDomainSocket(String),
+    UnixDomainSocket(rfrp_proxy::unix::Endpoint),
     Tls2Raw { local_addr: tls2raw::Endpoint, identity: Arc<VisitorIdentity> },
 }
 
@@ -138,7 +138,8 @@ impl Settings {
             Self::UnixDomainSocket { unix_path } => {
                 ensure!(!unix_path.is_empty(), "unixPath is required");
                 #[cfg(unix)]
-                { Ok(Plugin::UnixDomainSocket(unix_path)) }
+                { Ok(Plugin::UnixDomainSocket(rfrp_proxy::unix::Endpoint::new(
+                    std::path::Path::new(""), std::path::Path::new(&unix_path))?)) }
                 #[cfg(not(unix))]
                 { anyhow::bail!("unix_domain_socket requires a Unix client") }
             }
@@ -305,22 +306,4 @@ fn visitor_tls(cert: &std::path::Path, key: &std::path::Path, http2: Option<bool
         _ => anyhow::bail!("configure both crtPath and keyPath"),
     };
     rfrp_native::tls::visitor_acceptor(certs, key, http2)
-}
-
-#[cfg(unix)]
-pub async fn connect_unix(unix_path: &str) -> Result<tokio::net::UnixStream> {
-    use tokio::net::UnixStream;
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    if let Some(name) = unix_path.strip_prefix('@') {
-        #[cfg(target_os = "android")]
-        use std::os::android::net::SocketAddrExt;
-        #[cfg(target_os = "linux")]
-        use std::os::linux::net::SocketAddrExt;
-
-        let addr = std::os::unix::net::SocketAddr::from_abstract_name(name)?;
-        return UnixStream::connect_addr(&addr.into()).await
-            .with_context(|| format!("connect to abstract Unix socket {unix_path:?}"));
-    }
-    UnixStream::connect(unix_path).await
-        .with_context(|| format!("connect to Unix socket {unix_path:?}"))
 }

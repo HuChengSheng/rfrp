@@ -91,6 +91,11 @@ async fn reserve(
     backoff: &mut Backoff,
 ) -> Option<(Wire, usize)> {
     loop {
+        if agent.status.as_ref().is_some_and(AgentStatus::is_draining) {
+            // Other slots may still carry an Open already sent by the gateway.
+            // Ending this slot with None would drop the whole assignment stream.
+            return std::future::pending().await;
+        }
         match agent.dial().await {
             Err(err) => agent.config.logger.diagnostic("standby_dial_failed", format_args!("native standby dial failed: {err}")),
             Ok(wire) => match negotiate(wire, run, requested).await {
@@ -111,7 +116,7 @@ async fn reserve(
 async fn wait_for_open(mut wire: Wire) -> Result<Assignment> {
     loop {
         match timeout(INACTIVITY, recv(&mut wire)).await?? {
-            Message::Ping => send(&mut wire, &Message::Pong).await?,
+            Message::Ping {} => send(&mut wire, &Message::Pong {}).await?,
             Message::Open { ticket, service } => return Ok((ticket, service, wire)),
             _ => bail!("unexpected native standby frame"),
         }
@@ -134,6 +139,9 @@ async fn slot(
         let started = tokio::time::Instant::now();
         match wait_for_open(wire).await {
             Ok(assignment) => return Some(assignment),
+            Err(_) if agent.status.as_ref().is_some_and(AgentStatus::is_draining) => {
+                return std::future::pending().await;
+            }
             Err(err) => agent.config.logger.diagnostic("standby_closed", format_args!("native standby closed: {err}")),
         }
         if started.elapsed() >= INACTIVITY {
@@ -154,8 +162,8 @@ mod tests {
             assert!(matches!(recv(&mut peer).await.unwrap(),
                 Message::Standby { version: VERSION, run, pool_count: 5, pool_revision: None, limit_revision: None } if run == "live"));
             send(&mut peer, &Message::StandingBy { pool_count: 2 }).await.unwrap();
-            send(&mut peer, &Message::Ping).await.unwrap();
-            assert!(matches!(recv(&mut peer).await.unwrap(), Message::Pong));
+            send(&mut peer, &Message::Ping {}).await.unwrap();
+            assert!(matches!(recv(&mut peer).await.unwrap(), Message::Pong {}));
             send(&mut peer, &Message::Open { ticket: "one".into(), service: "docs".into() })
                 .await.unwrap();
             peer.write_all(b"tail").await.unwrap();

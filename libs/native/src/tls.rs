@@ -1,5 +1,6 @@
 //! TLS 1.3 with mutual certificate authentication for native control and work channels.
-pub(crate) mod token;
+pub(crate) mod auth;
+pub mod forward;
 mod certificate;
 pub use certificate::Certificate;
 use std::path::Path;
@@ -30,7 +31,7 @@ pub(crate) fn identity_pem(path: &Path) -> Result<zeroize::Zeroizing<Vec<u8>>> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
     }
-    let file = options.open(path).context("open identity PEM file")?;
+    let file = options.open(path).map_err(|err| rfrp_config::discovery::read_error(path, err))?;
     ensure!(file.metadata()?.is_file(), "identity PEM must be a regular file");
     let mut bytes = zeroize::Zeroizing::new(Vec::new());
     file.take((LIMIT + 1) as u64).read_to_end(&mut bytes)?;
@@ -51,7 +52,7 @@ pub fn certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>> {
 }
 
 pub fn private_key(path: &Path) -> Result<PrivateKeyDer<'static>> {
-    PrivateKeyDer::from_pem_file(path).context("read PEM private key")
+    PrivateKeyDer::from_pem_file(path).with_context(|| format!("read PEM private key {}", path.display()))
 }
 
 pub fn trust_roots(ca_file: &Path) -> Result<RootCertStore> {
@@ -98,10 +99,30 @@ pub fn server(files: &TlsFiles) -> Result<TlsAcceptor> {
 
 mod rotation;
 pub use rotation::{GatewayIssuer, VerifiedGatewayKey};
-pub(crate) use rotation::{rotation_roots, ServerIdentity};
+pub(crate) use rotation::{chain_digest, names, rotation_roots, ServerIdentity};
 
 pub(crate) fn renewal_chain(path: &Path) -> Result<Vec<CertificateDer<'static>>> {
     rotation::chain(path, true)
+}
+
+// A public account file identifies one leaf. Client CA trust and proof of
+// key ownership are checked by rustls on the live connection.
+pub(crate) fn account_fingerprint(path: &Path) -> Result<[u8;32]> {
+    let chain = rotation::chain(path, true).context("expected a PEM client certificate without a private key")?;
+    ensure!(chain.len() == 1, "supply exactly one client leaf certificate");
+    check_client_leaf(&chain[0])?;
+    Ok(Sha256::digest(&chain[0]).into())
+}
+
+fn check_client_leaf(der: &CertificateDer<'_>) -> Result<()> {
+    let (rest, cert) = x509_parser::parse_x509_certificate(der.as_ref()).ok()
+        .context("invalid client leaf certificate")?;
+    ensure!(rest.is_empty() && cert.validity().is_valid(), "invalid or expired client certificate");
+    ensure!(cert.basic_constraints()?.is_none_or(|b| !b.value.ca)
+            && cert.key_usage()?.is_none_or(|k| k.value.digital_signature() && !k.value.key_cert_sign())
+            && cert.extended_key_usage()?.is_none_or(|e| e.value.client_auth || e.value.any),
+            "expected a client authentication leaf with digital signature usage, not a CA or server certificate");
+    Ok(())
 }
 
 /// Read a dedicated listener identity with bounded, regular-file semantics.

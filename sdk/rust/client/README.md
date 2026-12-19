@@ -15,7 +15,35 @@ anyhow = "1"
 tokio = { version = "1", features = ["macros", "rt", "signal", "time", "net"] }
 ```
 
-## Run a local tunnel
+## Native client
+
+Use a local path dependency for the new `NativeClient` API. Supply an existing native `rfrpc.toml`. Your Tokio runtime owns the worker. No CLI or management listener is started. Use `status()` to check registration. If `local_reload` is enabled, preview with `reload(true, None)` and apply with `reload(false, Some(id))`.
+
+Call `service.health().await` to include the current gateway’s routing decisions in `services[i].route_health.state`. A successful gateway response includes `routes_revision`. An unavailable query returns `unavailable` without probing the application. The ordinary `status()` call stays local.
+
+In current source builds, set `auth.name` to select a named tunnel account and set its credential in `[auth]`. Omit the name to request global access. `client_id` identifies the running instance. Restart the embedded client when changing its account or credentials. The SDK disables external credential commands.
+
+To add, remove or replace local PTCP and PUDP listeners online, set `local_reload = true` and `dynamic_services = true` before startup. Review `access_changes` in the preview. Applying verifies access with the gateway and closes existing connections on removed or replaced listeners.
+
+Enable `local_reload = true`, `dynamic_services = true` and `store_file = "routes.store"` at the top of the client configuration. Read saved entries and the revision with `service.store()?`. Build a `StoreEdit::Add`, `StoreEdit::Set` or `StoreEdit::Remove` using `StoreEntry::Service` or `StoreEntry::Access` as needed. Preview with `service.edit_store(change, Some(revision), true).await?`. Pass `false` as the last argument to apply. Provide a writable Store directory.
+
+In native mode, omitting `transport.compression` selects `auto`. When constructing `StoreEntry::Service`, pass `compression: None` to inherit the client default. Set `compression: Some(Compression::Auto)` to keep automatic compression even if the client default later changes to `off`. Use `Some(Compression::Off)` for sensitive traffic that mixes secrets with external input. The access client's transport setting controls direct connections. See [compression and reload behavior](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#compression).
+
+Control and work connections default to TLS 1.3 even for HTTP services. Plaintext requires explicit `transport.encryption = "off"` and separate SCRAM credentials on both peers. Only use it on an independently protected network.
+
+With current source builds, set `protocol = "quic"` under `[transport]` on both peers and allow UDP on the gateway port (7443 by default). QUIC always uses TLS 1.3 and independent bidirectional streams. Plaintext SCRAM is available only over TCP.
+
+```rust
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> anyhow::Result<()> {
+let service = rfrp_client::NativeClient::start("rfrpc.toml").await?;
+tokio::signal::ctrl_c().await?;
+service.close().await?;
+Ok(())
+}
+```
+
+## Run a local tunnel in frp mode
 
 Use the frp configuration format with TLS and a nonempty token or OIDC. Native quick-start configuration files use a different protocol. The example forwards gateway port 6000 to a service on the client's loopback port 8080.
 

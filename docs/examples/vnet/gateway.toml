@@ -1,0 +1,23 @@
+# The gateway needs no TUN device or public application ports.
+listen = "0.0.0.0:7443"
+# Optional. Expose these UDP observation ports for mapped direct paths.
+# direct_ports = [7444, 7445]
+
+[auth]
+allow_ports = []
+
+# Use independent account tokens. Never give either client the other token.
+[auth.users.studio]
+token_file = "studio.key"
+
+[auth.users.laptop]
+token_file = "laptop.key"
+
+# Grant one other device per named, bidirectional IP link.
+[[private_services]]
+type = "vnet"
+provider = "studio"
+service = "office"
+allow = ["laptop"]
+# Optional. Both the provider and this rule must permit direct connections.
+# direct = true

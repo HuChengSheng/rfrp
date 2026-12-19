@@ -1,0 +1,14 @@
+# This is the authorized access client. The provider only needs OpenSSH.
+server = "127.0.0.1:7443"
+client_id = "laptop-01" # Instance label used in diagnostics.
+
+[auth]
+name = "laptop"
+token_file = "laptop.key"
+
+[[access]]
+type = "ptcp"
+provider = "ssh:studio"
+service = "private"
+bind = "127.0.0.1:16000"
+# The default auto policy selects relay immediately for an SSH provider.

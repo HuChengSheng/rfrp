@@ -40,7 +40,7 @@ pub fn read_token_file(path: &Path) -> Result<Vec<u8>> {
     Ok(trim_file_token(&bytes).to_vec())
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct ExecPolicy {
     allow_token_source: bool,
 }
@@ -115,6 +115,12 @@ struct Environment {
 }
 
 impl ExecSource {
+    pub fn from_argv(argv: &[String]) -> Result<Self> {
+        let (command, args) = argv.split_first().context("expected an absolute helper path followed by optional arguments")?;
+        ensure!(Path::new(command).is_absolute(), "use an absolute credential helper path");
+        Ok(Self { command: command.clone(), args: args.to_vec(), env: Vec::new() })
+    }
+
     pub fn authorize(&self, policy: ExecPolicy) -> Result<AuthorizedExec> {
         ensure!(policy.allow_token_source, "exec token source requires --allow-unsafe=TokenSourceExec");
         ensure!(!self.command.is_empty() && !self.command.contains('\0'), "invalid credential helper command");

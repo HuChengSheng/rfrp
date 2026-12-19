@@ -1,8 +1,7 @@
 //! Embed the same frp client engine used by the rfrpc executable.
 mod embedded;
-#[cfg_attr(not(feature = "standalone"), expect(dead_code, reason = "Only standalone configuration writes use the file publication helpers."))]
-mod persistence;
-pub use embedded::{Client, DrainOutcome};
+use rfrp_native::private_file::persistence;
+pub use embedded::{AccessPath, Client, Compression, DrainOutcome, NativeClient, ServiceKind, StoreEdit, StoreEntry};
 pub use frp_wire::virtual_link::{self, VirtualConnector, VirtualListener};
 
 mod config;
@@ -45,14 +44,19 @@ use anyhow::{bail, Context};
 #[cfg(feature = "standalone")]
 use rfrp_config::compat::ConfigOptions;
 use tokio_util::task::TaskTracker;
+#[cfg(feature = "standalone")]
+use tokio_util::sync::CancellationToken;
 
 #[cfg(feature = "standalone")]
 const HELP: &str = "\
-rfrpc — Forward local TCP services through a native or frp-compatible gateway
+rfrpc — Forward local TCP and UDP services through a native or frp-compatible gateway
 
 Usage:
   rfrpc                    Load ./rfrpc.toml, .yaml, .yml or .json
   rfrpc -s <SERVER> -m 6000:8080   Create a native TCP mapping (help map)
+  rfrpc -s <SERVER> --user office -m 6000:8080   Connect using a named account token
+  rfrpc -s <SERVER> -m 6000:5000/udp   Create a native UDP mapping
+  rfrpc -s <SERVER> -m 0:8080      Request a free gateway port (TCP or UDP)
   rfrpc -c <launch.toml>
   rfrpc --mode frp -c <frpc.toml>
   rfrpc --mode frp --config-dir <DIR>
@@ -66,14 +70,16 @@ Commands:
   migrate (mig)          Preview legacy INI or save a new frp JSON configuration
   reload -c <FILE>       Reload native services or frp proxy and visitor definitions
   cfg -c <FILE> [-j]     Show frp configuration saves and reloads (alias: config-status)
-  status (st) [NAME]     Show proxy status for -c <FILE>, filter by -t TYPE or summarize --config-dir <DIR>
+  status (st) [NAME]     Show proxy status, use -H for health, -t TYPE to filter or --config-dir <DIR> for a summary
   info -c <FILE> [-j]    Show native session details or frp login and reconnect state
   hb -c <FILE> [-j]      Show frp application Ping/Pong and deadlines (alias: heartbeat)
   ka -c <FILE> [-j]      Show frp yamux keepalive probes and replies (alias: keepalive)
-  store ls -c <FILE>     List saved proxies and visitors without credentials
+  store ls -c <FILE>     List persistent native mappings or saved frp proxies and visitors
+  store add|set|rm       Manage native mappings, see 'rfrpc help store'
   path -c <FILE> [-j]    Show XTCP visitor paths and STCP fallback (alias: paths)
   dg [NAME] -c <FILE>    Show SUDP visitor source limits and drops (alias: datagrams)
-  stop -c <FILE> [-g N]  Stop the client, optionally draining active streams for N seconds
+  drain -c <FILE>        Withdraw native listeners, finish streams and keep local management available
+  stop -c <FILE> [-g N]  Exit now or wait for active streams (native example -g 30s)
   nat discover           Inspect UDP mappings using STUN (alias: nathole discover)
   tcp, udp, http, https, tcpmux, stcp, sudp, xtcp
                          Run one frp proxy. The private types also have a visitor subcommand
@@ -86,7 +92,7 @@ Options:
       --workers <N|auto> Tokio workers for this process (1-64, default 1)
                          Place before a direct proxy or visitor command
       --api-timeout <D>  Management request timeout for status, info, cfg, hb, ka, path, reload and stop (default 30s)
-      --allow-unsafe=TokenSourceExec   Allow the local frp credential helper
+      --allow-unsafe=TokenSourceExec   Allow a local credential helper (native or frp)
       --strict_config[=true|false]     Reject unknown frp config fields (default true)
   -h, --help             Show this help
   -v, -V, --version      Show the rfrpc version and the compatible frp version
@@ -120,7 +126,7 @@ pub fn run_cli() -> Result<()> {
     let outcome = runtime.block_on(async {
         let shutdown = TaskTracker::new();
         let result = command(args, shutdown.clone()).await;
-        finish_kcp(&shutdown).await;
+        finish_transports(&shutdown).await;
         result
     });
     // A cancelled directory worker may still be in an OS read (e.g. a
@@ -130,12 +136,12 @@ pub fn run_cli() -> Result<()> {
     outcome
 }
 
-// TLS alerts and the underlying KCP pumps share one deadline across all
+// QUIC closes, TLS alerts and KCP pumps share one deadline across all
 // connections, including when several directory instances stop together.
-async fn finish_kcp(tasks: &TaskTracker) {
+async fn finish_transports(tasks: &TaskTracker) {
     tasks.close();
     if tokio::time::timeout(Duration::from_secs(1), tasks.wait()).await.is_err() {
-        eprintln!("KCP shutdown deadline reached with {} transport tasks pending", tasks.len());
+        eprintln!("Shutdown deadline reached with {} transport tasks pending", tasks.len());
     }
 }
 
@@ -179,7 +185,7 @@ async fn command(args: Vec<String>, shutdown: TaskTracker) -> Result<()> {
         return Ok(());
     }
     if quick::selected(&args) {
-        return interruptible(quick::run(&args)).await;
+        return managed(|signal| quick::run(&args, shutdown, signal)).await;
     }
     if reload::command(&args, options).await? { return Ok(()); }
     if let Some(index) = nathole::command_index(&args) {
@@ -193,7 +199,7 @@ async fn command(args: Vec<String>, shutdown: TaskTracker) -> Result<()> {
     }
     if rfrp_config::verify::handle_checked("rfrpc", &args, |selected, audit| match selected {
         rfrp_config::Selection::Native(path) => {
-            let config = rfrp_native::config::ClientConfig::load(path)?;
+            let config = rfrp_native::config::ClientConfig::load_with_policy(path, options.exec)?;
             rfrp_native::session::verify_client(&config)?;
             for service in &config.services {
                 if service.target_per_request() {
@@ -225,7 +231,7 @@ async fn command(args: Vec<String>, shutdown: TaskTracker) -> Result<()> {
     match args.peek().map(String::as_str) {
         None => {
             if let Some(file) = rfrp_config::discovery::find("rfrpc")? {
-                return interruptible(run_client(file, None, options, None, shutdown)).await;
+                return managed(|signal| run_client(file, None, options, None, shutdown, signal)).await;
             }
             println!("{HELP}");
             return Ok(());
@@ -270,10 +276,34 @@ async fn command(args: Vec<String>, shutdown: TaskTracker) -> Result<()> {
         }
     }
     if let Some(dir) = directory.filter(|p| !p.as_os_str().is_empty()) {
-        return directory::run(dir, mode, options, shutdown).await;
+        return managed(|signal| directory::run(dir, mode, options, shutdown, signal)).await;
     }
     let path = path.context("missing -c <config> or --config-dir <DIR>")?;
-    interruptible(run_client(path, mode, options, None, shutdown)).await
+    managed(|signal| run_client(path, mode, options, None, shutdown, signal)).await
+}
+
+// A directory shares a single signal deadline. A second signal forces exit,
+// even if one client is blocked loading credentials or waiting for its gateway.
+#[cfg(feature = "standalone")]
+async fn managed<F: std::future::Future<Output = Result<()>>>(
+    start: impl FnOnce(CancellationToken) -> F,
+) -> Result<()> {
+    let signal = CancellationToken::new();
+    let clients = start(signal.clone());
+    tokio::pin!(clients);
+    tokio::select! {
+        result = &mut clients => return result,
+        received = directory::shutdown_signal() => received.context("waiting for shutdown")?,
+    }
+    signal.cancel();
+    tokio::select! {
+        result = &mut clients => result,
+        received = directory::shutdown_signal() => received.context("waiting for forced shutdown"),
+        _ = tokio::time::sleep(Duration::from_secs(5)) => {
+            eprintln!("Shutdown grace period expired. Closing remaining connections.");
+            Ok(())
+        }
+    }
 }
 
 #[cfg(feature = "standalone")]
@@ -290,15 +320,35 @@ enum Prepared {
     Frp(Box<config::Config>, Option<tokio_rustls::TlsConnector>, PathBuf),
 }
 
+// Probe only on startup. A read-only Store can still supply saved mappings.
+#[cfg(feature = "standalone")]
+fn check_store_write(path: &std::path::Path, setting: persistence::StoreMode) {
+    if let Err(error) = persistence::probe_store(path, setting) {
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let field = match setting {
+            persistence::StoreMode::Native => "store_file",
+            persistence::StoreMode::Frp => "store.path",
+        };
+        #[cfg(unix)]
+        let user = format!("UID {} GID {}", rustix::process::geteuid().as_raw(), rustix::process::getegid().as_raw());
+        #[cfg(not(unix))]
+        let user = "the service account".to_owned();
+        eprintln!("Warning: Store write check failed for {field}={path:?} ({error}). Existing mappings can run, but changes may not persist. Grant {user} read, write and directory access. In Docker mount the directory read-write (remove :ro or set read_only: false) and recreate the client.");
+    }
+}
+
 #[cfg(feature = "standalone")]
 async fn run_client(path: PathBuf, mode: Option<String>, options: ConfigOptions,
-                    startup: Option<tokio::sync::OwnedSemaphorePermit>, shutdown: TaskTracker) -> Result<()> {
+                    startup: Option<tokio::sync::OwnedSemaphorePermit>, shutdown: TaskTracker, signal: CancellationToken) -> Result<()> {
     let source = path.clone();
     let prepared = tokio::task::spawn_blocking(move || -> Result<Prepared> {
         match rfrp_config::select(mode.as_deref(), &source)? {
-            rfrp_config::Selection::Native(path) => Ok(Prepared::Native(rfrp_native::config::ClientConfig::load(&path)?)),
+            rfrp_config::Selection::Native(path) => Ok(Prepared::Native(rfrp_native::config::ClientConfig::load_with_policy(&path, options.exec)?)),
             rfrp_config::Selection::Frp(path) => {
                 let mut config = config::Config::load(&path, options)?;
+                if let Some(store) = config.sources.as_ref().and_then(|s|s.path.as_deref()) {
+                    check_store_write(store, persistence::StoreMode::Frp);
+                }
                 config.log.start()?;
                 let connector = tls::for_gateway(&config)?;
                 Ok(Prepared::Frp(Box::new(config), connector, path))
@@ -306,9 +356,11 @@ async fn run_client(path: PathBuf, mode: Option<String>, options: ConfigOptions,
         }
     }).await.context("client configuration loader stopped")??;
     let (config, connector, original) = match prepared {
-        Prepared::Native(cfg) => {
+        Prepared::Native(mut cfg) => {
+            if let Some(auth) = &mut cfg.auth { auth.load_startup_token().await?; }
+            cfg.transport_tasks = shutdown;
             drop(startup);
-            return native_admin::run(&path, cfg).await;
+            return native_admin::run_ready(&path, cfg, None, signal).await;
         }
         Prepared::Frp(mut config, connector, original) => {
             config.kcp_shutdown = shutdown;
@@ -317,7 +369,11 @@ async fn run_client(path: PathBuf, mode: Option<String>, options: ConfigOptions,
         }
     };
     drop(startup);
-    run_frp(config, connector, &path.display().to_string(), Some((original, options))).await
+    let source = path.display().to_string();
+    tokio::select! {
+        _ = signal.cancelled() => Ok(()),
+        result = run_frp(config, connector, &source, Some((original, options))) => result,
+    }
 }
 
 #[cfg(feature = "standalone")]
@@ -348,7 +404,7 @@ async fn run_frp(mut config: config::Config, connector: Option<tokio_rustls::Tls
         biased;
         _ = stop.cancelled() => {}
         result = rfrp_native::metrics::serve(metrics, move || {
-            let mut out = rfrp_native::metrics::process_metrics("rfrpc");
+            let mut out = rfrp_native::metrics::process_metrics("rfrpc", env!("CARGO_PKG_VERSION"));
             locks.append_client(&mut out);
             sudp.metrics(&mut out);
             out

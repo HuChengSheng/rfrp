@@ -9,6 +9,7 @@ pub mod compat;
 pub mod directory;
 pub mod runtime;
 pub mod discovery;
+pub mod diagnostic;
 
 pub const FRP_TARGET: &str = "0.72.0";
 
@@ -27,7 +28,7 @@ pub fn select(mode: Option<&str>, path: &Path) -> Result<Selection> {
             match discovery::mode(path, &input)?.as_deref() {
                 None | Some("native") => Ok(Selection::Native(path.to_owned())),
                 Some("frp") => resolve_launch(&input, path).map(Selection::Frp),
-                Some(_) => bail!("unknown mode; expected native or frp"),
+                Some(_) => bail!("{}: expected 'native' or 'frp'", diagnostic::field(path, &input, "mode")),
             }
         }
     }

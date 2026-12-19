@@ -1,0 +1,31 @@
+# Native client. Use a DNS name covered by the gateway certificate.
+server = "gateway.example.net:7443"
+client_id = "studio-01" # Instance label, independent of the OAuth client ID.
+
+[tls]
+mode = "file"
+ca_file = "gateway-ca.pem"
+# For a public CA, replace ca_file with use_system_ca = true.
+
+[auth]
+name = "studio"
+method = "oidc"
+
+[auth.oidc]
+# Supply a short-lived signed JWT access token. Replace the file atomically.
+token_file = "access.jwt"
+
+# Alternatively remove token_file and enable these client credentials.
+# The OAuth client ID may differ from the rfrp client_id above.
+# token_endpoint = "https://id.example.net/token"
+# client_id = "agent"
+# client_secret_file = "oauth.secret"
+# audience = "rfrp"
+# scope = "relay"
+# ca_file = "idp-ca.pem"
+
+[[services]]
+name = "web"
+type = "tcp"
+port = 6000
+target = "127.0.0.1:8080"

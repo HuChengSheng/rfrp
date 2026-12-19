@@ -1,6 +1,6 @@
 //! TCP dial settings for the physical frp gateway connection.
 mod proxy;
-mod candidates;
+use rfrp_proxy::candidates;
 pub use proxy::Proxy;
 use frp_wire::websocket::BoxedIo;
 use crate::config::Config;
@@ -30,13 +30,7 @@ pub fn source_host(value: &str) -> Result<Option<&str>> {
     Ok(Some(host))
 }
 
-// Classify IPv4-mapped literals like IPv4, keeping scoped IPv6 addresses intact.
-fn canonical(addr: SocketAddr) -> SocketAddr {
-    match addr.ip().to_canonical() {
-        IpAddr::V4(ip) => SocketAddr::new(ip.into(), addr.port()),
-        IpAddr::V6(_) => addr,
-    }
-}
+use rfrp_proxy::candidates::canonical;
 
 async fn connect_bound(remote: SocketAddr, local: SocketAddr) -> Result<TcpStream> {
     let socket = if remote.is_ipv4() { TcpSocket::new_v4()? } else { TcpSocket::new_v6()? };

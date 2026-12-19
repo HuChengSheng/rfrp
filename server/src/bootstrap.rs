@@ -82,7 +82,7 @@ impl FirstRun {
             eprintln!("Dashboard       http://127.0.0.1:7500/");
         }
         eprintln!(
-            "Created {}. Public TCP mappings listen on all interfaces.",
+            "Created {}. Public TCP and UDP mappings listen on all IPv4 interfaces.",
             path.display()
         );
         Ok(())

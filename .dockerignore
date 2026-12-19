@@ -19,6 +19,12 @@
 **/.git
 **/.env*
 **/*.key
+**/gateway_ssh_key
+**/known_hosts
+**/*.jwt
+**/*.secret
+**/*.store
+**/*.store.lock
 **/*.pem
 **/*.p12
 **/*.pfx

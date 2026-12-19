@@ -27,8 +27,7 @@ impl Registry {
             // Only one reader can exist. Never hold the manual writer while
             // reading files or allow a delayed read to supersede an operator.
             let mut reader = tokio::task::spawn_blocking(move || {
-                let files = config.tls.as_ref().context("missing native TLS settings")?;
-                ServerIdentity::load(files, config.gateway_ca_file.as_deref(), true)
+                rotation::read_identity(&config)
             });
             let candidate = match timeout(PERIOD, &mut reader).await {
                 Ok(Ok(Ok(candidate))) => candidate,
@@ -64,7 +63,7 @@ impl Registry {
     }
 
     fn activate(&self, log: &Logger, active: &Arc<GatewayChannel>, candidate: ServerIdentity) {
-        let GatewayChannel::Mtls(previous) = &**active else { return };
+        let Some(previous) = active.file_identity() else { return };
         if candidate.roots != previous.roots || candidate.issuers != previous.issuers {
             return self.note(log, active, "manual_ca_change_required");
         }
@@ -83,13 +82,16 @@ impl Registry {
         if new_end <= old_end {
             return self.note(log, active, "not_extended");
         }
+        let Ok(replacement) = active.replace_identity(candidate) else {
+            return self.note(log, active, "invalid_credentials");
+        };
         let mut inner = self.0.lock().unwrap();
         if !Arc::ptr_eq(&inner.channel, active) { return; }
         let Some(revision) = inner.tls_revision.checked_add(1) else {
             drop(inner);
             return self.note(log, active, "revision_exhausted");
         };
-        inner.channel = Arc::new(GatewayChannel::Mtls(candidate));
+        inner.channel = Arc::new(replacement);
         inner.tls_revision = revision;
         inner.renewal.record("applied", revision);
         drop(inner);

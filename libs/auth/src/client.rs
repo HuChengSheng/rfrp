@@ -34,12 +34,16 @@ pub enum Client {
 }
 
 pub struct Credentials {
+    provider: AccessProvider,
+    secret: String,
+    state: Mutex<State>,
+}
+
+pub struct AccessProvider {
     http: reqwest::Client,
     url: reqwest::Url,
     id: String,
-    secret: String,
     form: BTreeMap<String, String>,
-    state: Mutex<State>,
 }
 #[derive(Default)]
 struct State {
@@ -72,13 +76,47 @@ impl ClientSettings {
             );
             return Ok(Some(match source {
                 TokenSource::File { file } => {
-                    ensure!(!file.path.as_os_str().is_empty(), "auth.oidc.tokenSource.file.path is required");
+                    ensure!(
+                        !file.path.as_os_str().is_empty(),
+                        "auth.oidc.tokenSource.file.path is required"
+                    );
                     Client::File(file.path.clone())
                 }
                 TokenSource::Exec { exec } => Client::Exec(exec.authorize(policy)?),
             }));
         }
         Ok(None)
+    }
+}
+
+impl AccessProvider {
+    /// A fresh client-credentials grant for a rotating secret. Never cache
+    /// the response beyond the lifetime of this grant or use a proxy from env.
+    pub fn new(
+        endpoint: &str,
+        id: &str,
+        scope: &str,
+        audience: &str,
+        ca: Option<&std::path::Path>,
+    ) -> Result<Self> {
+        let url = crate::secure_endpoint(endpoint)?;
+        ensure!(!id.trim().is_empty(), "auth.oidc.client_id is required");
+        let mut builder = http().https_only(true).no_proxy();
+        if let Some(path) = ca {
+            builder = crate::with_roots(builder, path)?;
+        }
+        let mut form = BTreeMap::from([("grant_type".into(), "client_credentials".into())]);
+        for (key, value) in [("scope", scope), ("audience", audience)] {
+            if !value.is_empty() {
+                form.insert(key.into(), value.into());
+            }
+        }
+        Ok(Self {
+            http: builder.build()?,
+            url,
+            id: id.into(),
+            form,
+        })
     }
 }
 
@@ -107,14 +145,8 @@ impl Client {
         }
         let mut builder = http();
         if !cfg.trusted_ca_file.as_os_str().is_empty() && !cfg.insecure_skip_verify {
-            let certs = reqwest::Certificate::from_pem_bundle(
-                &std::fs::read(&cfg.trusted_ca_file).context("read auth.oidc.trustedCaFile")?,
-            )?;
-            ensure!(!certs.is_empty(), "empty auth.oidc.trustedCaFile");
-            builder = builder.tls_built_in_root_certs(false);
-            for cert in certs {
-                builder = builder.add_root_certificate(cert);
-            }
+            builder = crate::with_roots(builder, &cfg.trusted_ca_file)
+                .context("read auth.oidc.trustedCaFile")?;
         }
         if cfg.insecure_skip_verify {
             builder = builder.danger_accept_invalid_certs(true);
@@ -128,11 +160,13 @@ impl Client {
             builder = builder.no_proxy();
         }
         Ok(Self::Credentials(Credentials {
-            http: builder.build()?,
-            url,
-            id: cfg.client_id.clone(),
+            provider: AccessProvider {
+                http: builder.build()?,
+                url,
+                id: cfg.client_id.clone(),
+                form,
+            },
             secret: cfg.client_secret.clone(),
-            form,
             state: Default::default(),
         }))
     }
@@ -143,13 +177,15 @@ impl Client {
             Self::Exec(helper) => return Self::external_token(&helper.read().await?),
             Self::File(path) => tokio::time::timeout(deadline, Self::read_file(path)).await,
             Self::Credentials(client) => tokio::time::timeout(deadline, client.token()).await,
-        }.context("OIDC token acquisition timed out")?
+        }
+        .context("OIDC token acquisition timed out")?
     }
 
     async fn read_file(path: &std::path::Path) -> Result<String> {
         let path = path.to_owned();
         let data = tokio::task::spawn_blocking(move || read_token_file(&path))
-            .await.context("OIDC token reader stopped")??;
+            .await
+            .context("OIDC token reader stopped")??;
         Self::external_token(&data)
     }
 
@@ -160,17 +196,23 @@ impl Client {
     }
 }
 
-impl Credentials {
-    async fn request(&self, form_auth: bool) -> Result<reqwest::Response> {
+impl AccessProvider {
+    pub async fn access_token(&self, secret: &str) -> Result<String> {
+        let token: TokenResponse = response(self.request(false, secret).await?, 128 * 1024).await?;
+        ensure!(!token.access_token.is_empty(), "empty OIDC access token");
+        Ok(token.access_token)
+    }
+
+    async fn request(&self, form_auth: bool, secret: &str) -> Result<reqwest::Response> {
         let mut params = self.form.clone();
         let mut request = self.http.post(self.url.clone());
         if form_auth {
             params.insert("client_id".into(), self.id.clone());
-            params.insert("client_secret".into(), self.secret.clone());
+            params.insert("client_secret".into(), secret.to_owned());
         } else {
             let escape =
                 |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
-            request = request.basic_auth(escape(&self.id), Some(escape(&self.secret)));
+            request = request.basic_auth(escape(&self.id), Some(escape(secret)));
         }
         Ok(request
             .form(&params)
@@ -178,6 +220,9 @@ impl Credentials {
             .await
             .map_err(reqwest::Error::without_url)?)
     }
+}
+
+impl Credentials {
     async fn token(&self) -> Result<String> {
         let mut state = self.state.lock().await;
         if let Some((expiry, token)) = &state.cached {
@@ -186,10 +231,10 @@ impl Credentials {
             }
         }
         let started = Instant::now();
-        let mut reply = self.request(state.form_auth).await?;
+        let mut reply = self.provider.request(state.form_auth, &self.secret).await?;
         let retry_form = !state.form_auth && matches!(reply.status().as_u16(), 400 | 401);
         if retry_form {
-            reply = self.request(true).await?;
+            reply = self.provider.request(true, &self.secret).await?;
         }
         let token: TokenResponse = response(reply, 128 * 1024).await?;
         ensure!(

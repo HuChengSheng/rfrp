@@ -1,6 +1,9 @@
 //! Native SCRAM framing. TLS mode requires SCRAM-SHA-256-PLUS on each channel.
 use anyhow::{anyhow, ensure, Result};
-use base64::{engine::general_purpose::STANDARD, Engine};
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine,
+};
 use mercurio_scram::{ClientFirst, ScramClient, StoredCredentials};
 use std::sync::OnceLock;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -9,8 +12,15 @@ use tokio::sync::Semaphore;
 const MAX_MESSAGE: usize = 1024;
 const MIN_ITERATIONS: u32 = 4096;
 const MAX_ITERATIONS: u32 = 262144;
+pub(crate) const TOKEN: u8 = 1;
 static CPU_SLOTS: Semaphore = Semaphore::const_new(4);
 static DECOY_SECRET: OnceLock<[u8; 32]> = OnceLock::new();
+
+// SCRAM applies SASLprep to passwords. Account tokens are opaque UTF-8
+// bytes, so use a reversible ASCII representation for this method only.
+pub(crate) fn token_password(secret: &str) -> zeroize::Zeroizing<String> {
+    zeroize::Zeroizing::new(URL_SAFE_NO_PAD.encode(secret.as_bytes()))
+}
 
 #[derive(PartialEq, Eq)]
 pub struct Verifier {
@@ -21,6 +31,20 @@ pub struct Verifier {
 }
 
 impl Verifier {
+    pub(crate) fn token(secret: &str) -> Result<Self> {
+        ensure!(
+            !secret.is_empty(),
+            "resolve the token source before starting the gateway"
+        );
+        let creds = StoredCredentials::generate(&token_password(secret), MIN_ITERATIONS)?;
+        Ok(Self {
+            salt: creds.salt,
+            iterations: creds.iterations,
+            stored_key: creds.stored_key,
+            server_key: creds.server_key,
+        })
+    }
+
     pub fn validate(&self) -> Result<()> {
         validate_cost(self.iterations, &self.salt)
     }
@@ -88,10 +112,13 @@ async fn receive(io: &mut (impl AsyncRead + Unpin)) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-async fn send(io: &mut (impl AsyncWrite + Unpin), message: &str) -> Result<()> {
+async fn send(io: &mut (impl AsyncWrite + Unpin), message: &str, prefix: &[u8]) -> Result<()> {
     ensure!(message.len() <= MAX_MESSAGE, "SCRAM message too large");
-    io.write_u32(message.len() as u32).await?;
-    io.write_all(message.as_bytes()).await?;
+    let mut frame = Vec::with_capacity(prefix.len() + 4 + message.len());
+    frame.extend_from_slice(prefix);
+    frame.extend_from_slice(&(message.len() as u32).to_be_bytes());
+    frame.extend_from_slice(message.as_bytes());
+    io.write_all(&frame).await?;
     io.flush().await?;
     Ok(())
 }
@@ -105,14 +132,22 @@ pub async fn client<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 pub(crate) async fn client_proof<S: AsyncRead + AsyncWrite + Unpin>(
-    io: &mut S, name: &str, password: &str, binding: Option<[u8; 32]>,
+    io: &mut S,
+    name: &str,
+    password: &str,
+    binding: Option<[u8; 32]>,
 ) -> Result<()> {
-    ensure!(valid_name(name), "invalid SCRAM device name");
+    ensure!(valid_login(name, binding.is_some()), "invalid SCRAM login");
     let mut auth = ScramClient::new(name, password);
     if let Some(data) = binding {
         auth.set_binding(mercurio_scram::ClientBinding::TlsExporter(data));
     }
-    send(io, &auth.start()?).await?;
+    send(
+        io,
+        &auth.start()?,
+        if binding.is_some() { &[TOKEN] } else { &[] },
+    )
+    .await?;
     let challenge = receive(io).await?;
     validate_challenge(&challenge)?;
     let permit = CPU_SLOTS.acquire().await?;
@@ -124,9 +159,19 @@ pub(crate) async fn client_proof<S: AsyncRead + AsyncWrite + Unpin>(
         Ok::<_, anyhow::Error>((auth, message))
     })
     .await??;
-    send(io, &response).await?;
+    send(io, &response, &[]).await?;
     auth.finish(&receive(io).await?)
         .map_err(|_| anyhow!("SCRAM authentication failed"))
+}
+
+// TLS logins carry a type discriminator inside the authenticated SCRAM
+// username. Plaintext SCRAM still accepts the original device names only.
+fn valid_login(name: &str, tls: bool) -> bool {
+    if tls {
+        name == "A" || name.strip_prefix('U').is_some_and(valid_name)
+    } else {
+        valid_name(name)
+    }
 }
 
 pub async fn server<'a, S: AsyncRead + AsyncWrite + Unpin>(
@@ -137,32 +182,45 @@ pub async fn server<'a, S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 pub(crate) async fn server_proof<'a, S: AsyncRead + AsyncWrite + Unpin>(
-    io: &mut S, lookup: impl Fn(&str) -> Option<&'a Verifier>, binding: Option<[u8; 32]>,
+    io: &mut S,
+    lookup: impl Fn(&str) -> Option<&'a Verifier>,
+    binding: Option<[u8; 32]>,
 ) -> Result<String> {
     let first =
         ClientFirst::parse(&receive(io).await?).map_err(|_| anyhow!("invalid SCRAM message"))?;
     if binding.is_some() {
-        ensure!(first.binding() == mercurio_scram::RequestedBinding::TlsExporter, "TLS channel binding required");
+        ensure!(
+            first.binding() == mercurio_scram::RequestedBinding::TlsExporter,
+            "TLS channel binding required"
+        );
     }
     let name = first.username().to_owned();
-    ensure!(valid_name(&name), "invalid SCRAM device name");
+    ensure!(valid_login(&name, binding.is_some()), "invalid SCRAM login");
     let verifier = lookup(&name);
     let credentials = match verifier {
         Some(stored) => {
             stored.validate()?;
             stored.credentials()
         }
-        None => StoredCredentials::decoy(DECOY_SECRET.get_or_init(rand::random), &name, 65536),
+        None => StoredCredentials::decoy(
+            DECOY_SECRET.get_or_init(rand::random),
+            &name,
+            if binding.is_some() {
+                MIN_ITERATIONS
+            } else {
+                65536
+            },
+        ),
     };
     let (challenge, pending) = first.respond(&credentials, binding.as_ref())?;
-    send(io, &challenge).await?;
+    send(io, &challenge, &[]).await?;
     match pending.verify(&receive(io).await?) {
         Ok(signature) if verifier.is_some() => {
-            send(io, &signature).await?;
+            send(io, &signature, &[]).await?;
             Ok(name)
         }
         _ => {
-            send(io, "e=invalid-proof").await?;
+            send(io, "e=invalid-proof", &[]).await?;
             Err(anyhow!("SCRAM authentication failed"))
         }
     }
@@ -225,11 +283,27 @@ mod tests {
     #[tokio::test]
     async fn token_binding_requires_both_proofs_on_the_same_channel() {
         let stored = verifier("one secret");
-        for (binding, ok) in [(Some([42;32]), true), (Some([1;32]), false), (None, false)] {
+        for (binding, ok) in [
+            (Some([42; 32]), true),
+            (Some([1; 32]), false),
+            (None, false),
+        ] {
             let (mut a, mut b) = tokio::io::duplex(4096);
             let (client, server) = tokio::join!(
-                async { let result = client_proof(&mut a, "nas", "one secret", binding).await; drop(a); result },
-                async { let result = server_proof(&mut b, |_| Some(&stored), Some([42;32])).await; drop(b); result },
+                async {
+                    let result = client_proof(&mut a, "Unas", "one secret", binding).await;
+                    drop(a);
+                    result
+                },
+                async {
+                    let result = if b.read_u8().await.unwrap() == TOKEN {
+                        server_proof(&mut b, |_| Some(&stored), Some([42; 32])).await
+                    } else {
+                        Err(anyhow!("wrong authentication method"))
+                    };
+                    drop(b);
+                    result
+                },
             );
             assert_eq!(client.is_ok(), ok);
             assert_eq!(server.is_ok(), ok);

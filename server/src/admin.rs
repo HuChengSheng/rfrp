@@ -24,7 +24,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 #[cfg(feature = "standalone")]
 use anyhow::bail;
 use anyhow::{ensure, Context, Result};
-use rfrp_native::codec::RelayProgress;
+use rfrp_native::codec::{Compression, RelayProgress};
 use rfrp_native::session::PoolStats;
 use rfrp_native::tls::Certificate;
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,7 @@ pub struct State {
     started: Instant,
     certificates: Arc<Certificates>,
     native_certificate: Option<rfrp_native::session::GatewayCertificate>,
+    sites: Option<crate::SiteCertificates>,
     tls_rotation: Option<Arc<crate::tls_rotation::Rotation>>,
     port_usage: Option<crate::ports::PortUsage>,
 }
@@ -55,11 +56,15 @@ struct Certificates {
 
 #[derive(Default)]
 struct Registry {
+    #[cfg(any(feature = "standalone", test))]
+    usage: Option<web::Usage>,
     revisions: live::Revisions,
     events: events::History,
     prometheus: Option<prometheus::Collector>,
     dashboard: Option<dashboard::History>,
     finished: rfrp_native::codec::RelayStats,
+    ssh_bytes: [u64;2],
+    native_sessions: usize,
     next_id: u64,
     sessions: Records,
     proxies: Records,
@@ -80,6 +85,8 @@ enum Activity {
     Ssh(Option<Value>),
     Mapping(Arc<crate::work::traffic::Totals>, Option<Arc<backends::Mapping>>, Option<Arc<crate::udp::Mapping>>),
     NativeBackend(Arc<rfrp_native::session::BackendMapping>),
+    NativeUdp(Arc<rfrp_native::codec::DatagramStats>, Option<Arc<rfrp_native::session::BackendMapping>>),
+    NativeWeb(rfrp_native::session::RouteStatus, Option<Arc<rfrp_native::session::BackendMapping>>),
     Traffic(Arc<RelayProgress>, crate::work::Observation),
 }
 
@@ -159,6 +166,7 @@ fn local_name<'a>(user: &str, registered: &'a str) -> &'a str {
 
 impl Record {
     fn local_name(&self) -> Option<&str> {
+        if self.value.get("auth_method").is_some() { return None; }
         let user = self.user.as_deref()?;
         let registered = self.value["name"].as_str().or_else(|| self.value["proxy"].as_str())?;
         Some(local_name(user, registered))
@@ -181,6 +189,7 @@ impl Record {
 
     fn heartbeat(&self) -> Value {
         match &self.activity {
+            Activity::Pool(pool, _) => pool.heartbeat(),
             Activity::CompatSession(stats) => stats.heartbeat.snapshot(),
             _ => Value::Null,
         }
@@ -208,6 +217,28 @@ impl Record {
         row
     }
 
+    // The route may already have changed. Use only the policies captured by
+    // this connection and the path committed by its private access handshake.
+    fn project_compression(&self, row: &mut Value) {
+        let Activity::Traffic(progress, _) = &self.activity else { return };
+        if let Some(provider) = self.value.get("provider_compression") {
+            let access = &self.value["access_compression"];
+            let direct = progress.private_direct();
+            row["private_path"] = match direct {
+                Some(true) => "direct",
+                Some(false) => "relay",
+                None => "pending",
+            }.into();
+            if let Some(direct) = direct {
+                let policy = if direct { access } else { provider };
+                row["compression"] = policy.clone();
+                row["compression_enabled"] = (policy != "off").into();
+            }
+        } else if let Some(policy) = progress.compression() {
+            row["compression"] = json!(policy);
+        }
+    }
+
     // Render after releasing the registry lock. CLI and web share one view.
     fn render(&self) -> Value {
         let mut row = self.value.clone();
@@ -228,13 +259,20 @@ impl Record {
         if let Activity::NativeBackend(mapping) = &self.activity {
             row["backend"] = mapping.snapshot();
         }
+        if let Activity::NativeUdp(stats, backend) = &self.activity {
+            row["udp"] = stats.snapshot();
+            if let Some(mapping) = backend { row["backend"] = mapping.snapshot(); }
+        }
+        if let Activity::NativeWeb(status,backend) = &self.activity {
+            row["routes"] = status.snapshot();
+            if let Some(mapping)=backend {row["backend"]=mapping.snapshot();}
+        }
         if let Some(feedback) = &self.xtcp {
             row["xtcp_feedback"] = feedback.snapshot();
         }
         if let Activity::Pool(pool, _) = &self.activity {
-            let mut stats = pool.snapshot();
-            for key in ["pool_count", "pool_policy", "idle_work_connections", "prewarmed_connections", "on_demand_connections", "compression"] {
-                row[key] = stats[key].take();
+            if let Value::Object(stats) = pool.snapshot() {
+                row.as_object_mut().expect("session record").extend(stats);
             }
         }
         if let Activity::CompatSession(stats) = &self.activity {
@@ -251,6 +289,7 @@ impl Record {
             row["stale_work_connections"] = stats.stale.load(Ordering::Relaxed).into();
         }
         if let Activity::Traffic(progress, observation) = &self.activity {
+            self.project_compression(&mut row);
             if let Some(attempt) = &observation.attempt {
                 row["backend"] = backends::View::Connection(attempt.clone()).snapshot();
             }
@@ -293,10 +332,29 @@ pub enum ProxyType {
     Sudp,
     Tcpmux,
     Xtcp,
+    Ptcp,
+    Pudp,
+    Vnet,
+}
+
+impl From<rfrp_native::config::ServiceKind> for ProxyType {
+    fn from(kind: rfrp_native::config::ServiceKind) -> Self {
+        use rfrp_native::config::ServiceKind;
+        match kind {
+            ServiceKind::Tcp => Self::Tcp,
+            ServiceKind::Udp => Self::Udp,
+            ServiceKind::Http => Self::Http,
+            ServiceKind::Https => Self::Https,
+            ServiceKind::Tcpmux => Self::Tcpmux,
+            ServiceKind::Ptcp => Self::Ptcp,
+            ServiceKind::Pudp => Self::Pudp,
+            ServiceKind::Vnet => Self::Vnet,
+        }
+    }
 }
 
 impl ProxyType {
-    const ALL: [Self; 8] = [Self::Tcp, Self::Udp, Self::Http, Self::Https, Self::Stcp, Self::Sudp, Self::Tcpmux, Self::Xtcp];
+    const ALL: [Self; 11] = [Self::Tcp, Self::Udp, Self::Http, Self::Https, Self::Stcp, Self::Sudp, Self::Tcpmux, Self::Xtcp, Self::Ptcp, Self::Pudp, Self::Vnet];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -306,14 +364,22 @@ impl ProxyType {
             Self::Https => "https",
             Self::Stcp => "stcp",
             Self::Sudp => "sudp",
+            Self::Ptcp => "ptcp",
+            Self::Pudp => "pudp",
+            Self::Vnet => "vnet",
             Self::Tcpmux => "tcpmux",
             Self::Xtcp => "xtcp",
         }
     }
 
     pub fn parse(value: &str) -> Result<Self> {
+        Self::parse_filter(value).ok().filter(|ty| !matches!(ty, Self::Ptcp | Self::Pudp | Self::Vnet))
+            .context("unsupported frp proxy type (expected tcp, udp, http, https, stcp, sudp, tcpmux or xtcp)")
+    }
+
+    pub(crate) fn parse_filter(value: &str) -> Result<Self> {
         Self::ALL.into_iter().find(|ty| ty.as_str() == value)
-            .context("unsupported proxy type (expected tcp, udp, http, https, stcp, sudp, tcpmux or xtcp)")
+            .context("unsupported proxy type (expected tcp, udp, http, https, ptcp, pudp, vnet, stcp, sudp, tcpmux or xtcp)")
     }
 }
 
@@ -354,6 +420,7 @@ impl Default for State {
             plugins: Default::default(),
             certificates: Arc::default(),
             native_certificate: None,
+            sites: None,
             tls_rotation: None,
             port_usage: None,
         }
@@ -372,6 +439,20 @@ impl Drop for Guard {
         let mut registry = self.state.inner.lock().unwrap();
         let row = registry.records(self.kind).remove(&self.id);
         let Some(row) = row else { return };
+        if matches!(row.activity, Activity::Pool(..)) {
+            registry.native_sessions -= 1;
+        }
+        if row.value["transport_protocol"] == "ssh" {
+            if let Activity::Traffic(progress, _) = &row.activity {
+                let bytes = progress.snapshot();
+                registry.ssh_bytes[0] = registry.ssh_bytes[0].saturating_add(bytes.sent_plain);
+                registry.ssh_bytes[1] = registry.ssh_bytes[1].saturating_add(bytes.received_plain);
+            }
+        }
+        #[cfg(any(feature = "standalone", test))]
+        if let (Kind::Connection(kind), Some(usage)) = (self.kind, registry.usage.as_mut()) {
+            usage.close(kind, &row);
+        }
         registry.revisions.changed(self.kind);
         registry.index.update(self.kind, self.id, &row, false);
         let reason = self.disconnect_reason.or_else(|| {
@@ -444,6 +525,10 @@ impl State {
         self
     }
 
+    pub(crate) fn native_log(&self) -> &rfrp_native::diagnostics::Logger {
+        &self.native_log
+    }
+
     fn log_resource(&self, kind: Kind, id: u64, row: &Record, added: bool) {
         use rfrp_native::diagnostics::{Fields, Level};
         if !self.native_log.enabled() { return; }
@@ -493,6 +578,11 @@ impl State {
         self
     }
 
+    pub(crate) fn with_sites(mut self, sites: Option<crate::SiteCertificates>) -> Self {
+        self.sites = sites;
+        self
+    }
+
     // Resolve the currently serving leaf once per listener, outside the
     // session registry lock. Never open certificate files during a query.
     fn active_certificates(&self) -> [(&'static str, Option<Certificate>); 4] {
@@ -503,14 +593,15 @@ impl State {
             self.tls_rotation.as_ref().map(|r| r.certificate()).or(certs.transport)
         };
         [("transport", transport), ("web", certs.web), ("metrics", certs.metrics),
-         ("vhost", certs.vhost.as_ref().map(|listener| listener.certificate()))]
+         ("vhost", certs.vhost.as_ref().map(|listener| listener.certificate())
+            .or_else(|| self.sites.as_ref()?.earliest()))]
     }
 
     fn certificate_snapshot(&self) -> Value {
         let now = chrono::Utc::now().timestamp();
         let mut snapshot = json!({});
         for (role, cert) in self.active_certificates() {
-            if role == "vhost" && cert.is_none() { continue; }
+            if role == "vhost" && (cert.is_none() || self.sites.is_some()) { continue; }
             snapshot[role] = cert.map_or(Value::Null, |c| c.snapshot(now));
         }
         snapshot
@@ -533,7 +624,7 @@ impl State {
         metrics: Option<&rfrp_native::metrics::Listener>,
         vhost: Option<Arc<crate::vhost::termination::Listener>>,
     ) -> Self {
-        Self {
+        let state = Self {
             certificates: Arc::new(Certificates {
                 transport,
                 vhost,
@@ -541,11 +632,32 @@ impl State {
                 metrics: metrics.and_then(|m| m.certificate().cloned()),
             }),
             ..Self::default()
+        };
+        if web.is_some() {
+            state.inner.lock().unwrap().usage = Some(web::Usage::default());
         }
+        state
     }
 
     fn record(&self, kind: Kind, value: Value, client_id: Arc<str>, series: Option<u64>) -> Guard {
         self.record_with_activity(kind, value, client_id, series, Activity::None)
+    }
+
+    // Keep domain filters and live cursors in step with the published rules.
+    pub(crate) fn refresh_routes(&self) {
+        let mut registry = self.inner.lock().unwrap();
+        let registry = &mut *registry;
+        let mut touched = false;
+        for (&id, row) in &mut registry.proxies {
+            let Activity::NativeWeb(status,_) = &row.activity else {continue};
+            let hosts = json!(status.hosts());
+            if hosts != row.value["domains"] {
+                registry.index.replace_domains(id, &row.value["domains"], &hosts);
+                Arc::make_mut(row).value["domains"] = hosts;
+            }
+            touched = true;
+        }
+        if touched { registry.revisions.routes_changed(); }
     }
 
     fn record_with_activity(&self, kind: Kind, mut value: Value, client_id: Arc<str>,
@@ -558,6 +670,9 @@ impl State {
             value["type"] = json!(ty.as_str());
         }
         let mut r = self.inner.lock().unwrap();
+        if let Activity::NativeWeb(status,_) = &activity {
+            value["domains"] = json!(status.hosts());
+        }
         r.revisions.changed(kind);
         r.next_id += 1;
         let id = r.next_id;
@@ -583,14 +698,25 @@ impl State {
         // Capture the login owner while this registration is live. Do not
         // derive it from a dotted proxy name or resolve it again at teardown.
         let (login_id, user) = match kind {
-            Kind::Session => (Some(id), value["user"].as_str().map(Arc::<str>::from)),
-            _ => value["run_id"].as_str().and_then(|run| r.index.session(run))
-                .and_then(|login| r.sessions.get(&login))
-                .filter(|session| session.client_id == client_id)
-                .map(|session| (session.login_id, session.user.clone()))
-                .unwrap_or_default(),
+            Kind::Session => {
+                let user = value["user"].as_str().or_else(|| value.get("auth_method").map(|_| ""));
+                (Some(id), user.map(Arc::<str>::from))
+            }
+            _ => {
+                let session = value["run_id"].as_str().and_then(|run| r.index.session(run))
+                    .and_then(|login| r.sessions.get(&login))
+                    .filter(|session| session.client_id == client_id);
+                if let Some(session) = session.filter(|s| s.value.get("auth_method").is_some()) {
+                    value["auth_method"] = session.value["auth_method"].clone();
+                    value["user"] = session.value["user"].clone();
+                }
+                session.map(|s| (s.login_id, s.user.clone())).unwrap_or_default()
+            }
         };
         let row = Arc::new(Record { value, client_id, login_id, user, series, xtcp, activity });
+        if matches!(row.activity, Activity::Pool(..)) {
+            r.native_sessions += 1;
+        }
         r.index.update(kind, id, &row, true);
         r.events.record(kind, id, &row, true, None);
         r.records(kind).insert(id, row.clone());
@@ -667,6 +793,29 @@ impl State {
         guard
     }
 
+    pub(crate) fn ssh_mapping(&self,run:&str,client:&Arc<str>,binding:&rfrp_native::session::SshBinding,selector:u16) -> Guard {
+        let mut row=json!({"run_id":run,"name":binding.name(),"port":binding.port(),"ssh_port":selector,"transport_protocol":"ssh"});
+        if let Some(ip)=binding.bind_ip() { row["bind"]=ip.to_string().into(); }
+        let activity=if let Some((hosts,status))=binding.web() {
+            row["domains"]=json!(hosts);
+            Activity::NativeWeb(status,None)
+        } else { Activity::None };
+        self.record_with_activity(Kind::Proxy(binding.kind().into()),row,client.clone(),None,activity)
+    }
+
+    pub(crate) fn ssh_flow(&self,run:&str,client:&Arc<str>,binding:&rfrp_native::session::SshBinding,
+        request:&rfrp_native::session::SshRequest,progress:Arc<RelayProgress>) -> Guard {
+        let mut row=json!({"run_id":run,"proxy":binding.name(),"peer":request.peer(),"transport_protocol":"ssh"});
+        if let Some(visitor)=request.visitor(){row["visitor_client_id"]=visitor.into();}
+        if let Some(mode) = request.access_compression() {
+            row["private_path"] = "relay".into();
+            row["access_compression"] = json!(mode);
+            row["compression"] = json!(mode);
+            row["compression_enabled"] = mode.enabled().into();
+        }
+        self.record_with_activity(Kind::Connection(binding.kind().into()),row,client.clone(),None,Activity::Traffic(progress,Default::default()))
+    }
+
     pub fn mapping(&self, run_id:&str, client_id: &Arc<str>, name:&str, port:Option<u16>, kind:ProxyType, domains:&[String], locations:&[String], http_policy:Option<Value>, group:&str, metas:&Value, annotations:Option<BTreeMap<String, String>>, transport:Value, request:&Value, user:&str, meter:Option<&dashboard::TrafficMeter>)->Guard{
         let mut entry=json!({"run_id":run_id,"name":name,"port":port,"domains":domains,"locations":locations,"transport":transport});
         if kind == ProxyType::Tcpmux { entry["multiplexer"]=json!("httpconnect"); }
@@ -726,11 +875,14 @@ impl State {
 
     fn snapshot(&self, q: &Query, info: &Value) -> Result<Value> {
         q.validate()?;
-        ensure!(q.transport.is_none() || info["mode"] == "frp", "--transport requires frp mode");
-        ensure!(q.user.is_none() || info["mode"] == "frp", "--user requires frp mode");
+        ensure!(!q.native_compression || info["mode"] == "native", "--comp requires native mode");
         ensure!(q.local_name.is_none() || info["mode"] == "frp", "--local-name requires frp mode");
         if q.command == "certificates" {
-            return Ok(self.certificate_snapshot());
+            let mut snapshot = self.certificate_snapshot();
+            if let Some(sites) = &self.sites {
+                snapshot["sites"] = sites.snapshot()["sites"].take();
+            }
+            return Ok(snapshot);
         }
         if q.command == "plugins" {
             ensure!(info["mode"] == "frp", "plugins requires frp mode");
@@ -756,7 +908,6 @@ impl State {
             return Ok(page.registrations());
         }
         if q.command == "ssh-keys" {
-            ensure!(info["mode"] == "frp", "ssh-keys requires frp mode");
             let host = info["sshHostKey"].as_object().context("SSH gateway is disabled")?;
             let page = r.select(q);
             drop(r);
@@ -769,10 +920,9 @@ impl State {
             return Ok(page.keepalives());
         }
         if q.command == "heartbeats" {
-            ensure!(info["mode"] == "frp", "heartbeats requires frp mode");
             let page = r.select(q);
             drop(r);
-            return Ok(page.heartbeats());
+            return Ok(page.heartbeats(info["mode"] == "native"));
         }
         if q.command == "events" {
             let page = r.events.page(q);
@@ -788,6 +938,12 @@ impl State {
                 if self.native_log.enabled() { data["logging"] = self.native_log.snapshot(); }
                 if let Some(rotation) = &self.tls_rotation { rotation.add_info(&mut data); }
                 if let Some(listener) = &self.certificates.vhost { listener.add_info(&mut data); }
+                if let Some(sites) = &self.sites {
+                    let mut current = sites.snapshot();
+                    data["config"]["vhostTlsRevision"] = current["revision"].take();
+                    data["last_vhost_reload"] = current["lastReload"].take();
+                    data["certificates"]["sites"] = current["sites"].take();
+                }
                 data
             });
         }
@@ -798,6 +954,9 @@ impl State {
 
     fn status_locked(&self, info: &Value, r: &Registry) -> Value {
         let by_type: BTreeMap<_, _> = ProxyType::ALL.into_iter()
+            .filter(|ty| if info["mode"] == "native" {
+                !matches!(ty,ProxyType::Stcp|ProxyType::Sudp|ProxyType::Xtcp)
+            } else { !matches!(ty, ProxyType::Ptcp | ProxyType::Pudp | ProxyType::Vnet) })
             .map(|ty| (ty.as_str(), r.by_type[ty as usize])).collect();
         let mut counts = json!({"uptime_seconds": self.started.elapsed().as_secs(), "mode":info["mode"],
             "instance_id":self.instance.as_ref(), "sampled_at_unix_ms":live::now_ms(), "revisions":r.revisions,
@@ -809,6 +968,11 @@ impl State {
             counts["closed_work_traffic"] = self.closed_work.snapshot();
         }
         if info["mode"] == "native" {
+            counts["native_sessions_used"] = r.native_sessions.into();
+            counts["native_session_limit"] = PoolStats::SESSION_LIMIT.into();
+            if info.get("ssh").is_some() {
+                counts["ssh_traffic"]=json!({"sent_plain":r.ssh_bytes[0],"received_plain":r.ssh_bytes[1]});
+            }
             counts["native_traffic"] = json!({
                 "sent_plain": r.finished.sent_plain, "sent_framed": r.finished.sent_framed,
                 "received_plain": r.finished.received_plain, "received_framed": r.finished.received_framed
@@ -835,8 +999,11 @@ impl Query {
         if self.command == "keepalives" && record.keepalive().is_none() {
             return false;
         }
-        if matches!(self.command.as_str(), "heartbeats" | "registrations")
-            && !matches!(&record.activity, Activity::CompatSession(_)) {
+        if self.command == "heartbeats" && !matches!(&record.activity,
+            Activity::Pool(..) | Activity::CompatSession(_)) {
+            return false;
+        }
+        if self.command == "registrations" && !matches!(&record.activity, Activity::CompatSession(_)) {
             return false;
         }
         let value = &record.value;
@@ -861,6 +1028,13 @@ impl Query {
     }
 }
 
+// A sparse ACL can contain thousands of ranges. Keep session snapshots bounded.
+fn display_ports(row: &mut Value, ranges: &[String]) {
+    let end = ranges.len().min(64);
+    row["allow_ports"] = json!(&ranges[..end]);
+    row["allow_ports_truncated"] = (ranges.len() > end).into();
+}
+
 impl rfrp_native::session::Events for State {
     fn session(&self, run: &str, agent: &str) -> Box<dyn Send> {
         Box::new(State::session(self, run, agent))
@@ -872,8 +1046,31 @@ impl rfrp_native::session::Events for State {
 
     fn session_with_certificate(&self, run: &str, agent: &str, pool: Arc<PoolStats>,
                                 cert: Option<Certificate>) -> Box<dyn Send> {
-        Box::new(self.record_with_activity(Kind::Session, json!({"run_id":run}),
+        let entry = json!({"run_id":run, "transport_protocol":pool.protocol(), "transport_tls":pool.transport_tls(),
+                           "multiplexed":pool.multiplexed(), "wire_protocol":"native-v1"});
+        Box::new(self.record_with_activity(Kind::Session, entry,
             Arc::from(agent), None, Activity::Pool(pool, cert.map(Arc::new))))
+    }
+
+    fn session_with_account(&self, run: &str, agent: &str, pool: Arc<PoolStats>,
+                            cert: Option<Certificate>, user: Option<&str>, method: &str,
+                            allow_ports: &[String]) -> Box<dyn Send> {
+        let mut entry = json!({"run_id":run,"user":user,"auth_method":method,
+            "transport_protocol":pool.protocol(),"transport_tls":pool.transport_tls(),
+            "multiplexed":pool.multiplexed(),"wire_protocol":"native-v1"});
+        display_ports(&mut entry, allow_ports);
+        Box::new(self.record_with_activity(Kind::Session, entry,
+            Arc::from(agent), None, Activity::Pool(pool, cert.map(Arc::new))))
+    }
+
+    fn session_ports_changed(&self, run: &str, allow_ports: &[String]) {
+        let mut registry = self.inner.lock().unwrap();
+        if let Some(id) = registry.index.session(run) {
+            if let Some(session) = registry.sessions.get_mut(&id) {
+                display_ports(&mut Arc::make_mut(session).value, allow_ports);
+                registry.revisions.changed(Kind::Session);
+            }
+        }
     }
 
     fn proxy(&self, run: &str, name: &str, port: u16, compressed: bool) -> Box<dyn Send> {
@@ -881,12 +1078,64 @@ impl rfrp_native::session::Events for State {
             "compression_enabled":compressed}), self.native_client(run), None))
     }
 
-    fn proxy_compression_changed(&self, run: &str, name: &str, compressed: bool) {
+    fn private_proxy(&self, run: &str, name: &str, kind: rfrp_native::config::ServiceKind, compressed: bool) -> Box<dyn Send> {
+        Box::new(self.record(Kind::Proxy(kind.into()), json!({"run_id":run,"name":name,
+            "compression_enabled":compressed}), self.native_client(run),None))
+    }
+
+    fn private_connection_policy(&self, run:&str, name:&str, kind:rfrp_native::config::ServiceKind,
+        visitor:&str, peer:SocketAddr, provider:Compression, access:Compression,
+        progress:Arc<RelayProgress>, flow:Option<&str>) -> Box<dyn Send> {
+        let mut row=json!({"run_id":run,"proxy":name,"peer":peer,"visitor_client_id":visitor,
+            "provider_compression":provider, "access_compression":access,
+            "compression_enabled":provider.enabled()});
+        if let Some(id)=flow {row["flow_id"]=id.into();}
+        Box::new(self.record_with_activity(Kind::Connection(kind.into()),row,self.native_client(run),None,
+            Activity::Traffic(progress,Default::default())))
+    }
+
+    fn web_proxy(&self, run: &str, name: &str, port: u16, compressed: bool,
+                 kind:rfrp_native::config::ServiceKind, hosts:&[String], status:rfrp_native::session::RouteStatus,
+                 backend:Option<Arc<rfrp_native::session::BackendMapping>>) -> Box<dyn Send> {
+        Box::new(self.record_with_activity(Kind::Proxy(kind.into()), json!({
+            "run_id":run,"name":name,"port":port,"domains":hosts,
+            "compression_enabled":compressed
+        }), self.native_client(run),None,Activity::NativeWeb(status,backend)))
+    }
+
+    fn web_connection(&self, run:&str, name:&str, peer:SocketAddr, compressed:bool,
+                      progress:Arc<RelayProgress>, kind:rfrp_native::config::ServiceKind, flow:Option<&str>) -> Box<dyn Send> {
+        let mut row = json!({"run_id":run,"proxy":name,"peer":peer,"compression_enabled":compressed});
+        if let Some(id) = flow { row["flow_id"]=id.into(); }
+        Box::new(self.record_with_activity(Kind::Connection(kind.into()),row,self.native_client(run),None,
+            Activity::Traffic(progress, Default::default())))
+    }
+
+    fn udp_proxy(&self, run: &str, name: &str, port: u16, compressed: bool,
+                 stats: Arc<rfrp_native::codec::DatagramStats>,
+                 backend: Option<Arc<rfrp_native::session::BackendMapping>>) -> Box<dyn Send> {
+        Box::new(self.record_with_activity(Kind::Proxy(ProxyType::Udp), json!({"run_id":run,"name":name,"port":port,
+            "compression_enabled":compressed}), self.native_client(run), None, Activity::NativeUdp(stats,backend)))
+    }
+
+    fn udp_source(&self, run: &str, name: &str, peer: SocketAddr, compressed: bool,
+                  progress: Arc<RelayProgress>, flow: Option<&str>,
+                  backend: Option<rfrp_native::session::BackendObservation>) -> Box<dyn Send> {
+        let mut row = json!({"run_id":run,"proxy":name,"peer":peer,"compression_enabled":compressed});
+        if let Some(backend) = backend { row["backend"] = backend.snapshot("source"); }
+        if let Some(flow) = flow { row["flow_id"] = flow.into(); }
+        Box::new(self.record_with_activity(Kind::Connection(ProxyType::Udp), row,
+            self.native_client(run), None, Activity::Traffic(progress, Default::default())))
+    }
+
+    fn proxy_compression_policy(&self, run: &str, name: &str, policy: Compression) {
         let mut registry = self.inner.lock().unwrap();
         if let Some(id) = registry.index.native_mapping(&registry.proxies, run, name) {
             if let Some(row) = registry.proxies.get_mut(&id) {
-                Arc::make_mut(row).value["compression_enabled"] = compressed.into();
-                registry.revisions.changed(Kind::Proxy(ProxyType::Tcp));
+                let row = &mut Arc::make_mut(row).value;
+                row["compression"] = json!(policy);
+                row["compression_enabled"] = policy.enabled().into();
+                registry.revisions.routes_changed();
             }
         }
     }
@@ -941,6 +1190,8 @@ impl rfrp_native::session::Events for State {
 struct Query {
     command: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    native_compression: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     snapshot: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     cursor: Option<String>,
@@ -982,6 +1233,8 @@ struct Query {
 
 impl Query {
     fn validate(&self) -> Result<()> {
+        ensure!(!self.native_compression || matches!(self.command.as_str(), "proxies" | "connections"),
+                "--comp requires a mapping or connection query");
         if self.snapshot || self.cursor.is_some() {
             ensure!(matches!(self.command.as_str(), "clients" | "proxies" | "connections"),
                     "--snapshot and --cursor require clients, proxies or connections");
@@ -1010,11 +1263,11 @@ impl Query {
             ensure!(matches!(self.command.as_str(), "proxies" | "connections" | "events"),
                 "--type applies to proxies, connections and events");
             ensure!(self.transport.is_none(), "--type selects mapping events and cannot be combined with --transport");
-            ProxyType::parse(ty)?;
+            ProxyType::parse_filter(ty)?;
         }
         if self.user.is_some() {
-            ensure!(matches!(self.command.as_str(), "clients" | "registrations" | "ssh-keys" | "client-certificates" | "heartbeats" | "keepalives" | "proxies" | "connections" | "events"),
-                "--user applies to frp resources");
+            ensure!(matches!(self.command.as_str(), "users" | "clients" | "registrations" | "ssh-keys" | "client-certificates" | "heartbeats" | "keepalives" | "proxies" | "connections" | "events"),
+                "--user requires an account, client, mapping, connection or event query");
         }
         if let Some(client) = &self.client {
             ensure!(matches!(self.command.as_str(), "clients" | "registrations" | "ssh-keys" | "client-certificates" | "heartbeats" | "keepalives" | "proxies" | "connections" | "events"),
@@ -1053,7 +1306,7 @@ impl Query {
         ensure!(
             matches!(
                 self.command.as_str(),
-                "status" | "info" | "plugins" | "certificates" | "client-certificates" | "clients" | "registrations" | "ssh-keys" | "heartbeats" | "keepalives" | "proxies" | "connections" | "events"
+                "status" | "info" | "users" | "plugins" | "certificates" | "client-certificates" | "clients" | "registrations" | "ssh-keys" | "heartbeats" | "keepalives" | "proxies" | "connections" | "events"
             ),
             "unknown query"
         );
@@ -1068,10 +1321,92 @@ impl Query {
             "--proxy applies to connections"
         );
         ensure!(
-            self.after == 0 || !matches!(self.command.as_str(), "status" | "info" | "certificates"),
+            self.after == 0 || !matches!(self.command.as_str(), "users" | "status" | "info" | "certificates"),
             "--after requires a list"
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod account_tests {
+    use super::*;
+    use rfrp_native::session::Events;
+
+    #[test]
+    fn account_history_is_pinned_without_rewriting_native_service_names() {
+        let state = State::default();
+        let items = |command: &str, user: &str| state.snapshot(&Query {
+            command: command.to_owned(), user: Some(user.to_owned()), ..Default::default()
+        }, &json!({"mode":"native"})).unwrap()["items"].take();
+        let admin = state.session_with_account("admin-run","admin-host",Arc::default(),None,None,"token",&[]);
+        assert!(items("clients","")[0]["user"].is_null());
+        let office = state.session_with_account("run","laptop",Arc::default(),None,Some("office"),"mtls",&[]);
+        let mapping = Events::proxy(&state,"run","office.web",6000,false);
+        let ranges = (1..=65).map(|i| (2*i).to_string()).collect::<Vec<_>>();
+        state.session_ports_changed("run",&ranges);
+        let row = &items("clients","office")[0];
+        assert_eq!(row["allow_ports"].as_array().unwrap().len(),64);
+        assert_eq!(row["allow_ports_truncated"],true);
+        assert_eq!(items("proxies","office")[0]["auth_method"],"mtls");
+        drop(office);
+        drop(mapping);
+        drop(admin);
+        let events = items("events","office");
+        assert_eq!(events.as_array().unwrap().len(),4);
+        assert!(events.as_array().unwrap().iter().all(|e| e["auth_method"]=="mtls" && e["user"]=="office"
+            && e["client_id"]=="laptop" && e.get("local_name").is_none()));
+        assert_eq!(items("events","").as_array().unwrap().len(),2);
+    }
+}
+
+#[cfg(test)]
+mod compression_tests {
+    use super::*;
+    use rfrp_native::{config::ServiceKind, session::Events};
+
+    fn items(state: &State, command: &str) -> Value {
+        let q = Query { command: command.into(), native_compression: true, ..Default::default() };
+        assert!(state.snapshot(&q, &json!({"mode":"frp"})).is_err());
+        state.snapshot(&q, &json!({"mode":"native"})).unwrap()["items"].take()
+    }
+
+    #[test]
+    fn policies_are_isolated_by_session_and_pinned_per_connection() {
+        let state = State::default();
+        let _clients = [state.session("alpha", "a"), state.session("beta", "b")];
+        let _a = Events::proxy(&state, "alpha", "db", 6000, true);
+        let _b = Events::proxy(&state, "beta", "db", 6001, false);
+        state.proxy_compression_policy("alpha", "db", Compression::Auto);
+        state.proxy_compression_policy("beta", "db", Compression::Off);
+        let _flow = state.connection_with_progress("alpha", "db", "127.0.0.1:5000".parse().unwrap(),
+            true, Arc::new(RelayProgress::with_compression(Compression::Auto)));
+        state.proxy_compression_policy("alpha", "db", Compression::On);
+        let mappings = items(&state, "proxies");
+        assert_eq!(mappings[0]["compression"], "on");
+        assert_eq!(mappings[1]["compression"], "off");
+        assert_eq!(items(&state, "connections")[0]["compression"], "auto");
+    }
+
+    #[test]
+    fn private_policy_follows_committed_path() {
+        for direct in [false, true] {
+            let state = State::default();
+            let _client = state.session("provider", "a");
+            let _mapping = state.private_proxy("provider", "db", ServiceKind::Ptcp, true);
+            let progress = Arc::new(RelayProgress::default());
+            let _flow = state.private_connection_policy("provider", "db", ServiceKind::Ptcp,
+                "visitor", "127.0.0.1:5000".parse().unwrap(), Compression::On, Compression::Off,
+                progress.clone(), None);
+            assert_eq!(items(&state, "connections")[0]["private_path"], "pending");
+            progress.set_private_direct(direct);
+            let row = &items(&state, "connections")[0];
+            assert_eq!(row["private_path"], if direct { "direct" } else { "relay" });
+            assert_eq!(row["compression"], if direct { "off" } else { "on" });
+            assert_eq!(row["compression_enabled"], !direct);
+            assert_eq!(row["access_compression"], "off");
+            assert_eq!(row["provider_compression"], "on");
+        }
     }
 }
 
@@ -1131,15 +1466,27 @@ mod ipc {
     enum GrantRequest {
         ReloadGrants {},
         PreviewGrants {},
-        ReloadPool {},
-        PreviewPool {},
-        ApplyPoolPreview {
+        ReloadUsers {},
+        PreviewUsers {},
+        ApplyUsersPreview {
             #[serde(rename = "previewId")]
             preview_id: String,
         },
-        ReloadCompression {},
-        PreviewCompression {},
-        ApplyCompressionPreview {
+        ReloadRoutes {},
+        PreviewRoutes {},
+        ApplyRoutesPreview {
+            #[serde(rename = "previewId")]
+            preview_id: String,
+        },
+        ReloadPrivate {},
+        PreviewPrivate {},
+        ApplyPrivatePreview {
+            #[serde(rename = "previewId")]
+            preview_id: String,
+        },
+        ReloadPool {},
+        PreviewPool {},
+        ApplyPoolPreview {
             #[serde(rename = "previewId")]
             preview_id: String,
         },
@@ -1170,38 +1517,91 @@ mod ipc {
     const NO_TLS_PREVIEW: &str = "TLS preview unavailable. No changes were requested";
     const UNKNOWN_VHOST: &str = "vhost reload result unknown. Check vhostTlsRevision and last_vhost_reload with 'rfrps info -j'";
     const NO_VHOST_PREVIEW: &str = "vhost preview unavailable. No changes were requested";
-    const UNKNOWN_COMPRESSION: &str = "compression result unknown. Check compressionRevision and last_compression_reload with 'rfrps info -j'";
-    const NO_COMPRESSION_PREVIEW: &str = "compression preview unavailable. No changes were requested";
     const UNKNOWN_POOL: &str = "pool result unknown. Check poolRevision and last_pool_reload with 'rfrps info -j'";
     const NO_POOL_PREVIEW: &str = "pool preview unavailable. No changes were requested";
 
-    fn validate_policy_reply(response: &Value, preview: bool, expected: Option<&str>, pool: bool) -> Result<()> {
+    const UNKNOWN_ROUTES: &str = "route result unknown. Check routesRevision with 'rfrps info -j'";
+    const UNKNOWN_USERS: &str = "user reload result unknown. Check usersRevision with 'rfrps info -j'";
+    const NO_USERS_PREVIEW: &str = "user preview unavailable. No changes were requested";
+    const NO_ROUTES_PREVIEW: &str = "route preview unavailable. No changes were requested";
+    const UNKNOWN_PRIVATE: &str = "private rule update result unknown. Check privateRevision with 'rfrps info -j'";
+    const NO_PRIVATE_PREVIEW: &str = "private rule preview unavailable. No changes were requested";
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Policy { Pool, Private, Routes, Users }
+
+    impl Policy {
+        fn name(self) -> &'static str {
+            match self {
+                Self::Pool => "pool",
+                Self::Routes => "routes",
+                Self::Users => "users",
+                Self::Private => "private",
+            }
+        }
+    }
+
+    const IPC_RESPONSE_LIMIT: usize = 16 * 1024 * 1024;
+
+    fn account_ports(item: &Value) -> String {
+        let mut ports = item["allow_ports"].as_array().filter(|rows| !rows.is_empty())
+            .map_or_else(|| "-".to_owned(), |rows| rows.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(","));
+        if item["allow_ports_truncated"] == true { ports.push_str(",… (truncated)"); }
+        ports
+    }
+
+    fn validate_policy_reply(response: &Value, preview: bool, expected: Option<&str>, scope: Policy) -> Result<()> {
         let d = &response["data"];
-        let policy = |v: &Value| matches!(v.as_str(), Some("auto" | "on" | "off"));
         let marker = if preview {
             d["dryRun"] == true && d["previewId"].as_str().is_some_and(crate::cli::valid_preview_id)
                 && d.get("appliedPreviewId").is_none()
         } else {
-            d.get("dryRun").is_none() && d.get("previewId").is_none() && d["retiredSessions"] == 0
+            d.get("dryRun").is_none() && d.get("previewId").is_none() && (matches!(scope, Policy::Private | Policy::Routes | Policy::Users) || d["retiredSessions"] == 0)
                 && match expected {
                     Some(id) => d["appliedPreviewId"].as_str() == Some(id),
                     None => d.get("appliedPreviewId").is_none(),
                 }
         };
-        if pool {
-            let valid = |v: &Value| v.as_u64().is_some_and(|n| n <= 16);
-            ensure!(marker && response["schema_version"] == 1 && d["scope"] == "pool"
-                && d["revision"].is_u64() && d["sessions"].is_u64() && d["affectedSessions"].is_u64()
-                && d["previousTarget"].is_u64() && d["target"].is_u64()
-                && valid(&d["previous"]) && valid(&d["limit"]) && d["changed"] == (d["previous"] != d["limit"]),
-                "{}", if preview { NO_POOL_PREVIEW } else { UNKNOWN_POOL });
+        if scope == Policy::Users {
+            ensure!(marker && response["schema_version"] == 1 && d["scope"] == "users"
+                && d["revision"].is_u64() && d["changed"].is_boolean()
+                && ["enabled","disabled","retiredSessions"].iter().all(|key|d[*key].is_u64())
+                && d["changes"].as_array().is_some_and(|rows| rows.iter().all(|r|
+                    matches!(r["action"].as_str(), Some("add" | "remove" | "rotate" | "disable" | "enable" | "update"
+                        | "renewal" | "clear_renewal"))
+                    && r.get("user").is_some_and(|u| u.is_null() || u.as_str().is_some_and(rfrp_native::scram::valid_name))
+                    && r["retiredSessions"].is_u64())),
+                "{}", if preview { NO_USERS_PREVIEW } else { UNKNOWN_USERS });
             return Ok(());
         }
-        ensure!(marker && response["schema_version"] == 1 && d["scope"] == "compression"
-                && d["revision"].is_u64() && d["sessions"].is_u64() && d["affectedServices"].is_u64()
-                && policy(&d["previous"]) && policy(&d["compression"])
-                && d["changed"] == (d["previous"] != d["compression"]),
-                "{}", if preview { NO_COMPRESSION_PREVIEW } else { UNKNOWN_COMPRESSION });
+        if scope == Policy::Routes {
+            ensure!(marker && response["schema_version"] == 1 && d["scope"] == "routes"
+                && d["revision"].is_u64() && d["changed"].is_boolean() && d["changesTruncated"].is_boolean()
+                && ["previous","rules","added","removed","modified"].iter().all(|key|d[*key].is_u64())
+                && d["changes"].as_array().is_some_and(|rows| rows.len()<=64 && rows.iter().all(|r|
+                    matches!(r["action"].as_str(),Some("add"|"remove"|"modify"))
+                    && r["port"].is_u64() && r["host"].is_string() && r["members"].is_array())),
+                "{}", if preview { NO_ROUTES_PREVIEW } else { UNKNOWN_ROUTES });
+            return Ok(());
+        }
+        if scope == Policy::Private {
+            ensure!(marker && response["schema_version"] == 1 && d["scope"] == "private"
+                && d["revision"].is_u64() && d["changed"].is_boolean() && d["changesTruncated"].is_boolean()
+                && ["previous","rules","added","removed","modified","affectedConnections"].iter().all(|key|d[*key].is_u64())
+                && d["changes"].as_array().is_some_and(|rows|rows.len()<=64 && rows.iter().all(|row|
+                    matches!(row["action"].as_str(),Some("add"|"remove"|"modify"))
+                    && matches!(row["type"].as_str(),Some("ptcp"|"pudp"|"vnet"))
+                    && row["provider"].is_string() && row["service"].is_string()
+                    && row["revoke"].is_array() && row["allow"].is_array())),
+                "{}",if preview { NO_PRIVATE_PREVIEW } else { UNKNOWN_PRIVATE });
+            return Ok(());
+        }
+        let valid = |v: &Value| v.as_u64().is_some_and(|n| n <= 16);
+        ensure!(marker && response["schema_version"] == 1 && d["scope"] == "pool"
+            && d["revision"].is_u64() && d["sessions"].is_u64() && d["affectedSessions"].is_u64()
+            && d["previousTarget"].is_u64() && d["target"].is_u64()
+            && valid(&d["previous"]) && valid(&d["limit"]) && d["changed"] == (d["previous"] != d["limit"]),
+            "{}", if preview { NO_POOL_PREVIEW } else { UNKNOWN_POOL });
         Ok(())
     }
 
@@ -1216,9 +1616,20 @@ mod ipc {
                 None => d.get("appliedPreviewId").is_none(),
             }
         };
-        ensure!(marker && response["schema_version"] == 1 && d["scope"] == "vhost"
-                && d["revision"].is_u64() && d["changed"].is_boolean()
-                && digest(&d["certificate"]["sha256"]) && digest(&d["previousSha256"]),
+        let valid = match d["scope"].as_str() {
+            Some("vhost") => digest(&d["certificate"]["sha256"]) && digest(&d["previousSha256"]),
+            Some("sites") => d["sites"].as_u64().is_some_and(|n| (1..=1024).contains(&n)
+                && d["changes"].as_array().is_some_and(|rows| rows.len() <= n as usize
+                    && d["changed"] == !rows.is_empty() && rows.iter().all(|row|
+                        row["port"].as_u64().is_some_and(|p| (1..=65535).contains(&p))
+                        && ((row["type"]=="https" && row["host"].is_string()) ||
+                            (row["type"]=="tcpmux" && row["host"].is_null()))
+                        && ["sha256","previousSha256","chainSha256","previousChainSha256"]
+                            .iter().all(|key| digest(&row[*key]))))),
+            _ => false,
+        };
+        ensure!(marker && response["schema_version"] == 1 && valid
+                && d["revision"].is_u64() && d["changed"].is_boolean(),
                 "{}", if preview { NO_VHOST_PREVIEW } else { UNKNOWN_VHOST });
         Ok(())
     }
@@ -1357,64 +1768,66 @@ mod ipc {
         deadline: &mut tokio::time::Instant,
     ) -> Result<Value> {
         let intent: Intent = serde_json::from_slice(request).context("invalid management request")?;
-        if matches!(intent.command.as_str(), "reload_pool" | "preview_pool" | "apply_pool_preview") {
+        if matches!(intent.command.as_str(), "reload_pool" | "preview_pool" | "apply_pool_preview"
+            | "reload_users" | "preview_users" | "apply_users_preview"
+            | "reload_routes" | "preview_routes" | "apply_routes_preview"
+            | "reload_private" | "preview_private" | "apply_private_preview") {
             let action = serde_json::from_slice::<GrantRequest>(request)
-                .map_err(|_| anyhow::anyhow!("reload pool takes no filters or payload"))?;
-            let (preview, expected) = match action {
-                GrantRequest::ApplyPoolPreview { preview_id } => {
-                    ensure!(crate::cli::valid_preview_id(&preview_id), "invalid pool preview ID");
-                    (false, Some(preview_id))
-                }
-                GrantRequest::PreviewPool {} => (true, None),
-                GrantRequest::ReloadPool {} => (false, None),
-                _ => bail!("invalid pool request"),
+                .map_err(|_| anyhow::anyhow!("policy reload takes no filters or payload"))?;
+            let (scope, preview, expected) = match action {
+                GrantRequest::ApplyUsersPreview { preview_id } => (Policy::Users, false, Some(preview_id)),
+                GrantRequest::PreviewUsers {} => (Policy::Users, true, None),
+                GrantRequest::ReloadUsers {} => (Policy::Users, false, None),
+                GrantRequest::ApplyPoolPreview { preview_id } => (Policy::Pool, false, Some(preview_id)),
+                GrantRequest::PreviewPool {} => (Policy::Pool, true, None),
+                GrantRequest::ReloadPool {} => (Policy::Pool, false, None),
+                GrantRequest::ApplyRoutesPreview { preview_id } => (Policy::Routes, false, Some(preview_id)),
+                GrantRequest::ApplyPrivatePreview { preview_id } => (Policy::Private, false, Some(preview_id)),
+                GrantRequest::PreviewRoutes {} => (Policy::Routes, true, None),
+                GrantRequest::PreviewPrivate {} => (Policy::Private, true, None),
+                GrantRequest::ReloadRoutes {} => (Policy::Routes, false, None),
+                GrantRequest::ReloadPrivate {} => (Policy::Private, false, None),
+                _ => bail!("invalid policy reload request"),
             };
+            let name = scope.name();
+            ensure!(expected.as_deref().is_none_or(crate::cli::valid_preview_id), "invalid {name} preview ID");
             let native = reloader.filter(|_| info["mode"] == "native")
-                .context("reload pool requires native mode")?;
+                .with_context(||format!("reload {name} requires native mode"))?;
             *deadline += RELOAD_TIMEOUT;
+            let (event, unknown) = match scope {
+                Policy::Users => ("users_reload", if preview { NO_USERS_PREVIEW } else { UNKNOWN_USERS }),
+                Policy::Pool => ("pool_reload", if preview { NO_POOL_PREVIEW } else { UNKNOWN_POOL }),
+                Policy::Routes => ("routes_reload", if preview { NO_ROUTES_PREVIEW } else { UNKNOWN_ROUTES }),
+                Policy::Private => ("private_reload", if preview { NO_PRIVATE_PREVIEW } else { UNKNOWN_PRIVATE }),
+            };
+            let state = state.clone();
             let task = tokio::spawn(async move {
-                let result = native.grants.reload_pool(preview, expected.as_deref()).await;
+                let expected = expected.as_deref();
+                let result = match scope {
+                    Policy::Users => native.grants.reload_users(preview, expected).await,
+                    Policy::Pool => native.grants.reload_pool(preview, expected).await,
+                    Policy::Routes => native.grants.reload_routes(preview, expected).await,
+                    Policy::Private => native.grants.reload_private(preview, expected).await,
+                };
                 if !preview {
-                    native.reload_event("pool_reload", &result);
+                    if scope == Policy::Routes && result.as_ref().is_ok_and(|d| d["changed"]==true) {
+                        state.refresh_routes();
+                    }
+                    native.reload_event(event, &result);
                     match &result {
-                        Ok(d) => native.log.info(format_args!("native pool revision={} limit={} sessions={}",
-                            d["revision"], d["limit"], d["sessions"])),
-                        Err(_) => native.log.warn(format_args!("native pool reload rejected or incomplete")),
+                        Ok(d) if scope==Policy::Users => native.log.info(format_args!("native users revision={} enabled={} disabled={} retired={}",
+                            d["revision"],d["enabled"],d["disabled"],d["retiredSessions"])),
+                        Ok(d) if scope==Policy::Pool => native.log.info(format_args!("native pool revision={} limit={} sessions={}",
+                            d["revision"],d["limit"],d["sessions"])),
+                        Ok(d) if scope==Policy::Routes => native.log.info(format_args!("native routes revision={} rules={} changed={}",
+                            d["revision"],d["rules"],d["changed"])),
+                        Ok(d) => native.log.info(format_args!("native private revision={} rules={} affected={}",
+                            d["revision"],d["rules"],d["affectedConnections"])),
+                        Err(_) => native.log.warn(format_args!("native {name} reload rejected or incomplete")),
                     }
                 }
                 result
             });
-            let unknown = if preview { NO_POOL_PREVIEW } else { UNKNOWN_POOL };
-            return tokio::time::timeout(RELOAD_TIMEOUT, task).await.context(unknown)?.context(unknown)?;
-        }
-        if matches!(intent.command.as_str(), "reload_compression" | "preview_compression" | "apply_compression_preview") {
-            let action = serde_json::from_slice::<GrantRequest>(request)
-                .map_err(|_| anyhow::anyhow!("reload compression takes no filters or payload"))?;
-            let (preview, expected) = match action {
-                GrantRequest::ApplyCompressionPreview { preview_id } => {
-                    ensure!(crate::cli::valid_preview_id(&preview_id), "invalid compression preview ID");
-                    (false, Some(preview_id))
-                }
-                GrantRequest::PreviewCompression {} => (true, None),
-                GrantRequest::ReloadCompression {} => (false, None),
-                _ => bail!("invalid compression request"),
-            };
-            let native = reloader.filter(|_| info["mode"] == "native")
-                .context("reload compression requires native mode")?;
-            *deadline += RELOAD_TIMEOUT;
-            let task = tokio::spawn(async move {
-                let result = native.grants.reload_compression(preview, expected.as_deref()).await;
-                if !preview {
-                    native.reload_event("compression_reload", &result);
-                    match &result {
-                        Ok(data) => native.log.info(format_args!("native compression revision={} changed={} sessions={}",
-                                data["revision"], data["changed"], data["sessions"])),
-                        Err(_) => native.log.warn(format_args!("native compression reload rejected or incomplete")),
-                    }
-                }
-                result
-            });
-            let unknown = if preview { NO_COMPRESSION_PREVIEW } else { UNKNOWN_COMPRESSION };
             return tokio::time::timeout(RELOAD_TIMEOUT, task).await.context(unknown)?.context(unknown)?;
         }
         if matches!(intent.command.as_str(), "reload_vhost" | "preview_vhost" | "apply_vhost_preview") {
@@ -1429,10 +1842,24 @@ mod ipc {
                 GrantRequest::ReloadVhost {} => (false, None),
                 _ => bail!("invalid vhost request"),
             };
-            let listener = state.certificates.vhost.clone()
-                .context("reload vhost requires rfrpVhostTLS at frp gateway startup")?;
             *deadline += RELOAD_TIMEOUT;
-            let task = tokio::spawn(listener.rotate(preview, expected));
+            let task = if info["mode"] == "native" {
+                let sites = state.sites.clone().context(
+                    "reload vhost requires a native HTTPS or TCPMUX route with cert_file and key_file at startup")?;
+                tokio::spawn(async move {
+                    let result = if preview { sites.preview().await }
+                        else if let Some(id) = expected { sites.apply(&id).await }
+                        else { sites.reload().await };
+                    if !preview {
+                        if let Some(handler) = reloader { handler.reload_event("vhost_reload", &result); }
+                    }
+                    result
+                })
+            } else {
+                let listener = state.certificates.vhost.clone()
+                    .context("reload vhost requires rfrpVhostTLS at frp gateway startup")?;
+                tokio::spawn(listener.rotate(preview, expected))
+            };
             let unknown = if preview { NO_VHOST_PREVIEW } else { UNKNOWN_VHOST };
             return tokio::time::timeout(RELOAD_TIMEOUT, task).await.context(unknown)?.context(unknown)?;
         }
@@ -1487,19 +1914,34 @@ mod ipc {
         }
 
         let q: Query = serde_json::from_slice(request)?;
+        if q.command == "users" {
+            q.validate()?;
+            let mut data = reloader.filter(|_| info["mode"] == "native")
+                .and_then(|r| r.grants.users()).context("users requires native account authentication")?;
+            if let Some(name) = &q.user {
+                data["items"].as_array_mut().context("missing account list")?
+                    .retain(|row| row["user"].as_str().unwrap_or_default() == name);
+            }
+            return Ok(data);
+        }
         let mut data = state.snapshot(&q, info)?;
         if let Some(reloader) = reloader {
             if q.command == "info" {
                 let (revision, count, last) = reloader.grants.reload_status();
                 data["config"]["grantsRevision"] = revision.into();
+                let (routes_revision, shared) = reloader.grants.route_summary();
+                data["config"]["routesRevision"] = routes_revision.into();
+                data["config"]["sharedRoutes"] = shared.into();
+                if let Some((revision, enabled, blocked)) = reloader.grants.user_summary() {
+                    data["config"]["usersRevision"] = revision.into();
+                    data["config"]["usersEnabled"] = enabled.into();
+                    data["config"]["usersDisabled"] = blocked.into();
+                }
+                let (policy, rules) = reloader.grants.private_summary();
+                data["config"]["privateRevision"] = policy.into();
+                data["config"]["privateRules"] = rules.into();
                 data["config"]["authorizedAgents"] = count.into();
                 data["last_grants_reload"] = last;
-                let current = reloader.grants.compression_status();
-                data["config"]["compression"] = current["compression"].clone();
-                data["config"]["compressionRevision"] = current["revision"].clone();
-                data["compression_reload"] = json!({"eligibleSessions":current["eligibleSessions"],
-                                                     "sessions":current["sessions"]});
-                data["last_compression_reload"] = current["lastReload"].clone();
                 let pool = reloader.grants.pool_status();
                 data["config"]["poolCount"] = pool["limit"].clone();
                 data["config"]["poolRevision"] = pool["revision"].clone();
@@ -1576,7 +2018,6 @@ mod ipc {
         // Each table projects the same session records and shares their cursor.
         let show_pool = command == "pools";
         let mut pool_details = false;
-        let mut show_compression = false;
         let client_list = command == "clients";
         let mut show_waits = false;
         let mut show_backend = false;
@@ -1598,20 +2039,26 @@ mod ipc {
         let mut all_clients = false;
         let tls = matches!(command, "preview_tls" | "apply_tls_preview" | "reload_tls");
         let vhost = matches!(command, "reload_vhost" | "preview_vhost" | "apply_vhost_preview");
-        let compression = matches!(command, "preview_compression" | "apply_compression_preview" | "reload_compression");
         let pool = matches!(command, "preview_pool" | "apply_pool_preview" | "reload_pool");
-        let preview = matches!(command, "preview_grants" | "preview_tls" | "preview_vhost" | "preview_compression" | "preview_pool");
-        let expected = if matches!(command, "apply_grants_preview" | "apply_tls_preview" | "apply_vhost_preview" | "apply_compression_preview" | "apply_pool_preview") {
+        let routes = matches!(command, "preview_routes" | "apply_routes_preview" | "reload_routes");
+        let users = matches!(command, "preview_users" | "apply_users_preview" | "reload_users");
+        let private = matches!(command, "preview_private" | "apply_private_preview" | "reload_private");
+        let preview = matches!(command, "preview_grants" | "preview_users" | "preview_tls" | "preview_vhost" | "preview_routes" | "preview_private" | "preview_pool");
+        let expected = if matches!(command, "apply_grants_preview" | "apply_users_preview" | "apply_tls_preview" | "apply_vhost_preview" | "apply_routes_preview" | "apply_private_preview" | "apply_pool_preview") {
             Some(args.next().map(String::as_str).filter(|s| crate::cli::valid_preview_id(s))
-                .context(if pool { "invalid pool preview ID" } else if compression { "invalid compression preview ID" } else if vhost { "invalid vhost preview ID" }
+                .context(if users { "invalid user preview ID" } else if routes { "invalid route preview ID" } else if private { "invalid private preview ID" } else if pool { "invalid pool preview ID" } else if vhost { "invalid vhost preview ID" }
                          else if tls { "invalid TLS preview ID" } else { "invalid grant preview ID" })?)
         } else { None };
-        let reload = pool || compression || vhost || tls || command == "reload_grants" || preview || expected.is_some();
+        let reload = users || routes || private || pool || vhost || tls || command == "reload_grants" || preview || expected.is_some();
         let failure = match (tls, preview) {
+            (_, true) if users => NO_USERS_PREVIEW,
+            (_, false) if users => UNKNOWN_USERS,
+            (_, true) if routes => NO_ROUTES_PREVIEW,
+            (_, true) if private => NO_PRIVATE_PREVIEW,
+            (_, false) if routes => UNKNOWN_ROUTES,
+            (_, false) if private => UNKNOWN_PRIVATE,
             (_, true) if pool => NO_POOL_PREVIEW,
             (_, false) if pool => UNKNOWN_POOL,
-            (_, true) if compression => NO_COMPRESSION_PREVIEW,
-            (_, false) if compression => UNKNOWN_COMPRESSION,
             (_, true) if vhost => NO_VHOST_PREVIEW,
             (_, false) if vhost => UNKNOWN_VHOST,
             (true, true) => NO_TLS_PREVIEW,
@@ -1633,7 +2080,9 @@ mod ipc {
                     "--admin-socket" => ensure!(!socket_seen, "duplicate --admin-socket"),
                     _ if tls => bail!("unexpected reload tls option. Try 'rfrps help reload tls'"),
                     _ if vhost => bail!("unexpected reload vhost option. Try 'rfrps help reload vhost'"),
-                    _ if compression => bail!("unexpected reload compression option. Try 'rfrps help reload comp'"),
+                    _ if users => bail!("unexpected user reload option. Try 'rfrps help reload users'"),
+                    _ if routes => bail!("unexpected routes reload option. Try 'rfrps help reload routes'"),
+                    _ if private => bail!("unexpected private reload option. Try 'rfrps help reload private'"),
                     _ if pool => bail!("unexpected reload pool option. Try 'rfrps help reload pool'"),
                     _ => bail!("unexpected reload grants option. Try 'rfrps help reload grants'"),
                 }
@@ -1648,9 +2097,9 @@ mod ipc {
                     ensure!(!show_backend, "duplicate --backend");
                     show_backend = true;
                 }
-                "--comp" | "--compression" if client_list => {
-                    ensure!(!show_compression, "duplicate --comp");
-                    show_compression = true;
+                "--comp" | "--compression" if client_list || (!show_udp && matches!(command, "proxies" | "connections")) => {
+                    ensure!(!q.native_compression, "duplicate --comp");
+                    q.native_compression = true;
                 }
                 "-w" | "--wait" if show_pool => {
                     ensure!(!pool_details, "choose either --details or --wait");
@@ -1810,6 +2259,10 @@ mod ipc {
                 "--group" if q.group.is_none() => {
                     q.group = Some(args.next().context("missing group name")?.clone());
                 }
+                value if command == "users" && !value.starts_with('-') => {
+                    ensure!(q.user.is_none(), "duplicate account");
+                    q.user = Some(value.to_owned());
+                }
                 value if !value.starts_with('-') && matches!(command, "clients" | "registrations" | "ssh-keys" | "certificates" | "heartbeats" | "keepalives" | "events") => {
                     ensure!(q.client.is_none(), "duplicate client ID");
                     q.client = Some(value.to_owned());
@@ -1834,6 +2287,12 @@ mod ipc {
                 _ => bail!("unknown query option {arg}"),
             }
         }
+        // client NAME --comp is a filtered mapping list, including mapping cursors.
+        let command = if client_list && q.native_compression {
+            ensure!(q.transport.is_none(), "--comp lists mappings and cannot filter by client transport");
+            q.command = "proxies".to_owned();
+            "proxies"
+        } else { command };
         ensure!(!(cursor_seen && (q.snapshot || q.cursor.is_some())),
                 "--after cannot be combined with --snapshot or --cursor");
         if command == "certificates" {
@@ -1846,12 +2305,18 @@ mod ipc {
         }
         let request = if reload {
             let action = match expected {
+                Some(id) if users => GrantRequest::ApplyUsersPreview { preview_id: id.to_owned() },
+                None if users && preview => GrantRequest::PreviewUsers {},
+                None if users => GrantRequest::ReloadUsers {},
+                Some(id) if routes => GrantRequest::ApplyRoutesPreview { preview_id: id.to_owned() },
+                Some(id) if private => GrantRequest::ApplyPrivatePreview { preview_id: id.to_owned() },
+                None if routes && preview => GrantRequest::PreviewRoutes {},
+                None if private && preview => GrantRequest::PreviewPrivate {},
+                None if routes => GrantRequest::ReloadRoutes {},
+                None if private => GrantRequest::ReloadPrivate {},
                 Some(id) if pool => GrantRequest::ApplyPoolPreview { preview_id: id.to_owned() },
                 None if pool && preview => GrantRequest::PreviewPool {},
                 None if pool => GrantRequest::ReloadPool {},
-                Some(id) if compression => GrantRequest::ApplyCompressionPreview { preview_id: id.to_owned() },
-                None if compression && preview => GrantRequest::PreviewCompression {},
-                None if compression => GrantRequest::ReloadCompression {},
                 Some(id) if vhost => GrantRequest::ApplyVhostPreview { preview_id: id.to_owned() },
                 None if vhost && preview => GrantRequest::PreviewVhost {},
                 None if vhost => GrantRequest::ReloadVhost {},
@@ -1872,7 +2337,7 @@ mod ipc {
             let mut stream = local::connect(&path).await?;
             let result: Result<Value> = async {
                 send(&mut stream, &request).await?;
-                Ok(serde_json::from_slice(&receive(&mut stream, 16 * 1024 * 1024).await?)?)
+                Ok(serde_json::from_slice(&receive(&mut stream, IPC_RESPONSE_LIMIT).await?)?)
             }.await;
             if reload { result.context(failure) } else { result }
         }).await;
@@ -1898,13 +2363,6 @@ mod ipc {
                 row["type"] == "udp" && row["udp"]["dropped_packets"].is_u64())),
                 "gateway does not report UDP source usage");
         }
-        if show_compression {
-            let page = &response["data"];
-            ensure!(page.get("port_limit").is_none() && page["items"].as_array().is_some_and(|rows|
-                rows.iter().all(|r| r["compression"]["dynamic"].is_boolean()
-                    && r["compression"]["revision"].is_u64())),
-                "client --comp requires a native gateway with compression status");
-        }
         if pool_details {
             ensure!(response["data"]["items"].as_array().is_some_and(|rows| rows.iter().all(|row|
                 row["transport_protocol"] == "ssh" || row["pool_policy"]["limit"].is_u64())),
@@ -1912,28 +2370,34 @@ mod ipc {
         }
         if show_waits {
             let page = &response["data"];
-            ensure!(page.get("port_limit").is_some(), "pool --wait requires frp mode");
+            ensure!(page.get("port_limit").is_some() || page["native_session_limit"].is_u64(),
+                "gateway does not report work wait counters");
             ensure!(page["items"].as_array().is_some_and(|rows| rows.iter().all(|row|
                 row["transport_protocol"] == "ssh" || row["pending_work_requests"].is_u64())),
                 "gateway does not report work wait counters");
         }
         if show_quota {
             let page = &response["data"];
-            ensure!(page.get("port_limit").is_some(), "quotas requires frp mode");
-            ensure!(page["proxy_limit"].is_u64() && page["gateway_proxy_limit"].is_u64()
-                && page["gateway_proxies_used"].is_u64()
-                && page["items"].as_array().is_some_and(|rows| rows.iter().all(|r| r["proxies_used"].is_u64())),
-                "gateway does not report proxy quotas");
+            if page["native_session_limit"].is_u64() {
+                ensure!(page["native_sessions_used"].is_u64() && page["service_limit"].is_u64()
+                    && page["items"].as_array().is_some_and(|rows| rows.iter().all(|r|
+                        r["transport_protocol"] == "ssh" || r["registered_services"].is_u64())),
+                    "gateway does not report native session usage");
+            } else {
+                ensure!(page["proxy_limit"].is_u64() && page["gateway_proxy_limit"].is_u64()
+                    && page["gateway_proxies_used"].is_u64()
+                    && page["items"].as_array().is_some_and(|rows| rows.iter().all(|r| r["proxies_used"].is_u64())),
+                    "gateway does not report proxy quotas");
+            }
         }
         if show_transport {
-            // All frp client lists include port_limit, even when unlimited.
-            ensure!(response["data"].get("port_limit").is_some(), "transports requires frp mode");
             ensure!(response["data"]["items"].as_array().is_some_and(|rows|
                 rows.iter().all(|row| row["transport_protocol"].is_string())),
                 "gateway does not report control transports");
         }
-        if compression || pool {
-            validate_policy_reply(&response, preview, expected, pool)?;
+        if pool || private || routes || users {
+            let scope = if users { Policy::Users } else if routes { Policy::Routes } else if private { Policy::Private } else { Policy::Pool };
+            validate_policy_reply(&response, preview, expected, scope)?;
         } else if vhost {
             validate_vhost_reply(&response, preview, expected)?;
         } else if tls {
@@ -1946,6 +2410,59 @@ mod ipc {
         }
         if json_output {
             println!("{}", response);
+        } else if users {
+            let d=&response["data"];
+            if preview { println!("Preview only. Accounts and sessions are unchanged."); }
+            println!("Revision            {}\nEnabled / disabled  {} / {}\nSessions to close   {}",
+                d["revision"],d["enabled"],d["disabled"],d["retiredSessions"]);
+            println!("Suspend / resume    {} / {} mappings", d["suspendedMappings"], d["resumedMappings"]);
+            if d["globalPortsChanged"] == true { println!("Global port permissions changed."); }
+            for row in d["changes"].as_array().unwrap() {
+                println!("{}  {}  method={}  ports={}  disconnect={}",row["action"].as_str().unwrap(),
+                    row["user"].as_str().unwrap_or("global access"),row["method"].as_str().unwrap_or("-"),
+                    account_ports(row),row["retiredSessions"]);
+                if let Some(warning) = row["warning"].as_str() { println!("  Warning: {warning}"); }
+            }
+            if preview {
+                let socket=if socket_seen {" --admin-socket <PATH>"} else {""};
+                println!("rfrps reload users --if-preview {}{socket}",d["previewId"].as_str().unwrap());
+            }
+        } else if routes {
+            let d = &response["data"];
+            if preview { println!("Preview only. Shared routes are unchanged."); }
+            println!("Revision              {}\nRoutes                {} -> {}\nAdd / remove / modify {} / {} / {}",
+                d["revision"],d["previous"],d["rules"],d["added"],d["removed"],d["modified"]);
+            for row in d["changes"].as_array().unwrap() {
+                let selector = if row["connectPort"].is_null() { &row["path"] } else { &row["connectPort"] };
+                println!("{} {} port={} host={} match={}",
+                    row["action"].as_str().unwrap(),row["type"],row["port"],row["host"],selector,
+                );
+                let details = |label:&str, v:&Value| println!("  {label} balance={} members={} health={} probe={} auth={}",
+                    v["balance"],v["members"],v["health"],v["healthPath"],v["authentication"]);
+                if let Some(old)=row.get("previous") { details("Before",old); }
+                details(if row["action"]=="remove" { "Remove" } else { "After" },row);
+                if row["authenticationChanged"]==true { println!("  Authentication changed"); }
+            }
+            if d["changesTruncated"]==true { println!("Only the first 64 changes are shown. Review the full file before applying."); }
+            if preview {
+                let socket = if socket_seen { " --admin-socket <PATH>" } else { "" };
+                println!("rfrps reload routes --if-preview {}{socket}",d["previewId"].as_str().unwrap());
+            }
+        } else if private {
+            let d = &response["data"];
+            if preview { println!("Preview only. Private access is unchanged."); }
+            println!("Revision              {}\nRules                 {} -> {}\nAdd / remove / modify {} / {} / {}\nAffected connections  {}",
+                d["revision"], d["previous"], d["rules"], d["added"], d["removed"], d["modified"], d["affectedConnections"]);
+            for row in d["changes"].as_array().unwrap() {
+                println!("{} {} {} / {}  allow={} revoke={} direct={} -> {}",
+                    row["action"].as_str().unwrap(),row["type"].as_str().unwrap(),row["provider"],row["service"],
+                    row["allow"],row["revoke"],row["previousDirect"],row["direct"]);
+            }
+            if d["changesTruncated"] == true { println!("Only the first 64 changes are shown. Review the full file before applying."); }
+            if preview {
+                let socket = if socket_seen { " --admin-socket <PATH>" } else { "" };
+                println!("rfrps reload private --if-preview {}{socket}", d["previewId"].as_str().unwrap());
+            }
         } else if pool {
             let d = &response["data"];
             if preview { println!("Preview only. Gateway pool limit is unchanged."); }
@@ -1955,22 +2472,24 @@ mod ipc {
                 let socket = if socket_seen { " --admin-socket <PATH>" } else { "" };
                 println!("rfrps reload pool --if-preview {}{socket}", d["previewId"].as_str().unwrap());
             }
-        } else if compression {
-            let d = &response["data"];
-            if preview { println!("Preview only. Gateway compression is unchanged."); }
-            println!("Compression       {} -> {}\nRevision          {}\nSessions          {}\nAffected services {}",
-                     d["previous"].as_str().unwrap(), d["compression"].as_str().unwrap(),
-                     d["revision"], d["sessions"], d["affectedServices"]);
-            if preview {
-                let socket = if socket_seen { " --admin-socket <PATH>" } else { "" };
-                println!("rfrps reload comp --if-preview {}{socket}", d["previewId"].as_str().unwrap());
-            }
         } else if vhost {
             let d = &response["data"];
             if preview { println!("Preview only. Visitor TLS credentials are unchanged."); }
-            println!("Vhost revision    {}\nChanged           {}\nPrevious SHA-256  {}\nVisitor SHA-256   {}",
-                     d["revision"], d["changed"], d["previousSha256"].as_str().unwrap(),
-                     d["certificate"]["sha256"].as_str().unwrap());
+            println!("Vhost revision    {}\nChanged           {}", d["revision"], d["changed"]);
+            if d["scope"] == "sites" {
+                println!("Configured sites  {}", d["sites"]);
+                for row in d["changes"].as_array().unwrap() {
+                    println!("{}:{}\n  Previous SHA-256  {}\n  Visitor SHA-256   {}",
+                        row["host"].as_str().unwrap_or("TCPMUX").escape_debug(), row["port"],
+                        row["previousSha256"].as_str().unwrap(),row["sha256"].as_str().unwrap());
+                    if row["sha256"] == row["previousSha256"] {
+                        println!("  Certificate chain changed. Chain SHA-256 {}",row["chainSha256"].as_str().unwrap());
+                    }
+                }
+            } else {
+                println!("Previous SHA-256  {}\nVisitor SHA-256   {}", d["previousSha256"].as_str().unwrap(),
+                         d["certificate"]["sha256"].as_str().unwrap());
+            }
             if preview {
                 let socket = if socket_seen { " --admin-socket <PATH>" } else { "" };
                 println!("rfrps reload vhost --if-preview {}{socket}", d["previewId"].as_str().unwrap());
@@ -2019,6 +2538,14 @@ mod ipc {
                 println!("  Expires UTC     {}", time(&cert["notAfterUnix"]));
                 println!("  SHA-256         {}", cert["sha256"].as_str().unwrap_or("-"));
             }
+            if let Some(rows) = response["data"]["sites"].as_array() {
+                for row in rows {
+                    println!("{}:{}    {}  (chain length {})\n  Expires UTC     {}\n  SHA-256         {}",
+                        row["host"].as_str().unwrap_or("TCPMUX").escape_debug(),row["port"],
+                        row["validity"].as_str().unwrap_or("unknown"),row["chainLength"],
+                        time(&row["notAfterUnix"]),row["sha256"].as_str().unwrap_or("-"));
+                }
+            }
         } else if q.command == "status" {
             let d = &response["data"];
             println!(
@@ -2027,6 +2554,9 @@ mod ipc {
             );
             if let Some(limit) = d["gateway_proxy_limit"].as_u64() {
                 println!("Proxy limit      {limit}");
+            }
+            if let Some(limit) = d["native_session_limit"].as_u64() {
+                println!("Native sessions  {} / {limit}", d["native_sessions_used"]);
             }
             if let Some(udp) = d.get("udp") {
                 println!("UDP sources      {} active, {} expired, {} packets dropped",
@@ -2056,6 +2586,9 @@ mod ipc {
                 println!("Frame savings    up {}, down {} (completed TCP flows)",
                          pct(&savings["sent"]), pct(&savings["received"]));
             }
+            if let Some(ssh) = d.get("ssh_traffic") {
+                println!("SSH completed    up {} B, down {} B", ssh["sent_plain"], ssh["received_plain"]);
+            }
             if let Some(counts) = d["by_type"].as_object() {
                 println!("\nTYPE\tPROXIES\tCONNECTIONS");
                 for ty in ProxyType::ALL {
@@ -2077,7 +2610,10 @@ mod ipc {
                          host["fingerprint"].as_str().unwrap_or("-"));
             }
             let port_limit = response["data"].get("port_limit");
+            let native = response["data"]["native_session_limit"].is_u64();
             let columns: &[(&str, &str)] = match command {
+                "users" => &[("ACCOUNT","account_name"), ("METHOD","/method"), ("ENABLED","enabled"),
+                    ("SESSIONS","sessions"), ("ALLOWED PORTS","account_ports")],
                 "plugins" => &[("#", "index"), ("PLUGIN", "name"), ("OP", "op"), ("ACTIVE", "active"),
                     ("OK", "ok"), ("CHANGED", "modified"), ("REJECT", "rejected"), ("FAIL", "failed"),
                     ("TIMEOUT", "timed_out"), ("BUSY", "busy"), ("CANCEL", "cancelled"),
@@ -2095,13 +2631,21 @@ mod ipc {
                     ("TRANSPORT", "transport_protocol"), ("EVERY(s)", "/keepalive/interval_seconds"),
                     ("SENT", "/keepalive/sent"), ("ACK", "/keepalive/acknowledged"),
                     ("AGE(ms)", "/keepalive/last_ack_ms_ago"), ("PENDING(ms)", "/keepalive/pending_ms")],
+                "heartbeats" if response["data"]["mode"] == "native" => &[
+                    ("CLIENT", "client_id"), ("SESSION", "run_id"), ("TRANSPORT", "transport_protocol"),
+                    ("EVERY(s)", "/heartbeat/interval_seconds"), ("SENT", "/heartbeat/sent"),
+                    ("PONG", "/heartbeat/pongs"), ("PONG AGE(ms)", "/heartbeat/last_pong_ms_ago"),
+                    ("CTRL AGE(ms)", "/heartbeat/last_control_ms_ago"),
+                    ("LIMIT(s)", "/heartbeat/timeout_seconds"), ("LEFT(ms)", "/heartbeat/remaining_ms")],
                 "heartbeats" => &[("CLIENT", "client_id"), ("SESSION", "run_id"),
                     ("TRANSPORT", "transport_protocol"), ("ACCEPTED", "/heartbeat/accepted"),
                     ("REJECTED", "/heartbeat/rejected"), ("AGE(ms)", "/heartbeat/last_accepted_ms_ago"),
                     ("LIMIT(s)", "/heartbeat/timeout_seconds"), ("LEFT(ms)", "/heartbeat/remaining_ms")],
-                "clients" if show_compression => &[("CLIENT", "client_id"), ("SESSION", "run_id"),
-                    ("DYNAMIC", "compression_dynamic"), ("POLICY", "/compression/policy"),
-                    ("REVISION", "/compression/revision"), ("PENDING", "/compression/pending_revision")],
+                "proxies" if q.native_compression => &[("CLIENT", "client_id"), ("SERVICE", "name"),
+                    ("TYPE", "type"), ("PORT", "/port"), ("POLICY", "/compression"), ("SESSION", "run_id")],
+                "connections" if q.native_compression => &[("ID", "id"), ("CLIENT", "client_id"),
+                    ("SERVICE", "proxy"), ("TYPE", "type"), ("POLICY", "/compression"),
+                    ("PATH", "/private_path"), ("ACCESS", "/access_compression"), ("PROVIDER", "/provider_compression")],
                 "clients" if pool_details && port_limit.is_some() => &[("CLIENT", "client_id"), ("SESSION", "run_id"),
                     ("REQUEST", "/pool_policy/requested"), ("LIMIT", "/pool_policy/limit"),
                     ("TARGET", "pool_detail_target"), ("IDLE", "pool_detail_idle"),
@@ -2112,9 +2656,17 @@ mod ipc {
                     ("TARGET", "pool_detail_target"), ("IDLE", "pool_detail_idle"),
                     ("DYNAMIC", "pool_dynamic"), ("REVISION", "/pool_policy/revision"),
                     ("PENDING", "pool_pending"), ("LIMIT-REV", "/pool_policy/limit_revision")],
+                "clients" if show_waits && native => &[("CLIENT", "client_id"), ("SESSION", "run_id"),
+                    ("WAITING", "/pending_work_requests"), ("SERVED", "/fulfilled_work_requests"),
+                    ("BACKEND FAILED", "/backend_failed_work_requests"), ("TIMEOUT", "/timed_out_work_requests"),
+                    ("CANCELLED", "/cancelled_work_requests")],
                 "clients" if show_waits => &[("CLIENT", "client_id"), ("SESSION", "run_id"),
                     ("WAITING", "/pending_work_requests"), ("SERVED", "/fulfilled_work_requests"),
                     ("TIMEOUT", "/timed_out_work_requests"), ("CANCELLED", "/cancelled_work_requests")],
+                "clients" if show_quota && native => &[("CLIENT", "client_id"), ("SESSION", "run_id"),
+                    ("REGISTERED", "/registered_services"), ("LIMIT", "/service_limit"),
+                    ("ACTIVE", "/active_services"), ("SUSPENDED", "/suspended_services"),
+                    ("CONNECTIONS", "/active_connections")],
                 "clients" if show_quota => &[("CLIENT", "client_id"), ("SESSION", "run_id"),
                     ("PROXIES", "proxies_used"), ("PROXY LIMIT", "proxy_limit"),
                     ("PORTS USED", "ports_used"), ("PORT LIMIT", "port_limit")],
@@ -2140,6 +2692,9 @@ mod ipc {
                     ("MS", "/xtcp_feedback/last_report/elapsed_ms"), ("SESSION", "run_id"),
                     ("MODE", "/xtcp_feedback/last_report/mode"), ("INDEX", "/xtcp_feedback/last_report/index")],
                 "proxies" => &[("ID", "id"), ("NAME", "name"), ("TYPE", "type"), ("PORT", "port"), ("GROUP", "group"), ("DOMAINS", "domains"), ("SESSION", "run_id")],
+                "connections" if matches!(q.proxy_type.as_deref(), Some("ptcp" | "pudp" | "vnet")) => &[
+                    ("ID", "id"), ("PROVIDER", "client_id"), ("SERVICE", "proxy"), ("VISITOR", "visitor_client_id"),
+                    ("TYPE", "type"), ("UP(B)", "/traffic/sent_plain"), ("DOWN(B)", "/traffic/received_plain"), ("SESSION", "run_id")],
                 "connections" if q.proxy_type.as_deref() == Some("http") => &[
                     ("ID", "id"), ("MAPPING", "/mapping_id"), ("PROXY", "proxy"), ("PORT", "/port"), ("PEER", "peer"), ("SESSION", "run_id"),
                     ("TYPE", "type"), ("UP(B)", "/traffic/sent_plain"), ("DOWN(B)", "/traffic/received_plain"),
@@ -2174,10 +2729,19 @@ mod ipc {
             let sources = if show_quota && response["data"]["udp_source_limit"].is_u64() {
                 &[("UDP SOURCES", "/udp/active_sources"), ("UDP LIMIT", "udp_source_limit")][..]
             } else { &[] };
-            let fields = || columns.iter().chain(extra).chain(backend).chain(encoded).chain(sources);
+            let account = if items.iter().any(|item| item.get("auth_method").is_some()) {
+                &[("ACCOUNT", "account_name"), ("METHOD", "/auth_method")][..]
+            } else { &[] };
+            let fields = || columns.iter().chain(extra).chain(backend).chain(encoded).chain(sources).chain(account);
             println!("{}", fields().map(|(title, _)| *title).collect::<Vec<_>>().join("\t"));
             for item in items {
                 let cells: Vec<_> = fields().map(|(_, field)| {
+                    if *field == "account_name" {
+                        return item["user"].as_str().unwrap_or(if command == "users" || item["auth_method"].is_string() {
+                            "global access"
+                        } else { "-" }).to_owned();
+                    }
+                    if *field == "account_ports" { return account_ports(item); }
                     if pool_details {
                         let policy = &item["pool_policy"];
                         match *field {
@@ -2193,7 +2757,6 @@ mod ipc {
                             _ => {}
                         }
                     }
-                    if *field == "compression_dynamic" { return item["compression"]["dynamic"].to_string(); }
                     if *field == "wire_protocol" && item[*field].is_null() { return "-".into(); }
                     if field.starts_with("/keepalive/") || field.starts_with("/heartbeat/") {
                         let value = item.pointer(field).unwrap_or(&Value::Null);
@@ -2247,7 +2810,10 @@ mod ipc {
                 println!("CloseProxy pending {} / {}   dropped {}", page["pending_close"],
                          page["max_pending_close"], page["dropped_close"]);
             }
-            if show_quota {
+            if show_quota && native {
+                println!("Native sessions  {} / {}", response["data"]["native_sessions_used"],
+                         response["data"]["native_session_limit"]);
+            } else if show_quota {
                 println!("Gateway proxies: {} / {}", response["data"]["gateway_proxies_used"],
                          response["data"]["gateway_proxy_limit"]);
             }
@@ -2269,13 +2835,45 @@ mod ipc {
     mod grants_tests {
         use super::*;
 
+        #[test]
+        fn users_accept_certificate_delivery_and_guarded_cleanup() {
+            let id = "ab".repeat(32);
+            for action in ["add", "remove", "rotate", "disable", "enable", "update", "renewal", "clear_renewal"] {
+                let mut reply = json!({"schema_version":1,"data":{"scope":"users","revision":7,
+                    "enabled":1,"disabled":0,"changed":true,"retiredSessions":0,"dryRun":true,
+                    "previewId":id,"changes":[{"user":"office","action":action,"retiredSessions":0}]}});
+                validate_policy_reply(&reply,true,None,Policy::Users).unwrap();
+                let body = reply["data"].as_object_mut().unwrap();
+                body.remove("dryRun");
+                body.remove("previewId");
+                body.insert("appliedPreviewId".into(), json!(id));
+                validate_policy_reply(&reply,false,Some(&id),Policy::Users).unwrap();
+                reply["data"]["changes"][0]["action"] = "unexpected".into();
+                assert!(validate_policy_reply(&reply,false,Some(&id),Policy::Users).is_err());
+            }
+        }
+
+        #[test]
+        fn users_sparse_port_preview_fits_ipc_limit() {
+            let mut row = json!({"user":"z".repeat(64),"method":"token","action":"clear_renewal",
+                "enabled":true,"inherited":false,"warning":"x".repeat(128),"sessions":64,"retiredSessions":64});
+            display_ports(&mut row, &vec!["12345-12346".into();1024]);
+            assert_eq!(row["allow_ports"].as_array().unwrap().len(),64);
+            assert!(account_ports(&row).ends_with("(truncated)"));
+            // A complete replacement can remove 1024 old names and add 1024 new ones.
+            let row_bytes = serde_json::to_vec(&row).unwrap().len() + 1;
+            assert!(4096 + (2 * 1024 + 1) * row_bytes < IPC_RESPONSE_LIMIT);
+        }
+
         #[tokio::test]
         async fn reload_requires_a_native_ipc_handler_and_no_payload() {
             let state = State::default();
             let info = json!({"mode":"frp"});
             let initial = tokio::time::Instant::now() + Duration::from_secs(3);
             let mut deadline = initial;
-            for command in ["reload_grants", "preview_grants", "reload_tls", "preview_tls"] {
+            for command in ["reload_grants", "preview_grants", "reload_tls", "preview_tls",
+                            "reload_users", "preview_users", "reload_routes", "preview_routes",
+                            "reload_private", "preview_private", "reload_pool", "preview_pool"] {
                 let mut base = json!({"command":command});
                 if command.ends_with("_tls") { base["reconnect"] = false.into(); }
                 let raw = serde_json::to_vec(&base).unwrap();
@@ -2293,6 +2891,10 @@ mod ipc {
                 assert!(state.embedded_snapshot(command, 0, &Value::Null).is_err());
             }
             for malformed in [
+                r#"{"command":"reload_devices"}"#,
+                r#"{"command":"reload_compression"}"#,
+                r#"{"command":"preview_compression"}"#,
+                r#"{"command":"apply_compression_preview"}"#,
                 r#"{"command":"reload_grants","path":"other.toml"}"#,
                 r#"{"command":"reload_grants","dryRun":true}"#,
                 r#"{"command":"preview_grants","dryRun":false}"#,

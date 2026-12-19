@@ -1,6 +1,7 @@
 use crate::admin::State;
 mod resources;
 mod console;
+mod releases;
 mod auth;
 mod ui;
 use anyhow::{Context, Result};
@@ -33,7 +34,8 @@ impl WebServer {
         if self.port == 0 { return Ok(None); }
         let (tls, certificate) = self.identity()?.unzip();
         let assets = DashboardAssets::open(&self.assets_dir)?;
-        let socket = TcpListener::bind((self.host(),self.port)).await.context("bind gateway dashboard")?;
+        let socket = TcpListener::bind((self.host(),self.port)).await
+            .with_context(|| format!("cannot bind gateway dashboard at {}:{}. Check the local interface and port availability", self.host(), self.port))?;
         let auth = if let Some(hash) = &self.password_hash {
             Some(Access::Hash(rfrp_native::web_auth::HashedAdmin::new(&self.user, hash)?))
         } else {
@@ -199,6 +201,9 @@ async fn handle(req: Request<Incoming>, state: &State, info: &Arc<Value>, auth: 
     if let Some(page) = console::public(uri.path(), auth::accepts_html(&req)) {
         return Ok(page);
     }
+    if uri.path() == "/console/api/release" && uri.query().is_none() {
+        return Ok(releases::status().await);
+    }
     if matches!(uri.path(), "/" | "/ui" | "/ui/" | "/console") || uri.path().starts_with("/console/") {
         return Ok(console::handle(uri, state, info, auth.is_some(), viewer, history));
     }
@@ -347,7 +352,10 @@ pub async fn serve(web: Option<Listener>, state: State, info: Value) -> Result<(
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
-            _ = sample.tick() => history.push(state.console_counts()),
+            _ = sample.tick() => {
+                state.expire_connection_details();
+                history.push(state.console_counts());
+            }
             accepted = web.socket.accept(), if tasks.len() < 32 => {
                 let history = history.clone();
                 let Ok((socket,peer)) = accepted else { tokio::time::sleep(Duration::from_millis(100)).await; continue };

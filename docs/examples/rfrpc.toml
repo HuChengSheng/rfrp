@@ -1,4 +1,4 @@
-# Native TCP client, rfrp 0.1.1. Start a local HTTP app on 127.0.0.1:8080.
+# Native TCP client for the current source. Start a local HTTP app on 127.0.0.1:8080.
 schema_version = 1
 mode = "native"
 # Replace the loopback address with the gateway DNS name or IP on a second host.
@@ -10,43 +10,70 @@ client_id = "studio"
 local_status = true
 local_reload = true
 dynamic_services = true
+# Current source builds only. Save CLI-managed mappings separately from this file.
+# Relative paths use the directory containing this configuration. Create the directory first.
+# store_file = "routes.store"
 # Keep changes to client pool size, plugins and gateway policy opt-in.
 dynamic_pool = false
 dynamic_plugins = false
 dynamic_pool_limit = false
-dynamic_compression = false
 dynamic_ports = false
 
 [auth]
 method = "token"
+# For a named account, set name and change token_file to its own token.
+# name = "office"
 # The file must contain the gateway Connection Key, not the dashboard password.
 token_file = "connection.key"
 
 [transport]
+# With current source builds, set "quic" on both peers for a UDP tunnel.
+# Or select "websocket" or "wss" on both peers to use HTTP/1.1 Upgrade.
 protocol = "tcp"
+# websocket_path = "/rfrp"  # WS and WSS only. Match the gateway path.
+# dial_timeout_ms = 10000    # One deadline for the complete physical dial.
+# source_ip = "192.0.2.10"   # Only use an IP assigned to this client.
+# dns_server = "192.168.1.1" # Optional first-hop resolver. Default port is 53.
+# proxy_from_env = true      # Read proxy variables at startup. Disabled by default.
 encryption = "required"
-compression = "auto"
+# Omit compression for automatic Zstandard. Set "off" to disable it for this client.
+# compression = "auto"
+# TCP, WS and WSS. QUIC already multiplexes. Remove pool_count for on-demand streams.
+# multiplex = true
 pool_count = 1
+
+# Optional outbound proxy on current builds. Use a protected connection
+# when sending proxy credentials. This table overrides environment proxies and NO_PROXY.
+# [transport.proxy]
+# type = "https"
+# address = "proxy.example.com:8443"
+# user = "edge"
+# password_file = "proxy.pass"
 
 [log]
 to = "console"
 level = "info"
 format = "json"
 
-# Repeat this table for each mapping. Give every service a unique name and port.
+# Repeat this table for each mapping. Use a unique name within this client.
 [[services]]
 name = "web"
 type = "tcp"
 # Port requested on the gateway. The alternative spelling is port = 6000.
+# With both peers built from current source, use ":0" for automatic TCP/UDP
+# allocation within the gateway's allowlist. Run rfrpc st to see the port.
 listen = ":6000"
 # This address is resolved and dialed from the client.
 target = "127.0.0.1:8080"
-# Leave mixed, encrypted or already-compressed traffic unclassified.
-compressible = false
-# compression = "off"  # Override the client default for this service only.
+# Omit to inherit. Use "off" for encrypted or precompressed traffic, or for
+# data that mixes secrets with untrusted input. Use "on" to try every eligible block.
+# compression = "off"
 
 # To add a second service, also grant port 6001 on the gateway and restart it.
 # [[services]]
 # name = "docs"
 # listen = ":6001"
 # target = "127.0.0.1:8081"
+# On Linux a Unix socket can replace the target above. Use one target only.
+# target = "unix:@echo"    # Abstract socket in the client's network namespace.
+# target = "unix:./@echo"  # File named @echo beside this configuration.

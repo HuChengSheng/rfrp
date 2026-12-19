@@ -240,7 +240,7 @@ impl Sources {
             ensure!(previous.path == path, "changing store.path requires restart");
             previous.data.clone()
         } else if let Some(path) = &path {
-            Data::read(path, audit).with_context(|| format!("reading Store {}", path.display()))?
+            Data::read(path, audit).with_context(|| format!("reading Store {}. Check store.path, JSON syntax, file read access and directory permissions", path.display()))?
         } else { Data::default() };
         Ok(Self { path, data, plugin_dns: Default::default(), apply_failed: false, proxies: BTreeMap::new(), visitors: BTreeMap::new(),
                   user: user.into(), start: start.clone(), format, virtual_net: None, details_enabled: false })
@@ -463,7 +463,7 @@ impl Sources {
             })?;
         }
         let synced = candidate.write(path,&self.data).map_err(|code| StoreError {
-            code, message: if code == StatusCode::CONFLICT { "Store is busy or its file changed" } else { "failed to persist Store update" },
+            code, message: if code == StatusCode::CONFLICT { "Store is busy or its file changed" } else { "failed to persist Store update. Check store.path, available space and write permissions on its directory and file. In Docker mount the directory read-write" },
         })?;
         candidate.exists = true;
         self.data = candidate;

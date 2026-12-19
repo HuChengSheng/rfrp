@@ -91,6 +91,10 @@ target = "0.72.0"
 config_file = "frpc.toml"
 ```
 
+### Dynamic mappings in frp mode
+
+Set `store.path = "frpc.store"` at the top of `frpc.toml` to use the frp Store format and management API. Paths are relative to `frpc.toml`. At startup `rfrpc --mode frp` checks the destination and warns if writes are restricted. Existing readable mappings still load. Use a [writable directory mount](docker.md#startup-write-check). Native `store_file` uses a separate format. Use a different file for each mode.
+
 ## Find an upstream example
 
 | Task | frp reference |

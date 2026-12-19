@@ -4,6 +4,15 @@ use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::net::SocketAddr;
 
+/// Native sender policy. Both Auto and On may still emit uncompressed frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CompressionPolicy { Off, Auto, On }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PrivatePath { Pending, Direct, Relay }
+
 /// Work connection policy observed by the gateway in the current session.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct PoolPolicy {
@@ -24,6 +33,14 @@ pub struct PoolPolicy {
 pub struct Session {
     pub id: u64,
     pub client_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_method: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_ports: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_ports_truncated: Option<bool>,
     pub run_id: String,
     pub since_unix: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -45,13 +62,21 @@ pub struct Session {
 pub struct Mapping {
     pub id: u64,
     pub client_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_method: Option<String>,
     pub run_id: String,
     pub since_unix: u64,
     pub name: String,
-    pub port: u16,
+    /// Private services have no public listener.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
     #[serde(rename = "type")]
     pub kind: String,
     pub compression_enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compression: Option<CompressionPolicy>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -77,6 +102,10 @@ pub struct Connection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow_id: Option<String>,
     pub client_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_method: Option<String>,
     pub run_id: String,
     pub since_unix: u64,
     pub proxy: String,
@@ -84,6 +113,15 @@ pub struct Connection {
     #[serde(rename = "type")]
     pub kind: String,
     pub compression_enabled: bool,
+    /// Captured on admission, even if the service has since been reloaded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compression: Option<CompressionPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private_path: Option<PrivatePath>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access_compression: Option<CompressionPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_compression: Option<CompressionPolicy>,
     /// Older gateway versions omit the live counters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub traffic: Option<ConnectionTraffic>,
@@ -127,6 +165,10 @@ pub struct Event {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub login_id: Option<u64>,
     pub client_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_method: Option<String>,
     pub run_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -134,6 +176,14 @@ pub struct Event {
     pub kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transport_protocol: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transport_tls: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub multiplexed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wire_protocol: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

@@ -1,4 +1,11 @@
+pub mod bandwidth;
+pub mod candidates;
+pub mod dns;
+pub mod header;
+#[cfg(unix)]
+pub mod unix;
 mod socks5;
+pub mod socks_client;
 pub use socks5::Socks5;
 
 use anyhow::{ensure, Result};

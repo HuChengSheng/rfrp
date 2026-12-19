@@ -1,4 +1,6 @@
-//! Private, create-only publication for configuration snapshots.
+//! Private configuration snapshots and shared publication helpers.
+#[doc(hidden)]
+pub mod persistence;
 use anyhow::{Context, Result};
 use std::{io::{self, Write}, path::Path};
 use tempfile::NamedTempFile;

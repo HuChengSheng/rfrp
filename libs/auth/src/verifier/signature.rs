@@ -145,8 +145,10 @@ impl Key {
                 // padding or redundant leading zero octets.
                 let (n, e) = (self.n?, self.e?);
                 let mut modulus = [0u8; 512];
-                if n.len() > 683 || BASE64.decode_slice(&n, &mut modulus).ok()? == 0
-                    || modulus[0] == 0 {
+                if n.len() > 683
+                    || BASE64.decode_slice(&n, &mut modulus).ok()? == 0
+                    || modulus[0] == 0
+                {
                     return None;
                 }
                 let public = DecodingKey::from_rsa_components(&n, &e).ok()?;
@@ -172,14 +174,26 @@ mod tests {
 
     #[test]
     fn bounded_rsa_jwk_keeps_other_keys_during_rotation() {
-        let key = |name: &str, bytes: usize| json!({
-            "kty":"RSA", "kid":name, "e":"AQAB", "n":BASE64.encode(vec![0xff;bytes])
-        });
-        let keys = |list| serde_json::from_value::<KeySet>(json!({"keys":list})).unwrap().signing_keys();
-        let usable = keys(vec![key("old",256),key("oversize",513),key("new",512)]).unwrap();
-        assert_eq!(usable.iter().map(|k| k.id.as_deref().unwrap()).collect::<Vec<_>>(), ["old","new"]);
-        assert!(keys(vec![key("large",513)]).is_err());
-        assert!(keys(vec![key("empty",0)]).is_err());
+        let key = |name: &str, bytes: usize| {
+            json!({
+                "kty":"RSA", "kid":name, "e":"AQAB", "n":BASE64.encode(vec![0xff;bytes])
+            })
+        };
+        let keys = |list| {
+            serde_json::from_value::<KeySet>(json!({"keys":list}))
+                .unwrap()
+                .signing_keys()
+        };
+        let usable = keys(vec![key("old", 256), key("oversize", 513), key("new", 512)]).unwrap();
+        assert_eq!(
+            usable
+                .iter()
+                .map(|k| k.id.as_deref().unwrap())
+                .collect::<Vec<_>>(),
+            ["old", "new"]
+        );
+        assert!(keys(vec![key("large", 513)]).is_err());
+        assert!(keys(vec![key("empty", 0)]).is_err());
     }
 }
 
@@ -282,6 +296,36 @@ struct Claims {
     aud: Option<Audience>,
     exp: Option<serde_json::Number>,
     nbf: Option<serde_json::Number>,
+}
+
+pub(super) fn access_expiry(raw: &str, verifier: &Verifier) -> Result<u64> {
+    #[derive(Deserialize)]
+    struct Header {
+        typ: String,
+    }
+    let mut parts = raw.split('.');
+    let header: Header = parts
+        .next()
+        .and_then(|s| BASE64.decode(s).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .context("missing access token type")?;
+    ensure!(
+        header.typ.eq_ignore_ascii_case("at+jwt")
+            || header.typ.eq_ignore_ascii_case("application/at+jwt"),
+        "expected a JWT access token"
+    );
+    let claims: Claims = parts
+        .next()
+        .and_then(|s| BASE64.decode(s).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .context("invalid access token claims")?;
+    let expires = claims
+        .exp
+        .as_ref()
+        .and_then(|v| v.as_u64())
+        .context("invalid access token deadline")?;
+    claims.validate(verifier, jsonwebtoken::get_current_timestamp())?;
+    Ok(expires)
 }
 
 impl Claims {

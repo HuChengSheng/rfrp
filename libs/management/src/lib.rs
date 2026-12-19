@@ -14,6 +14,7 @@ mod tests;
 pub use agent::{ClientHeartbeat, ConfigSnapshot, ControlSession, DrainOutcome, HealthCheck, Heartbeat, ProxyStatus, Status, Tls2RawStats};
 pub use agent::{ConfigReload, ConfigSave, ConfigStatus, WorkCredentials};
 pub use gateway::{
+    CompressionPolicy, PrivatePath,
     Connection, ConnectionTraffic, Event, EventKind, EventPage, EventResource, Mapping, Page, PoolPolicy, Session,
 };
 

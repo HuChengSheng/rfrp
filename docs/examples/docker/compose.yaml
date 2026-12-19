@@ -16,21 +16,21 @@ services:
           test "$$(wc -c < connection.tmp)" -eq 43
           mv connection.tmp connection.key
         fi
-        rfrps verify -c /config/rfrps.toml
+        rfrps verify -c /etc/rfrp/rfrps.toml
     configs:
       - source: gateway_config
-        target: /config/rfrps.toml
+        target: /etc/rfrp/rfrps.toml
 
   gateway:
     image: huchengsheng/rfrps:0.1.1
-    command: ["-c", "/config/rfrps.toml"]
+    command: ["-c", "/etc/rfrp/rfrps.toml"]
     depends_on:
       keygen:
         condition: service_completed_successfully
     restart: unless-stopped
     configs:
       - source: gateway_config
-        target: /config/rfrps.toml
+        target: /etc/rfrp/rfrps.toml
     volumes:
       - keys:/etc/rfrp:ro
     ports:
@@ -46,7 +46,7 @@ services:
 
   client:
     image: huchengsheng/rfrpc:0.1.1
-    command: ["-c", "/config/rfrpc.toml"]
+    command: ["-c", "/etc/rfrp/rfrpc.toml"]
     depends_on:
       gateway:
         condition: service_healthy
@@ -55,9 +55,11 @@ services:
     restart: unless-stopped
     configs:
       - source: client_config
-        target: /config/rfrpc.toml
+        target: /etc/rfrp/rfrpc.toml
     volumes:
-      - keys:/etc/rfrp:ro
+      # This single-host demo shares a private volume with keygen and the gateway.
+      # The client can save routes.store beside the read-only Compose config.
+      - keys:/etc/rfrp:rw
     # Only the client can reach both the gateway and the private HTTP server.
     networks: [tunnel, private]
 

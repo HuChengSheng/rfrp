@@ -50,6 +50,23 @@ def image_notes(owner, v):
             f"`ghcr.io/{owner}/rfrpc:{v}`.")
 
 
+def upgrade_note(previous, v):
+    if previous != (0, 1, 1) or tuple(map(int, v.split("-")[0].split("."))) <= previous:
+        return ""
+    return (
+        "## Upgrading from v0.1.1 · 从 v0.1.1 升级\n\n"
+        "You can keep using v0.1.1 in frp compatibility mode (`--mode frp`). "
+        "**Native mode has changed substantially and is incompatible with v0.1.1.** "
+        "Upgrade `rfrps` and all native `rfrpc` clients together. "
+        "Remove `transport.compression` from the gateway. Native clients now default to automatic "
+        "compression. Set `compression = \"off\"` on services that should stay uncompressed.\n\n"
+        "v0.1.1 可继续使用 frp 兼容模式（`--mode frp`）。"
+        "**原生模式有较大升级，与 v0.1.1 不兼容。** 请同时升级 `rfrps` 和所有原生 `rfrpc` 客户端。"
+        "请移除网关的 `transport.compression`。原生客户端默认自动压缩，"
+        "需要保持不压缩的服务请显式设置 `compression = \"off\"`。\n\n"
+    )
+
+
 def gh_json(*args):
     return json.loads(subprocess.check_output(["gh", *args], text=True))
 
@@ -72,12 +89,13 @@ def main():
     assets = sorted(str(f) for f in OUT.iterdir() if f.is_file())
     releases = gh_json("release", "list", "--limit", "100", "--json", "tagName,isDraft,isPrerelease")
     existing = next((r for r in releases if r["tagName"] == tag), None)
-    latest = stable and all(
-        tuple(map(int, r["tagName"][1:].split("."))) <= tuple(map(int, v.split(".")))
+    previous = max((
+        tuple(map(int, r["tagName"][1:].split(".")))
         for r in releases if not r["isDraft"] and not r["isPrerelease"]
-        and re.fullmatch(r"v\d+\.\d+\.\d+", r["tagName"]))
+        and re.fullmatch(r"v\d+\.\d+\.\d+", r["tagName"])), default=())
+    latest = stable and previous <= tuple(map(int, v.split(".")))
     if existing is None:
-        notes = downloads(repo, v) + "\n\n" + image_notes(meta["owner"], v)
+        notes = upgrade_note(previous, v) + downloads(repo, v) + "\n\n" + image_notes(meta["owner"], v)
         notes += f"\n\n[Installation guide](https://github.com/{repo}/blob/{tag}/docs/usage.md#installation)"
         run("gh", "release", "create", tag, "--draft", "--verify-tag", "--title", f"rfrp {tag}",
             "--generate-notes", "--notes", notes, *([] if stable else ["--prerelease"]))

@@ -1,17 +1,12 @@
 //! A client instance owns its resolver, including in --config-dir mode.
 use anyhow::{ensure, Context, Result};
-use hickory_resolver::{
-    config::{LookupIpStrategy, NameServerConfig, ResolverConfig},
-    net::runtime::TokioRuntimeProvider,
-    TokioResolver,
-};
+use rfrp_proxy::dns::Resolver as CustomResolver;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use serde::Deserialize;
 use std::{
     io,
     net::{IpAddr, SocketAddr},
     sync::Arc,
-    time::Duration,
 };
 use tokio::net::{lookup_host, TcpStream};
 
@@ -19,7 +14,7 @@ use tokio::net::{lookup_host, TcpStream};
 #[serde(try_from = "Option<String>")]
 pub struct Resolver {
     endpoint: Option<SocketAddr>,
-    client: Option<Arc<TokioResolver>>,
+    client: Option<CustomResolver>,
 }
 
 impl TryFrom<Option<String>> for Resolver {
@@ -33,19 +28,7 @@ impl TryFrom<Option<String>> for Resolver {
             .or_else(|_| raw.parse::<IpAddr>().map(|ip| SocketAddr::new(ip, 53)))
             .context("dnsServer requires an IP address with an optional port")?;
         ensure!(endpoint.port() != 0 && !endpoint.ip().is_unspecified(), "invalid dnsServer address");
-        let mut server = NameServerConfig::udp_and_tcp(endpoint.ip());
-        for connection in &mut server.connections {
-            connection.port = endpoint.port();
-        }
-        let config = ResolverConfig::from_parts(None, Vec::new(), vec![server]);
-        let mut builder = TokioResolver::builder_with_config(config, TokioRuntimeProvider::default());
-        let options = builder.options_mut();
-        options.ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
-        options.timeout = Duration::from_secs(3);
-        options.attempts = 2;
-        // Reconnects and backend recovery should see the current DNS answers.
-        options.cache_size = 0;
-        Ok(Self { endpoint: Some(endpoint), client: Some(Arc::new(builder.build()?)) })
+        Ok(Self { endpoint: Some(endpoint), client: Some(CustomResolver::with_system_hosts(endpoint)?) })
     }
 }
 
@@ -61,16 +44,15 @@ impl Resolver {
     }
 
     pub async fn lookup(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
-        if let Ok(ip) = host.parse::<IpAddr>() {
-            return Ok(vec![SocketAddr::new(ip, port)]);
-        }
         // Keep interface-scoped IPv6 literals on the OS address parser.
         let scoped = host.split_once('%').is_some_and(|(ip, _)| ip.parse::<std::net::Ipv6Addr>().is_ok());
         let Some(resolver) = self.client.as_ref().filter(|_| !scoped) else {
+            if let Ok(ip) = host.parse::<IpAddr>() {
+                return Ok(vec![SocketAddr::new(ip, port)]);
+            }
             return Ok(lookup_host((host, port)).await?.collect());
         };
-        let answer = resolver.lookup_ip(host).await.map_err(io::Error::other)?;
-        Ok(answer.iter().map(|ip| SocketAddr::new(ip, port)).collect())
+        resolver.lookup(host, port).await
     }
 
     pub async fn connect(&self, host: &str, port: u16) -> io::Result<TcpStream> {
@@ -100,5 +82,34 @@ impl Resolve for Resolver {
             let addresses = resolver.lookup(name.as_str(), 0).await?;
             Ok(Box::new(addresses.into_iter()) as Addrs)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frp_dns_server_accepts_literal_endpoints_and_preserves_defaults() {
+        for raw in [None, Some("")] {
+            assert!(!Resolver::try_from(raw.map(str::to_owned)).unwrap().custom());
+        }
+        for raw in ["127.0.0.1", "::1", "[::1]:5353"] {
+            let resolver = Resolver::try_from(Some(raw.to_owned())).unwrap();
+            assert!(resolver.same_server(&resolver.clone()));
+            assert!(resolver.bridge_dns().is_some());
+            assert_eq!(resolver.endpoint.unwrap().port(), if raw.ends_with("5353") { 5353 } else { 53 });
+        }
+        for invalid in ["dns.test", "[::]:53", "0.0.0.0", "127.0.0.1:0"] {
+            assert!(Resolver::try_from(Some(invalid.into())).is_err());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn scoped_ipv6_uses_the_os_address_parser() {
+        let resolver = Resolver::try_from(Some("127.0.0.1:1".into())).unwrap();
+        let addresses = resolver.lookup("fe80::42%1", 80).await.unwrap();
+        assert_eq!(addresses, ["[fe80::42%1]:80".parse::<SocketAddr>().unwrap()]);
     }
 }

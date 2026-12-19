@@ -91,6 +91,10 @@ target = "0.72.0"
 config_file = "frpc.toml"
 ```
 
+### 兼容模式的动态映射
+
+在 `frpc.toml` 顶层配置 `store.path = "frpc.store"`，由兼容模式保留 frp 的 Store 文件格式和管理 API。相对路径基于 `frpc.toml`。使用 `rfrpc --mode frp` 启动时会检查保存位置，写入受限会给出警告，已有的可读取映射仍会加载。请使用[读写目录挂载](docker_zh.md#启动时检查写权限)。原生模式的 `store_file` 使用独立格式，请为两种模式指定不同的文件。
+
 ## 按功能查阅
 
 | 需求 | 对应的 frp 说明 |

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { link, type Row, type Summary } from './data'
-import { t, number, duration, date, lang, since } from './i18n'
+import { t, number, duration, date, lang, since, account } from './i18n'
 import Icon from './Icon.vue'
 defineProps<{ data:Summary; rows:Row[]; monitor?:boolean; compact?:boolean }>()
 const short = (s:string) => s.length > 14 ? s.slice(0,8)+'…'+s.slice(-4) : s
@@ -27,7 +27,7 @@ const short = (s:string) => s.length > 14 ? s.slice(0,8)+'…'+s.slice(-4) : s
         <tr v-for="row in rows" :key="row.id" :data-id="row.id">
           <td><a class="row-link" :href="link('clients',row.id,{instance:data.instance_id})">
             <span class="av"><Icon name="clients"/></span>
-            <span class="truncate">{{ row.client_id }}<small :title="row.run_id">{{ row.user || short(row.run_id) }}</small></span>
+            <span class="truncate">{{ row.client_id }}<small :title="row.run_id">{{ account(row) || short(row.run_id) }}</small></span>
           </a></td>
           <td><span class="pill good"><i/>{{ t('online') }}</span></td>
           <td v-if="!compact" :data-label="t('protocol')">{{ row.transport_protocol?.toUpperCase() ?? 'TCP' }} {{ row.wire_protocol }}</td>

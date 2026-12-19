@@ -1,10 +1,10 @@
-//! OIDC for the frp compatibility protocol.
+//! OIDC provider discovery, verification and client credentials.
 mod client;
 mod verifier;
-pub use client::{Client, ClientSettings};
+pub use client::{AccessProvider, Client, ClientSettings};
 pub use verifier::{Principal, ServerSettings, Verifier};
 
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use reqwest::{ClientBuilder, Response, Url};
 use serde::de::DeserializeOwned;
 use std::time::Duration;
@@ -26,6 +26,30 @@ fn http() -> ClientBuilder {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
         .redirect(reqwest::redirect::Policy::none())
+}
+
+fn with_roots(mut builder: ClientBuilder, path: &std::path::Path) -> Result<ClientBuilder> {
+    let certs =
+        reqwest::Certificate::from_pem_bundle(&std::fs::read(path).context("read OIDC CA file")?)?;
+    ensure!(!certs.is_empty(), "empty OIDC CA file");
+    builder = builder.tls_built_in_root_certs(false);
+    for cert in certs {
+        builder = builder.add_root_certificate(cert);
+    }
+    Ok(builder)
+}
+
+pub fn validate_https_endpoint(value: &str) -> Result<()> {
+    secure_endpoint(value).map(|_| ())
+}
+
+fn secure_endpoint(value: &str) -> Result<Url> {
+    let url = endpoint(value)?;
+    ensure!(
+        url.scheme() == "https" && url.query().is_none(),
+        "OIDC requires an absolute HTTPS URL without query parameters"
+    );
+    Ok(url)
 }
 
 async fn response<T: DeserializeOwned>(mut reply: Response, limit: usize) -> Result<T> {

@@ -1,20 +1,28 @@
-//! Native TCP work frames. Each header is kind:u8, encoded:u32be, plain:u32be.
-//! Each direction ends with its own FIN. Compression history ends at each block.
+//! Native work frames. Each header is kind:u8, encoded:u32be, plain:u32be.
+//! Each direction ends with its own FIN. Zstd dictionaries end at each block.
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use portable_atomic::AtomicU64;
-use std::sync::atomic::Ordering;
+use rfrp_proxy::bandwidth::Limiter;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Mutex;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::Semaphore;
 use zstd::bulk::{Compressor, Decompressor};
+
+pub(crate) mod datagram;
+mod compression;
+pub(crate) use compression::Encoder;
+#[doc(hidden)]
+pub mod budget;
+pub use datagram::DatagramStats;
 
 const RAW: u8 = 0;
 const ZSTD: u8 = 1;
 const FIN: u8 = 2;
 const HEADER_LEN: usize = 9;
 const BLOCK_LIMIT: usize = 64 * 1024;
-const MIN_COMPRESS: usize = 1024;
+pub(crate) const MIN_COMPRESS: usize = 1024;
 const WORKERS: usize = 4;
 static CODEC_WORKERS: Semaphore = Semaphore::const_new(WORKERS);
 
@@ -57,18 +65,13 @@ pub enum Compression {
     Off,
 }
 
-pub fn negotiate(client: Compression, server: Compression, compressible: bool) -> Result<bool> {
-    use Compression::{Auto, Off, On};
-    match (client, server) {
-        (Off, On) | (On, Off) => bail!("conflicting compression policies"),
-        (Off, _) | (_, Off) => Ok(false),
-        // Only the endpoint configuring the service can classify its contents.
-        // A gateway-wide On policy cannot reclassify an unmarked Auto service.
-        (Auto, On) if !compressible => {
-            bail!("gateway requires compression on an unclassified service")
-        }
-        (Auto, Auto) | (Auto, On) => Ok(compressible),
-        (On, Auto) | (On, On) => Ok(true),
+impl Compression {
+    pub const fn enabled(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    pub fn is_auto(&self) -> bool {
+        *self == Self::Auto
     }
 }
 
@@ -84,13 +87,51 @@ pub struct RelayStats {
 /// registry lock in the relay. Individual fields may advance during a query.
 #[derive(Default)]
 pub struct RelayProgress {
+    compression: Option<Compression>,
+    private_direct: AtomicU8,
     sent_plain: AtomicU64,
     received_plain: AtomicU64,
     sent_framed: AtomicU64,
     received_framed: AtomicU64,
 }
 
+#[derive(Clone, Copy)]
+struct Direction<'a> {
+    plain: &'a AtomicU64,
+    framed: &'a AtomicU64,
+}
+
 impl RelayProgress {
+    /// Capture the policy at admission, independently of subsequent reloads.
+    pub fn with_compression(compression: Compression) -> Self {
+        Self { compression: Some(compression), ..Self::default() }
+    }
+
+    pub fn compression(&self) -> Option<Compression> {
+        self.compression
+    }
+
+    /// Pending until the private path is committed.
+    pub fn private_direct(&self) -> Option<bool> {
+        match self.private_direct.load(Ordering::Relaxed) {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        }
+    }
+
+    pub fn set_private_direct(&self, direct: bool) {
+        self.private_direct.store(if direct { 2 } else { 1 }, Ordering::Relaxed);
+    }
+
+    fn outbound(&self) -> Direction<'_> {
+        Direction { plain: &self.sent_plain, framed: &self.sent_framed }
+    }
+
+    fn inbound(&self) -> Direction<'_> {
+        Direction { plain: &self.received_plain, framed: &self.received_framed }
+    }
+
     pub fn sent(&self, bytes: u64) {
         self.sent_plain.store(bytes, Ordering::Relaxed);
     }
@@ -126,7 +167,7 @@ fn encode_block(input: &[u8]) -> Result<Option<Vec<u8>>> {
     output.reserve_exact(zstd::zstd_safe::compress_bound(input.len()));
     codec.compress_to_buffer(input, &mut output)?;
     ENCODERS.put(codec);
-    if output.len() < input.len() {
+    if compression::worth_sending(input.len(), output.len()) {
         Ok(Some(output))
     } else {
         recycle(output);
@@ -163,13 +204,60 @@ fn decode_block(encoded: &[u8], plain_len: usize) -> Result<Vec<u8>> {
     Ok(plain)
 }
 
+async fn decompress(buf: &mut Vec<u8>, plain_len: usize) -> Result<()> {
+    let permit = CODEC_WORKERS.acquire().await?;
+    let encoded = std::mem::take(buf);
+    *buf = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let output = decode_block(&encoded, plain_len)?;
+        recycle(encoded);
+        Ok::<_, anyhow::Error>(output)
+    }).await??;
+    Ok(())
+}
+
+// A datagram is always a single block, including an empty datagram.
+pub(crate) async fn write_block(
+    wire: &mut (impl AsyncWrite + Unpin),
+    mut buf: Vec<u8>,
+    n: usize,
+    encoder: &mut Encoder,
+) -> Result<(Vec<u8>, usize)> {
+    let mut compressed = None;
+    if let Some(attempt) = encoder.next_attempt(n) {
+        // Under CPU contention send raw blocks and let the decoder make progress.
+        if let Ok(permit) = CODEC_WORKERS.try_acquire() {
+            (compressed, buf) = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                Ok::<_, anyhow::Error>((encode_block(&buf[..n])?, buf))
+            })
+            .await??;
+            encoder.record(attempt, compressed.is_some());
+        }
+    }
+    let (kind, block) = match &compressed {
+        Some(bytes) => (ZSTD, bytes.as_slice()),
+        None => (RAW, &buf[..n]),
+    };
+    let size = HEADER_LEN + block.len();
+    wire.write_all(&header(kind, block.len(), n)).await?;
+    wire.write_all(block).await?;
+    if let Some(output) = compressed {
+        recycle(output);
+    }
+    wire.flush().await?;
+    Ok((buf, size))
+}
+
 async fn encode_stream(
     mut local: impl AsyncRead + Unpin,
     mut wire: impl AsyncWrite + Unpin,
-    compress: bool,
-    progress: Option<&RelayProgress>,
+    compression: Compression,
+    progress: Option<Direction<'_>>,
+    limit: Option<&Limiter>,
 ) -> Result<(u64, u64)> {
-    let mut buf = vec![0; BLOCK_LIMIT];
+    let mut buf = vec![0; limit.map_or(BLOCK_LIMIT, Limiter::quantum)];
+    let mut encoder = Encoder::new(compression);
     let (mut plain, mut framed) = (0, 0);
     loop {
         let n = local.read(&mut buf).await?;
@@ -178,99 +266,181 @@ async fn encode_stream(
             wire.flush().await?;
             framed += HEADER_LEN as u64;
             if let Some(p) = progress {
-                p.sent_framed.store(framed, Ordering::Relaxed);
+                p.framed.store(framed, Ordering::Relaxed);
             }
             return Ok((plain, framed));
         }
 
-        let mut compressed = None;
-        if compress && n >= MIN_COMPRESS {
-            // Under CPU contention send raw blocks and let the decoder make progress.
-            if let Ok(permit) = CODEC_WORKERS.try_acquire() {
-                (compressed, buf) = tokio::task::spawn_blocking(move || {
-                    let _permit = permit;
-                    Ok::<_, anyhow::Error>((encode_block(&buf[..n])?, buf))
-                })
-                .await??;
-            }
-        }
-        let (kind, block) = match &compressed {
-            Some(bytes) => (ZSTD, bytes.as_slice()),
-            None => (RAW, &buf[..n]),
-        };
-        wire.write_all(&header(kind, block.len(), n)).await?;
-        wire.write_all(block).await?;
+        if let Some(bucket) = limit { bucket.acquire(n).await; }
+        let size;
+        (buf, size) = write_block(&mut wire, buf, n, &mut encoder).await?;
         plain += n as u64;
-        framed += (HEADER_LEN + block.len()) as u64;
+        framed += size as u64;
         if let Some(p) = progress {
-            p.sent(plain);
-            p.sent_framed.store(framed, Ordering::Relaxed);
+            p.plain.store(plain, Ordering::Relaxed);
+            p.framed.store(framed, Ordering::Relaxed);
         }
-        if let Some(output) = compressed {
-            recycle(output);
-        }
-        wire.flush().await?;
     }
+}
+
+fn frame_lengths(
+    bytes: &[u8; HEADER_LEN],
+    compress: bool,
+    sizes: std::ops::RangeInclusive<usize>,
+) -> Result<Option<(usize, usize)>> {
+    let kind = bytes[0];
+    let encoded_len = u32::from_be_bytes(bytes[1..5].try_into()?) as usize;
+    let plain_len = u32::from_be_bytes(bytes[5..9].try_into()?) as usize;
+    if kind == FIN {
+        ensure!(encoded_len == 0 && plain_len == 0, "invalid FIN");
+        return Ok(None);
+    }
+    ensure!(sizes.contains(&encoded_len) && sizes.contains(&plain_len), "invalid work frame length");
+    match kind {
+        RAW => ensure!(encoded_len == plain_len, "invalid raw length"),
+        ZSTD => ensure!(compress && encoded_len > 0 && encoded_len < plain_len, "invalid compressed work frame"),
+        _ => bail!("unknown work frame kind"),
+    }
+    Ok(Some((encoded_len, plain_len)))
+}
+
+// Read and validate the frame before deciding whether it needs decoding.
+async fn read_frame(
+    wire: &mut (impl AsyncRead + Unpin),
+    buf: &mut Vec<u8>,
+    compress: bool,
+    sizes: std::ops::RangeInclusive<usize>,
+) -> Result<Option<(u8, usize)>> {
+    let mut bytes = [0; HEADER_LEN];
+    wire.read_exact(&mut bytes).await.context("expected work frame or FIN")?;
+    let Some((encoded_len,plain_len)) = frame_lengths(&bytes, compress, sizes)? else {
+        return Ok(None);
+    };
+    buf.resize(encoded_len, 0);
+    wire.read_exact(buf).await?;
+    Ok(Some((bytes[0], plain_len)))
+}
+
+pub(crate) async fn read_block(
+    wire: &mut (impl AsyncRead + Unpin),
+    buf: &mut Vec<u8>,
+    compress: bool,
+    sizes: std::ops::RangeInclusive<usize>,
+) -> Result<Option<usize>> {
+    let Some((kind, plain_len)) = read_frame(wire, buf, compress, sizes).await? else {
+        return Ok(None);
+    };
+    let encoded_len = buf.len();
+    if kind == ZSTD {
+        decompress(buf, plain_len).await?;
+    }
+    Ok(Some(encoded_len + HEADER_LEN))
+}
+
+/// Relay private traffic with independent policies on each leg. Measure
+/// framed bytes on the provider leg, after the destination accepts the frame.
+pub(crate) async fn forward_frames(
+    visitor: impl AsyncRead + AsyncWrite + Unpin,
+    provider: impl AsyncRead + AsyncWrite + Unpin,
+    visitor_mode: Compression,
+    provider_mode: Compression,
+    udp: bool,
+    progress: &RelayProgress,
+) -> Result<RelayStats> {
+    async fn copy(
+        mut from: impl AsyncRead + Unpin,
+        mut to: impl AsyncWrite + Unpin,
+        input: Compression,
+        output: Compression,
+        to_provider: bool,
+        udp: bool,
+        progress: Direction<'_>,
+    ) -> Result<()> {
+        let sizes = if udp { 0..=datagram::MAX_PAYLOAD } else { 1..=BLOCK_LIMIT };
+        // Both ends already agreed on the frame types. A RAW block from
+        // On has already had a chance to compress, so Auto can forward it.
+        let try_raw = matches!((input, output),
+            (Compression::Off, Compression::Auto | Compression::On) |
+            (Compression::Auto, Compression::On));
+        let mut encoder = Encoder::new(output);
+        let mut buf = Vec::new();
+        loop {
+            let Some((kind, logical)) = read_frame(&mut from, &mut buf, input.enabled(), sizes.clone()).await? else {
+                to.write_all(&header(FIN, 0, 0)).await?;
+                to.flush().await?;
+                progress.framed.fetch_add(HEADER_LEN as u64, Ordering::Relaxed);
+                return Ok(());
+            };
+            let received = HEADER_LEN + buf.len();
+            let written;
+            if kind == RAW && try_raw {
+                (buf, written) = write_block(&mut to, buf, logical, &mut encoder).await?;
+            } else {
+                let mut tag = kind;
+                if kind == ZSTD && !output.enabled() {
+                    decompress(&mut buf, logical).await?;
+                    tag = RAW;
+                } else if kind == ZSTD && output == Compression::Auto {
+                    encoder.reset();
+                }
+                to.write_all(&header(tag, buf.len(), logical)).await?;
+                to.write_all(&buf).await?;
+                to.flush().await?;
+                written = HEADER_LEN + buf.len();
+            }
+            let framed = if to_provider { written } else { received };
+            progress.plain.fetch_add(logical as u64, Ordering::Relaxed);
+            progress.framed.fetch_add(framed as u64, Ordering::Relaxed);
+        }
+    }
+    let (vr,vw)=tokio::io::split(visitor);
+    let (pr,pw)=tokio::io::split(provider);
+    let outgoing = copy(vr, pw, visitor_mode, provider_mode, true, udp, progress.outbound());
+    let incoming = copy(pr, vw, provider_mode, visitor_mode, false, udp, progress.inbound());
+    if udp {
+        // Datagram associations are retired together. Either endpoint may
+        // send FIN after idle expiry, and does not wait for a second FIN.
+        tokio::select! { result=outgoing => result?, result=incoming => result? }
+    } else {
+        tokio::try_join!(outgoing,incoming)?;
+    }
+    Ok(progress.snapshot())
 }
 
 async fn decode_stream(
     mut wire: impl AsyncRead + Unpin,
     mut local: impl AsyncWrite + Unpin,
     compress: bool,
-    progress: Option<&RelayProgress>,
+    progress: Option<Direction<'_>>,
+    limit: Option<&Limiter>,
 ) -> Result<(u64, u64)> {
     let (mut plain, mut framed) = (0, 0);
     let mut buf = Vec::new();
     loop {
-        let mut bytes = [0; HEADER_LEN];
-        wire.read_exact(&mut bytes)
-            .await
-            .context("expected work frame or FIN")?;
-        let kind = bytes[0];
-        let encoded_len = u32::from_be_bytes(bytes[1..5].try_into()?) as usize;
-        let plain_len = u32::from_be_bytes(bytes[5..9].try_into()?) as usize;
-        if kind == FIN {
-            ensure!(encoded_len == 0 && plain_len == 0, "invalid FIN");
+        let Some(size) = read_block(&mut wire, &mut buf, compress, 1..=BLOCK_LIMIT).await? else {
             local.shutdown().await?;
             framed += HEADER_LEN as u64;
             if let Some(p) = progress {
-                p.received_framed.store(framed, Ordering::Relaxed);
+                p.framed.store(framed, Ordering::Relaxed);
             }
             return Ok((plain, framed));
-        }
-
-        ensure!(
-            (1..=BLOCK_LIMIT).contains(&encoded_len) && (1..=BLOCK_LIMIT).contains(&plain_len),
-            "invalid work frame length"
-        );
-        match kind {
-            RAW => ensure!(encoded_len == plain_len, "invalid raw length"),
-            ZSTD => ensure!(
-                compress && encoded_len < plain_len,
-                "invalid compressed work frame"
-            ),
-            _ => bail!("unknown work frame kind"),
-        }
-        buf.resize(encoded_len, 0);
-        wire.read_exact(&mut buf).await?;
-        if kind == RAW {
-            local.write_all(&buf).await?;
+        };
+        if let Some(bucket) = limit {
+            // A compressed or very large block must not bypass the local cap.
+            for chunk in buf.chunks(bucket.quantum()) {
+                bucket.acquire(chunk.len()).await;
+                local.write_all(chunk).await?;
+                plain += chunk.len() as u64;
+                if let Some(p) = progress { p.plain.store(plain, Ordering::Relaxed); }
+            }
         } else {
-            let permit = CODEC_WORKERS.acquire().await?;
-            let (output, reusable) = tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                Ok::<_, anyhow::Error>((decode_block(&buf, plain_len)?, buf))
-            })
-            .await??;
-            local.write_all(&output).await?;
-            recycle(output);
-            buf = reusable;
+            local.write_all(&buf).await?;
+            plain += buf.len() as u64;
         }
-        plain += plain_len as u64;
-        framed += (encoded_len + HEADER_LEN) as u64;
+        framed += size as u64;
         if let Some(p) = progress {
-            p.received(plain);
-            p.received_framed.store(framed, Ordering::Relaxed);
+            p.plain.store(plain, Ordering::Relaxed);
+            p.framed.store(framed, Ordering::Relaxed);
         }
     }
 }
@@ -280,14 +450,55 @@ where
     L: AsyncRead + AsyncWrite + Unpin,
     W: AsyncRead + AsyncWrite + Unpin,
 {
-    relay_with_progress(local, wire, zstd_enabled, None).await
+    let mode = if zstd_enabled { Compression::On } else { Compression::Off };
+    transfer(local, wire, mode, None, None).await
 }
 
-pub(crate) async fn relay_with_progress<L, W>(
+// Account only successful writes. Tokio preserves each direction's EOF
+// independently, including the SSH channel's extended half-close lifetime.
+pub async fn relay_tcp(
+    public: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    work: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    progress: &RelayProgress,
+    to_tunnel: usize, from_tunnel: usize,
+) -> Result<()> {
+    use tokio_util::io::InspectWriter;
+    let (mut up, mut down) = (0u64, 0u64);
+    let mut work = InspectWriter::new(work, |bytes: &[u8]| {
+        up = up.saturating_add(bytes.len() as u64);
+        progress.sent(up);
+    });
+    let mut public = InspectWriter::new(public, |bytes: &[u8]| {
+        down = down.saturating_add(bytes.len() as u64);
+        progress.received(down);
+    });
+    tokio::io::copy_bidirectional_with_sizes(&mut public, &mut work, to_tunnel, from_tunnel).await?;
+    Ok(())
+}
+
+pub(crate) async fn raw_provider(
+    provider: impl AsyncRead + AsyncWrite + Unpin,
+    visitor: impl AsyncRead + AsyncWrite + Unpin,
+    compression: Compression,
+    progress: &RelayProgress,
+) -> Result<()> {
+    // The visitor speaks the native codec. Count decoded requests as uploads
+    // and encoded replies as downloads, including FIN in each frame total.
+    let (read, write) = tokio::io::split(provider);
+    let (input, output) = tokio::io::split(visitor);
+    tokio::try_join!(
+        encode_stream(read, output, compression, Some(progress.inbound()), None),
+        decode_stream(input, write, compression.enabled(), Some(progress.outbound()), None),
+    )?;
+    Ok(())
+}
+
+pub(crate) async fn transfer<L, W>(
     local: L,
     wire: W,
-    zstd_enabled: bool,
+    compression: Compression,
     progress: Option<&RelayProgress>,
+    limit: Option<&Limiter>,
 ) -> Result<RelayStats>
 where
     L: AsyncRead + AsyncWrite + Unpin,
@@ -296,8 +507,8 @@ where
     let (local_read, local_write) = tokio::io::split(local);
     let (wire_read, wire_write) = tokio::io::split(wire);
     let ((sent_plain, sent_framed), (received_plain, received_framed)) = tokio::try_join!(
-        encode_stream(local_read, wire_write, zstd_enabled, progress),
-        decode_stream(wire_read, local_write, zstd_enabled, progress),
+        encode_stream(local_read, wire_write, compression, progress.map(RelayProgress::outbound), limit),
+        decode_stream(wire_read, local_write, compression.enabled(), progress.map(RelayProgress::inbound), limit),
     )?;
     Ok(RelayStats {
         sent_plain,
@@ -313,14 +524,150 @@ mod tests {
     use tokio::io::duplex;
 
     #[test]
-    fn service_controls_data_classification() {
+    fn progress_tracks_admission_policy_and_path_independently() {
+        assert_eq!(RelayProgress::default().compression(), None);
+        let progress = RelayProgress::with_compression(Compression::On);
+        assert_eq!(progress.private_direct(), None);
+        progress.set_private_direct(true);
+        assert_eq!(progress.private_direct(), Some(true));
+        progress.set_private_direct(false);
+        assert_eq!(progress.private_direct(), Some(false));
+        assert_eq!(progress.compression(), Some(Compression::On));
+    }
+
+    #[tokio::test]
+    async fn private_relay_raw_provider_counts_each_direction_after_half_close() {
+        let (mut app, local) = duplex(256);
+        let (visitor, wire) = duplex(256);
+        let (provider, mut backend) = duplex(256);
+        let progress = RelayProgress::default();
+        let exchange = async {
+            app.write_all(b"query").await.unwrap();
+            app.shutdown().await.unwrap();
+            let mut bytes = Vec::new();
+            backend.read_to_end(&mut bytes).await.unwrap();
+            assert_eq!(bytes, b"query");
+            backend.write_all(&[42; 1024]).await.unwrap();
+            backend.shutdown().await.unwrap();
+            bytes.clear();
+            app.read_to_end(&mut bytes).await.unwrap();
+            assert_eq!(bytes, [42; 1024]);
+        };
+        let ((), stats, result) = tokio::join!(
+            exchange, relay(local, visitor, true), raw_provider(provider, wire, Compression::On, &progress)
+        );
+        result.unwrap();
+        let expected = stats.unwrap();
+        let actual = progress.snapshot();
+        assert_eq!((actual.sent_plain, actual.received_plain), (5, 1024));
+        assert_eq!(actual.sent_framed, expected.sent_framed);
+        assert_eq!(actual.received_framed, expected.received_framed);
+    }
+
+    #[tokio::test]
+    async fn private_relay_preserves_encoded_bytes_and_validates_length_before_forwarding() {
+        let (mut a,visitor)=duplex(4096);
+        let (provider,mut b)=duplex(4096);
+        let payload=vec![0x55;BLOCK_LIMIT];
+        let compressed=zstd::bulk::compress(&payload,3).unwrap();
+        let mut frame=header(ZSTD,compressed.len(),payload.len()).to_vec();
+        frame.extend(compressed);
+        frame.extend(header(FIN,0,0));
+        a.write_all(&frame).await.unwrap();
+        b.write_all(&header(FIN,0,0)).await.unwrap();
+        let stats=forward_frames(visitor,provider,Compression::On,Compression::Auto,false,&RelayProgress::default()).await.unwrap();
+        let mut received=Vec::new();
+        b.read_to_end(&mut received).await.unwrap();
+        assert_eq!(received,frame);
+        assert_eq!(stats.sent_plain, BLOCK_LIMIT as u64);
+        assert_eq!(stats.sent_framed,frame.len() as u64);
+        let (mut a,visitor)=duplex(256);
+        let (provider,mut b)=duplex(256);
+        a.write_all(&header(ZSTD,20,BLOCK_LIMIT)).await.unwrap();
+        assert!(forward_frames(visitor,provider,Compression::On,Compression::On,true,&RelayProgress::default()).await.is_err());
+        assert_eq!(b.read(&mut [0]).await.unwrap(),0);
+    }
+
+    #[tokio::test]
+    async fn private_legs_have_independent_policies_and_count_provider_bytes() {
         use Compression::{Auto, Off, On};
-        assert!(!negotiate(Auto, Auto, false).unwrap());
-        assert!(negotiate(Auto, Auto, true).unwrap());
-        assert!(negotiate(On, Auto, false).unwrap());
-        assert!(negotiate(Auto, On, false).is_err());
-        assert!(negotiate(Off, On, true).is_err());
-        assert!(!negotiate(Auto, Off, true).unwrap());
+        let request = [0x42; 4096];
+        let reply = [0x19; 2048];
+        for a in [Off, Auto, On] {
+            for b in [Off, Auto, On] {
+                let (mut client, visitor) = duplex(8192);
+                let (provider, mut server) = duplex(8192);
+                let progress = RelayProgress::default();
+                let send = async {
+                    let encoded = if a.enabled() { encode_block(&request).unwrap().unwrap() } else { request.to_vec() };
+                    let tag = if a.enabled() { ZSTD } else { RAW };
+                    client.write_all(&header(tag, encoded.len(), request.len())).await.unwrap();
+                    client.write_all(&encoded).await.unwrap();
+                    client.write_all(&header(FIN, 0, 0)).await.unwrap();
+                    let mut buf = Vec::new();
+                    read_block(&mut client, &mut buf, a.enabled(), 1..=BLOCK_LIMIT).await.unwrap().unwrap();
+                    assert_eq!(buf, reply);
+                    assert!(read_block(&mut client, &mut buf, a.enabled(), 1..=BLOCK_LIMIT).await.unwrap().is_none());
+                };
+                let respond = async {
+                    let mut buf = Vec::new();
+                    let n = read_block(&mut server, &mut buf, b.enabled(), 1..=BLOCK_LIMIT).await.unwrap().unwrap();
+                    assert_eq!(buf, request);
+                    assert!(read_block(&mut server, &mut buf, b.enabled(), 1..=BLOCK_LIMIT).await.unwrap().is_none());
+                    let encoded = if b.enabled() { encode_block(&reply).unwrap().unwrap() } else { reply.to_vec() };
+                    let tag = if b.enabled() { ZSTD } else { RAW };
+                    server.write_all(&header(tag, encoded.len(), reply.len())).await.unwrap();
+                    server.write_all(&encoded).await.unwrap();
+                    server.write_all(&header(FIN, 0, 0)).await.unwrap();
+                    (n + HEADER_LEN, encoded.len() + 2 * HEADER_LEN)
+                };
+                let ((), (sent, received), stats) = tokio::join!(
+                    send, respond, forward_frames(visitor, provider, a, b, false, &progress)
+                );
+                let stats = stats.unwrap();
+                assert_eq!(stats.sent_plain, request.len() as u64);
+                assert_eq!(stats.received_plain, reply.len() as u64);
+                assert_eq!(stats.sent_framed, sent as u64);
+                assert_eq!(stats.received_framed, received as u64);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn private_udp_relay_preserves_empty_packet_and_decodes_for_off() -> Result<()> {
+        let (mut client, visitor) = duplex(8192);
+        let (provider, mut server) = duplex(8192);
+        let data = [42; 4096];
+        let encoded = encode_block(&data)?.unwrap();
+        client.write_all(&header(RAW, 0, 0)).await?;
+        client.write_all(&header(ZSTD, encoded.len(), data.len())).await?;
+        client.write_all(&encoded).await?;
+        client.write_all(&header(FIN, 0, 0)).await?;
+        let stats = forward_frames(visitor, provider, Compression::Auto, Compression::Off, true,
+                                   &RelayProgress::default()).await?;
+        let mut buf = Vec::new();
+        assert_eq!(read_block(&mut server, &mut buf, false, 0..=datagram::MAX_PAYLOAD).await?, Some(HEADER_LEN));
+        assert!(buf.is_empty());
+        assert!(read_block(&mut server, &mut buf, false, 0..=datagram::MAX_PAYLOAD).await?.is_some());
+        assert_eq!(buf, data);
+        assert!(read_block(&mut server, &mut buf, false, 0..=datagram::MAX_PAYLOAD).await?.is_none());
+        assert_eq!(stats.sent_framed, (data.len() + 3 * HEADER_LEN) as u64);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn private_relay_rejects_zstd_on_off_input_and_corrupt_conversion() {
+        for (a,b) in [(Compression::Off, Compression::On), (Compression::Auto, Compression::Off)] {
+            let (mut client, visitor) = duplex(128);
+            let (provider, mut server) = duplex(128);
+            client.write_all(&header(ZSTD, 3, 4096)).await.unwrap();
+            client.write_all(b"bad").await.unwrap();
+            client.write_all(&header(FIN, 0, 0)).await.unwrap();
+            let progress = RelayProgress::default();
+            assert!(forward_frames(visitor, provider, a, b, false, &progress).await.is_err());
+            assert_eq!(server.read(&mut [0]).await.unwrap(), 0);
+            assert_eq!(progress.snapshot().sent_framed, 0);
+        }
     }
 
     #[tokio::test]
@@ -363,7 +710,7 @@ mod tests {
             (header(RAW, 0, 0), false),
             (header(RAW, 4, 4), false),
         ] {
-            assert!(decode_stream(frame.as_slice(), tokio::io::sink(), compress, None)
+            assert!(decode_stream(frame.as_slice(), tokio::io::sink(), compress, None, None)
                 .await
                 .is_err());
         }
@@ -420,7 +767,7 @@ mod tests {
         wire.extend_from_slice(&bad);
         wire.extend_from_slice(&header(FIN, 0, 0));
         let mut output = Vec::new();
-        assert!(decode_stream(wire.as_slice(), &mut output, true, None)
+        assert!(decode_stream(wire.as_slice(), &mut output, true, None, None)
             .await
             .is_err());
         assert_eq!(output, expected);

@@ -21,7 +21,6 @@ export interface Diagnostics {
       last_accepted_ms_ago?:number,remaining_ms?:number}
     keepalive?: {interval_seconds:number,timeout_seconds:number,sent:number,acknowledged:number,
       pending_ms?:number,last_ack_ms_ago?:number}
-    compression?: {policy:string,revision:number,dynamic:boolean,pending_revision?:number}
     registrations?: {accepted:number,rejected:number,withdrawn:number,
       last_rejection?:{name?:string,reason:string,occurred_unix:number}}
   }
@@ -65,15 +64,24 @@ export function groups(page:Page, d:Diagnostics, selected:Row): Group[] {
   const hb = s?.heartbeat
   const ka = s?.keepalive
   const pool = client?.pool_policy
-  const compression = s?.compression
   const id = page.mapping?.id ?? selected.mapping_id
 
   if (id) {
     add('mapping',[
       ['mappingId','#'+id],['localName',selected.local_name],
-      ['status',!page.mapping?t('original'):page.mapping.draining?t('drain'):t('active'), !page.mapping],
-      ['compression',selected.compression_enabled!=null ? bool(selected.compression_enabled):undefined],
+      ['status',selected.closed_unix || page.lastKnown ? undefined :
+        !page.mapping?t('original'):page.mapping.draining?t('drain'):t('active'), !page.mapping],
+      ['compression',selected.private_path ? undefined :
+        selected.compression ?? (selected.compression_enabled!=null ? bool(selected.compression_enabled) : undefined)],
       ['protocol',selected.http_version],['httpKind',selected.http_kind?.toUpperCase()],
+    ])
+  }
+  if (selected.private_path) {
+    const path = selected.private_path
+    add('compression',[
+      ['privatePath',t(path==='direct'?'directPath':path==='relay'?'relayPath':'pending')],
+      ['accessPolicy',selected.access_compression],
+      ['providerPolicy',path==='relay' ? selected.provider_compression : undefined],
     ])
   }
   if (backend) {
@@ -164,12 +172,6 @@ export function groups(page:Page, d:Diagnostics, selected:Row): Group[] {
         ['dynamic',pool.pending?t('pending'):bool(pool.dynamic)],['revision',pool.revision],['limitRevision',pool.limit_revision],
         ['wait',s.pending_work_requests],['fulfilled',s.fulfilled_work_requests],['timeout',s.timed_out_work_requests],
         ['cancelled',s.cancelled_work_requests],['workRejected',s.rejected_work_connections],['staleWork',s.stale_work_connections],
-      ])
-    }
-    if (primary && compression) {
-      add('compression',[
-        ['dynamic',bool(compression.dynamic)],['policy',compression.policy],['revision',compression.revision],
-        ['pending',compression.pending_revision]
       ])
     }
   }

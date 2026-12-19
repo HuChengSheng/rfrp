@@ -26,11 +26,14 @@ fn command(program: &'static str) -> Command {
         .help("Authorized device name, e.g. nas");
     let ports = Arg::new("ports")
         .long("ports")
-        .required(true)
+        .required_unless_present("private-only")
+        .conflicts_with("private-only")
         .num_args(1..)
         .value_parser(value_parser!(u16).range(1..))
         .value_name("PORT")
-        .help("Allowed TCP ports, e.g. 6000 6001");
+        .help("Allowed gateway ports, e.g. 6000 6001");
+    let private_only = Arg::new("private-only").long("private-only").action(clap::ArgAction::SetTrue)
+        .help("Issue with no public port grants. Configure [[private_services]] on the gateway");
     let cmd = Command::new(program)
         .bin_name(if program == "rfrpc" {
             "rfrpc id"
@@ -56,7 +59,7 @@ fn command(program: &'static str) -> Command {
             .arg(Arg::new("key").long("key").requires("cert").value_name("FILE")
                 .help("Private key for the staged device certificate, requires --cert"))
             .arg(Arg::new("grant").long("grant").value_name("FILE")
-                .help("Require the device fingerprint and all requested TCP ports to match one grant"))
+                .help("Check the device fingerprint, fixed ports and automatic port capacity against one grant"))
             .arg(Arg::new("issuer-ca").long("issuer-ca").value_name("FILE")
                 .help("CA for checking the device chain when different from tls.ca_file"))
             .arg(Arg::new("json").long("json").short('j').action(clap::ArgAction::SetTrue))
@@ -99,19 +102,21 @@ fn command(program: &'static str) -> Command {
                 .value_parser(value_parser!(u32).range(0..=90)).value_name("DAYS")
                 .help("Renew with at most this many days remaining (default 30)"))
             .arg(Arg::new("json").long("json").short('j').action(clap::ArgAction::SetTrue))
-            .after_help("rfrps id rd --ca gateway --grant issued/grant.toml --current issued/agent.pem --csr device/agent.csr --out next -j\nDeploy next/renewal.toml in place of the old grant, then reload grants.\nThe client needs auto_renew_device = true. Renewal restarts the device session."))
+            .after_help("rfrps id rd --ca gateway --grant issued/grant.toml --current issued/agent.pem --csr device/agent.csr --out next -j\nDeploy next/renewal.toml in place of the old grant. Run reload users for named accounts or reload grants for standalone grants.\nThe client needs auto_renew_device = true. Renewal restarts the device session."))
         .subcommand(Command::new("issue")
             .about("Sign a verified device request and write agent.pem, ca.pem and grant.toml")
             .arg(ca)
+            .arg(Arg::new("user").long("user").action(clap::ArgAction::SetTrue)
+                .help("Write an [auth.users.NAME] mTLS account using --name instead of a standalone [[grants]] entry"))
             .arg(Arg::new("csr").long("csr").required(true).value_name("FILE")
                 .help("Device's agent.csr. Confirm its SHA-256 with the device first."))
             .arg(Arg::new("csr-sha256").long("csr-sha256").value_name("HEX")
                 .help("Require this SHA-256 of the DER request obtained directly from the device"))
-            .arg(name.clone()).arg(ports.clone()).arg(out.clone())
+            .arg(name.clone()).arg(ports.clone()).arg(private_only.clone()).arg(out.clone())
             .after_help("Example: rfrps id issue --ca gateway --csr device/agent.csr --name nas --ports 6000 --out issued"))
         .subcommand(Command::new("scram")
             .about("Generate password and verifier for explicitly unencrypted native TCP")
-            .arg(name).arg(ports).arg(out)
+            .arg(name).arg(ports).arg(private_only).arg(out)
             .after_help("Example: rfrps id scram --name nas --ports 6000 --out credentials"))
 }
 
@@ -184,6 +189,7 @@ pub fn handle(program: &'static str, args: &[String]) -> Result<bool> {
             name,
             &ports(values),
             values.get_one::<String>("csr-sha256").map(String::as_str),
+            values.get_flag("user"),
         )?,
         "scram" => scram(out, name, &ports(values))?,
         _ => bail!("unknown identity action"),
@@ -194,6 +200,8 @@ pub fn handle(program: &'static str, args: &[String]) -> Result<bool> {
 fn check_device(config: &Path, grant: Option<&Path>, issuer: Option<&Path>,
                 staged: Option<(&String, &String)>, json: bool) -> Result<()> {
     let config = crate::config::ClientConfig::load(config)?;
+    ensure!(config.auth.as_ref().is_none_or(|a| a.method() == "mtls"),
+            "id check requires client certificate authentication");
     let mut files = config.tls.context("identity check requires native mutual TLS")?;
     if let Some((cert, key)) = staged {
         files.cert_file = cert.into();
@@ -203,10 +211,26 @@ fn check_device(config: &Path, grant: Option<&Path>, issuer: Option<&Path>,
     let fingerprint = hex::encode(certificate.fingerprint());
     let identity = if let Some(path) = grant {
         let device = renewal::read_grant(path)?;
+        if device.account {
+            ensure!(config.auth.as_ref().and_then(|auth| auth.name()) == Some(device.name.as_str()),
+                "auth.name does not match the mTLS account in the grant");
+        }
         ensure!(fingerprint.eq_ignore_ascii_case(&device.fingerprint), "device fingerprint differs from grant");
-        ensure!(!device.ports.is_empty() && !device.ports.contains(&0)
-                && config.services.iter().all(|s| device.ports.contains(&s.port)),
-                "device grant does not cover configured ports");
+        let mut tcp = std::collections::HashSet::new();
+        let mut udp = std::collections::HashSet::new();
+        let mut requested = [0usize; 2];
+        for service in &config.services {
+            let Some(port) = service.port else { continue };
+            let datagram = service.kind == crate::config::ServiceKind::Udp;
+            if port == 0 {
+                requested[usize::from(datagram)] += 1;
+            } else {
+                ensure!(device.ports.binary_search(&port).is_ok(), "device grant does not cover configured ports");
+                if datagram { udp.insert(port); } else { tcp.insert(port); }
+            }
+        }
+        ensure!(requested[0] + tcp.len() <= device.ports.len() && requested[1] + udp.len() <= device.ports.len(),
+            "too few granted ports for the requested TCP or UDP mappings. Grant more ports or remove a service");
         Some(device.name)
     } else {
         None
@@ -230,6 +254,7 @@ fn check_device(config: &Path, grant: Option<&Path>, issuer: Option<&Path>,
 }
 
 fn ports(values: &ArgMatches) -> Vec<u16> {
+    if values.get_flag("private-only") { return Vec::new(); }
     let mut ports: Vec<_> = values
         .get_many::<u16>("ports")
         .expect("required ports")
@@ -242,6 +267,15 @@ fn ports(values: &ArgMatches) -> Vec<u16> {
 
 fn grant(name: &str, ports: &[u16], credential: &str) -> String {
     format!("[[grants]]\nname = \"{name}\"\n{credential}\nports = {ports:?}\n")
+}
+
+fn certificate_grant(name: &str, ports: &[u16], fingerprint: &str, account: bool) -> String {
+    if account {
+        let ranges = crate::token::port_ranges(ports);
+        format!("[auth.users.\"{name}\"]\nmethod = \"mtls\"\nfingerprint = \"{fingerprint}\"\nallow_ports = {ranges:?}\n")
+    } else {
+        grant(name, ports, &format!("fingerprint = \"{fingerprint}\""))
+    }
 }
 
 fn scram(out: &Path, name: &str, ports: &[u16]) -> Result<()> {
@@ -265,7 +299,7 @@ fn scram(out: &Path, name: &str, ports: &[u16]) -> Result<()> {
             ("grant.toml", &grant),
         ],
     )?;
-    println!("Plaintext TCP only. Give password.txt to the agent and verifier.json and grant.toml to the gateway.");
+    println!("Plaintext tunnel only. Give password.txt to the agent and verifier.json and grant.toml to the gateway.");
     Ok(())
 }
 

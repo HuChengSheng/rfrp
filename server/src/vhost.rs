@@ -141,29 +141,7 @@ impl Drop for Lease {
 }
 pub(crate) const MAX_ROUTE_COMBINATIONS: usize = 1024;
 
-pub fn domain(raw: &str) -> Result<String> {
-    let name = raw.strip_suffix('.').unwrap_or(raw);
-    ensure!(
-        !name.is_empty()
-            && name.len() <= 253
-            && name.split('.').all(|l| !l.is_empty()
-                && l.len() <= 63
-                && !l.starts_with('-')
-                && !l.ends_with('-')
-                && l.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')),
-        "expected an exact DNS name"
-    );
-    Ok(name.to_ascii_lowercase())
-}
-pub fn domain_pattern(raw: &str) -> Result<String> {
-    if raw == "*" {
-        return Ok(raw.to_owned());
-    }
-    if let Some(suffix) = raw.strip_prefix("*.") {
-        return Ok(format!("*.{}", domain(suffix)?));
-    }
-    domain(raw)
-}
+pub use rfrp_http::routing::{domain, domain_pattern};
 
 /// Resolve and validate the whole registration before publishing any route.
 pub fn registration_domains(custom: &[String], subdomain: &str, base: &str) -> Result<Vec<String>> {
@@ -385,31 +363,7 @@ impl Routes {
 async fn https(mut socket: impl frp_wire::websocket::TransportIo, peer: SocketAddr, local: SocketAddr, routes: Routes) -> Result<()> {
     // Record bytes consumed during routing. The backend terminates TLS and
     // must receive the entire original handshake, including fragmented records.
-    let (host, prefix) = timeout(TIMEOUT, async {
-        let mut prefix = Vec::new();
-        let mut acceptor = tokio_rustls::rustls::server::Acceptor::default();
-        loop {
-            let mut buf = [0; 4096];
-            let n = socket.read(&mut buf).await?;
-            ensure!(
-                n > 0 && prefix.len() + n <= 65536,
-                "invalid or oversized TLS ClientHello"
-            );
-            prefix.extend_from_slice(&buf[..n]);
-            let mut data = Cursor::new(&buf[..n]);
-            while data.position() < n as u64 {
-                ensure!(acceptor.read_tls(&mut data)? > 0, "invalid TLS record");
-                if let Some(hello) = acceptor
-                    .accept()
-                    .map_err(|_| anyhow::anyhow!("invalid TLS ClientHello"))?
-                {
-                    let host = hello.client_hello().server_name().map(str::to_owned);
-                    return Ok::<_, anyhow::Error>((host, prefix));
-                }
-            }
-        }
-    })
-    .await??;
+    let (host, prefix) = timeout(TIMEOUT, rfrp_http::routing::client_hello(&mut socket)).await??;
     let Some(route) = host.as_deref().and_then(|name| routes.find(true, name, b"", "")) else {
         // Like frps v0.72.0, reject unmatched names before presenting any
         // certificate. TLS alert record, version 0x0303, fatal unrecognized_name.

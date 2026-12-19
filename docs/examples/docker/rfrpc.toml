@@ -3,10 +3,22 @@ mode = "native"
 server = "gateway:7443"
 client_id = "compose-demo"
 local_status = true
+# Optional in current source builds. Both examples mount /etc/rfrp read-write on the client.
+# This saves mappings next to rfrpc.toml. Keep disabled on image 0.1.1.
+# local_reload = true
+# dynamic_services = true
+# store_file = "routes.store"
 
 [auth]
 method = "token"
 token_file = "/etc/rfrp/connection.key"
+
+# Current builds only. Keep Docker DNS for Compose service names.
+# To use a proxy, set HTTPS_PROXY in this container. Add gateway to
+# NO_PROXY when connecting to it directly over the Compose network.
+# [transport]
+# proxy_from_env = true
+# dns_server = "192.168.1.1"  # Only if it resolves your first hop.
 
 [log]
 to = "console"
@@ -20,3 +32,6 @@ type = "tcp"
 listen = ":6000"
 # localhost would point back to this client container.
 target = "origin:8080"
+# Current builds inherit automatic compression. Use "off" for data that
+# mixes secrets with untrusted input or is already compressed.
+# compression = "off"

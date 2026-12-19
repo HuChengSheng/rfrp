@@ -189,6 +189,7 @@ impl Proxies<'_> {
         let locations = Option::<Vec<String>>::deserialize(&req["locations"])?.unwrap_or_default();
         ensure!(locations.is_empty() || kind == ProxyType::Http, "locations requires an HTTP proxy");
         match kind {
+            ProxyType::Ptcp | ProxyType::Pudp | ProxyType::Vnet => anyhow::bail!("private native services require native mode"),
             ProxyType::Stcp | ProxyType::Sudp | ProxyType::Xtcp => {
                 let allowed = Option::<Vec<String>>::deserialize(&req["allow_users"])
                     .map_err(|_| anyhow::anyhow!("invalid allow_users"))?.unwrap_or_default();

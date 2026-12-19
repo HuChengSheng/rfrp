@@ -1,5 +1,7 @@
 use super::{Query, Record, State};
 use serde_json::Value;
+mod usage;
+pub(super) use usage::Usage;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum View {
@@ -89,10 +91,17 @@ impl State {
             _ => connection.as_ref().or(mapping.as_ref())
                 .and_then(|r| registry.sessions.get(&r.login_id?)),
         }.cloned();
+        // Only the console detail route may read a closed snapshot. Keep the
+        // live and external APIs strictly live, including connection counts.
+        let closed = match view {
+            View::Connection(id) if connection.is_none() && live.is_some_and(|(scope,_)| scope == "console-connection") =>
+                registry.usage.as_ref().and_then(|u| u.closed(id)),
+            _ => None,
+        };
         let missing = match view {
             View::Client(_) => client.is_none(),
             View::Mapping(_) => mapping.is_none(),
-            View::Connection(_) => connection.is_none(),
+            View::Connection(_) => connection.is_none() && closed.is_none(),
             _ => false,
         };
         query.command = match view {
@@ -141,7 +150,7 @@ impl State {
             status, missing,
             client,
             mapping: mapping.as_deref().map(Record::render),
-            connection: connection.as_deref().map(Record::render),
+            connection: connection.as_deref().map(Record::render).or(closed),
             list,
         })
     }

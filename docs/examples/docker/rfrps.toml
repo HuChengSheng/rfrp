@@ -14,7 +14,7 @@ allow_ports = ["6000"]
 
 [transport]
 encryption = "required"
-compression = "auto"
+# Compression is configured on the client.
 
 # Send structured logs to docker compose logs. No dashboard is exposed.
 [log]

@@ -30,6 +30,9 @@ ENV RFRP_NONINTERACTIVE=1
 USER 65532:65532
 
 FROM runtime AS client
+USER root
+RUN install -d -m 0700 -o 65532 -g 65532 /var/lib/rfrp
+USER 65532:65532
 COPY --from=build /bin-out/rfrpc /usr/local/bin/
 ENTRYPOINT ["/usr/local/bin/rfrpc"]
 

@@ -1,4 +1,7 @@
 pub mod headers;
+pub mod websocket;
+pub mod connect;
+pub mod routing;
 pub mod interim;
 pub mod http2;
 mod static_file;

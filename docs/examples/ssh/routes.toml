@@ -1,0 +1,54 @@
+# Local demo. Only the gateway decides which services are public.
+listen = "127.0.0.1:7443"
+proxy_bind = "127.0.0.1"
+
+# Only this named account can access the private SSH service.
+[auth.users.laptop]
+token_file = "laptop.key"
+allow_ports = []
+
+[ssh]
+listen = "127.0.0.1:2222"
+host_key_file = "gateway_ssh_key"
+
+[[ssh.users]]
+name = "studio"
+public_key_file = "studio.pub"
+
+# These are -R request numbers. No extra TCP listeners are opened for them.
+[ssh.users.services]
+site = 10080
+secure = 10443
+shell = 10022
+private = 10600
+
+[[routes]]
+type = "http"
+port = 18080
+host = "site.example.test"
+client = "ssh:studio"
+service = "site"
+
+# Forward the original TLS handshake to the HTTPS server on the SSH client.
+[[routes]]
+type = "https"
+port = 18443
+host = "secure.example.test"
+client = "ssh:studio"
+service = "secure"
+
+# Only CONNECT shell.example.test:22 selects this backend.
+[[routes]]
+type = "tcpmux"
+port = 18081
+host = "shell.example.test"
+connect_port = 22
+client = "ssh:studio"
+service = "shell"
+
+# No public port. Only the authenticated laptop may request the service.
+[[private_services]]
+type = "ptcp"
+provider = "ssh:studio"
+service = "private"
+allow = ["laptop"]

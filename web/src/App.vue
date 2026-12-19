@@ -3,13 +3,14 @@ import { computed, ref, watch, watchEffect, onMounted, onUnmounted } from 'vue'
 import Activity from './Activity.vue'
 import Icon from './Icon.vue'
 import Inventory from './Inventory.vue'
+import PortTraffic from './PortTraffic.vue'
 import Monitoring from './Monitoring.vue'
 import SessionTable from './SessionTable.vue'
 import { useGateway, sections, link } from './data'
-import { clock, date, duration, t, number } from './i18n'
+import { clock, date, duration, t, number, account as tunnelAccount } from './i18n'
 import LanguagePicker from './LanguagePicker.vue'
 import Brand from './Brand.vue'
-import GitHubLink from './GitHubLink.vue'
+import ReleaseBadge from './ReleaseBadge.vue'
 import Problem from './Problem.vue'
 import type { Session } from './auth'
 
@@ -36,7 +37,10 @@ const filterTransport = ref('')
 const filterType = ref('')
 const withdrawn = ref(false)
 const metrics = ['clients','mappings','connections','clock'] as const
-const portFilter = computed(()=>['connections','mappings'].includes(section.value))
+const portFilter = computed(()=>['connections','mappings','traffic'].includes(section.value))
+const transports = computed(()=>summary.value?.mode==='frp'
+  ? ['tcp','websocket','wss','kcp','quic','virtual','ssh']
+  : ['tcp','websocket','wss','quic',...(summary.value?.native_ssh ? ['ssh'] : [])])
 const login = computed(()=>section.value === 'events' ? current.value.query.get('login') : null)
 const loginHistory = (id:number) => link('events',undefined,{login:id,instance:summary.value?.instance_id})
 function clearLogin(){
@@ -99,9 +103,7 @@ function more(first=false){
         </template>
       </nav>
       <div class="rail-footer">
-        <GitHubLink>
-          <span>rfrps <small>{{ summary ? 'v'+summary.version : '—' }}</small></span>
-        </GitHubLink>
+        <ReleaseBadge v-if="summary" :version="summary.version"/>
       </div>
     </aside>
     <main>
@@ -178,17 +180,17 @@ function more(first=false){
               <header v-if="!id">
                 <h2>{{ t(section==='monitor'?'sessionHealth':section) }}</h2>
                 <form @submit.prevent="apply" class="filters">
-                  <label><Icon name="search"/><input name="client" :aria-label="t('client')" v-model="filterClient" :placeholder="t('client')+' ID'"/></label>
-                  <template v-if="summary.mode==='frp'">
-                    <input name="user" :aria-label="t('user')" v-model="filterUser" :placeholder="current.query.get('user')===''?t('unnamed'):t('user')"/>
-                    <input v-if="portFilter || section==='events' && !filterTransport" name="local_name" :aria-label="t('localName')" v-model="filterName" :placeholder="t('localName')"/>
+                  <label v-if="section!=='traffic'"><Icon name="search"/><input name="client" :aria-label="t('client')" v-model="filterClient" :placeholder="t('client')+' ID'"/></label>
+                  <template v-if="section!=='traffic'">
+                    <input name="user" :aria-label="t('user')" v-model="filterUser" :placeholder="current.query.get('user')===''?t(summary.mode==='frp'?'unnamed':'globalAccess'):t('user')"/>
+                    <input v-if="summary.mode==='frp' && (portFilter || section==='events' && !filterTransport)" name="local_name" :aria-label="t('localName')" v-model="filterName" :placeholder="t('localName')"/>
                     <select v-if="section==='clients' || section==='monitor' || section==='events' && !filterName && !filterType && !current.query.has('mapping')"
                             v-model="filterTransport" :aria-label="t('protocol')" name="transport">
                       <option value="">{{ t('protocol') }}</option>
-                      <option v-for="protocol in ['tcp','websocket','wss','kcp','quic','virtual','ssh']" :key="protocol" :value="protocol">{{ protocol.toUpperCase() }}</option>
+                      <option v-for="protocol in transports" :key="protocol" :value="protocol">{{ protocol.toUpperCase() }}</option>
                     </select>
                   </template>
-                  <select v-if="portFilter || section==='events' && !filterTransport" id="proxy-type" name="type"
+                  <select v-if="portFilter && section!=='traffic' || section==='events' && !filterTransport" id="proxy-type" name="type"
                           :aria-label="t('proxyType')" v-model="filterType">
                     <option value="">{{ t('allTypes') }}</option>
                     <option v-for="kind in Object.keys(summary.by_type)" :key="kind" :value="kind">{{ kind.toUpperCase() }}</option>
@@ -234,7 +236,7 @@ function more(first=false){
                     <tbody><tr v-for="item in page.items" :key="item.id" :data-event="item.id" :data-login="item.login_id">
                       <td>{{ date(item.occurred_unix) }}</td>
                       <td><span :class="['event-dot',item.event]"/>{{ t(item.event!) }}</td>
-                      <td :data-label="t('client')">{{ item.client_id }}<small>{{ item.user }}</small>
+                      <td :data-label="t('client')">{{ item.client_id }}<small>{{ tunnelAccount(item) }}</small>
                         <a v-if="item.login_id && !login" class="login-link" :href="loginHistory(item.login_id)">
                           {{ t('login') }} #{{ item.login_id }} <Icon name="arrow"/>
                         </a>
@@ -247,9 +249,10 @@ function more(first=false){
                 </div>
                 <p class="empty" v-else>{{ t('noEvents') }}</p>
               </template>
+              <PortTraffic v-else-if="section==='traffic'" :rows="page.portRows ?? []" :instance="summary.instance_id"/>
               <Inventory v-else :key="section+'-'+id" :resource="section" :page="page" :data="summary" :id="id" :proxy-type="current.query.get('type')"/>
-              <footer v-if="!page.connection">
-                {{ t('count') }} {{ page.items.length }}
+              <footer v-if="!page.connection && !page.lastKnown">
+                {{ t('count') }} {{ page.portRows?.length ?? page.items.length }}
                 <a v-if="current.query.has('cursor') || current.query.has('after')" :href="more(true)">{{ t('first') }}</a>
                 <a class="more" rel="next" v-if="page.next_cursor || page.next_after" :href="more()">{{ t('next') }}<Icon name="next"/></a>
               </footer>

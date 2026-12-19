@@ -11,6 +11,145 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use tokio::{net::TcpListener, sync::{oneshot, Semaphore}, task::JoinSet, time::Instant};
 use tokio_rustls::TlsAcceptor;
 
+/// Native gateway with a host-owned serving future and no management listener.
+pub struct NativeGateway {
+    server: rfrp_native::session::PreparedServer,
+    reloader: rfrp_native::session::GrantReloader,
+    ssh: Option<session::ssh::native::Gateway>,
+    state: admin::State,
+}
+
+/// Host-only authority to reload private rules from the original gateway file.
+/// Keep it separate from the read-only observer.
+#[derive(Clone)]
+pub struct PrivatePolicy(rfrp_native::session::GrantReloader);
+
+/// Host-only access to native account reloads. No credentials are returned.
+#[derive(Clone)]
+pub struct Users(rfrp_native::session::GrantReloader);
+
+impl Users {
+    /// Active revision, enabled accounts and disabled accounts.
+    pub fn summary(&self) -> (u64, usize, usize) {
+        self.0.user_summary().expect("account gateway handle")
+    }
+
+    /// Public account metadata and effective port permissions.
+    pub fn list(&self) -> Value {
+        self.0.users().expect("account gateway handle")
+    }
+
+    /// Read the original configuration and preview which sessions would end.
+    pub async fn preview(&self) -> Result<Value> {
+        self.0.reload_users(true, None).await
+    }
+
+    /// Apply only the reviewed accounts and affected control sessions.
+    pub async fn apply(&self, preview_id: &str) -> Result<Value> {
+        self.0.reload_users(false, Some(preview_id)).await
+    }
+}
+
+/// Reload shared routing rules without exposing IPC or the host's credentials.
+#[derive(Clone)]
+pub struct SharedRoutes {
+    gateway: rfrp_native::session::GrantReloader,
+    state: admin::State,
+}
+
+impl SharedRoutes {
+    /// The active revision and number of rules.
+    pub fn summary(&self) -> (u64, usize) {
+        self.gateway.route_summary()
+    }
+
+    /// Review changes to the original gateway file and its fragments.
+    pub async fn preview(&self) -> Result<Value> {
+        self.gateway.reload_routes(true, None).await
+    }
+
+    /// Publish only the reviewed batch on the existing listeners.
+    pub async fn apply(&self, preview_id: &str) -> Result<Value> {
+        let result = self.gateway.reload_routes(false, Some(preview_id)).await?;
+        if result["changed"] == true { self.state.refresh_routes(); }
+        Ok(result)
+    }
+}
+
+impl PrivatePolicy {
+    /// Return the current revision and the number of configured rules.
+    pub fn summary(&self) -> (u64, usize) {
+        self.0.private_summary()
+    }
+
+    /// Validate and preview the current file without publishing any changes.
+    pub async fn preview(&self) -> Result<Value> {
+        self.0.reload_private(true, None).await
+    }
+
+    /// Publish the reviewed rules and wait for affected transfers to stop.
+    pub async fn apply(&self, preview_id: &str) -> Result<Value> {
+        self.0.reload_private(false, Some(preview_id)).await
+    }
+}
+
+impl NativeGateway {
+    pub async fn load(path: impl Into<PathBuf>) -> Result<Self> {
+        let path = path.into();
+        tokio::task::spawn_blocking(move || {
+            let config = rfrp_native::config::ServerConfig::load(&path)?;
+            ensure!(!config.auth.as_ref().is_some_and(|a| a.uses_helper()),
+                "embedded gateways cannot run credential commands. Supply a token file or environment variable");
+            ensure!(config.web.is_none(), "remove [web] or set web.enabled = false for embedded gateways");
+            ensure!(config.metrics.is_none(), "remove [metrics] or set metrics.enabled = false for embedded gateways");
+            let ssh=session::ssh::native::Gateway::load(&config,&path)?;
+            let server = rfrp_native::session::PreparedServer::new(config)?;
+            let state = admin::State::default().with_native_certificate(server.live_certificate())
+                .with_sites(server.site_certificates())
+                .with_native_log(server.logger());
+            let reloader = server.grant_reloader(path);
+            Ok(Self { server, reloader, state, ssh })
+        }).await?
+    }
+
+    /// Obtain a scoped reload handle before moving the gateway into serve_network.
+    pub fn private_policy(&self) -> PrivatePolicy {
+        PrivatePolicy(self.reloader.clone())
+    }
+
+    /// Returns an account manager for native gateways using the auth table.
+    pub fn users(&self) -> Option<Users> {
+        self.reloader.user_summary().map(|_| Users(self.reloader.clone()))
+    }
+
+    /// Obtain a scoped route handle before moving the gateway into serve_network.
+    pub fn shared_routes(&self) -> SharedRoutes {
+        SharedRoutes { gateway: self.reloader.clone(), state: self.state.clone() }
+    }
+
+    /// Obtain a handle to rotate gateway-terminated site identities before serving.
+    /// Returns None for gateways with only plaintext or passthrough routes.
+    pub fn site_certificates(&self) -> Option<crate::SiteCertificates> {
+        self.server.site_certificates()
+    }
+
+    pub fn observer(&self) -> Observer {
+        let mut quotas=serde_json::json!({"mode":"native"});
+        if let Some(ssh)=&self.ssh {ssh.describe(&mut quotas);}
+        Observer { state: self.state.clone(), quotas }
+    }
+
+    /// Listen on the configured address. Drop the future to release the listener.
+    pub async fn serve_network(self) -> Result<()> {
+        let listener = self.server.bind().await?;
+        let ssh=match self.ssh {Some(gateway)=>Some(gateway.bind().await?),None=>None};
+        tokio::select! {
+            result=session::ssh::native::serve(ssh,self.state.clone(),self.server.ssh_routes()) => result,
+            result=self.server.serve(listener,Arc::new(self.state)) => result,
+        }
+    }
+}
+
 /// One frp-mode gateway, driven by the embedding application's runtime.
 pub struct Gateway {
     config: Arc<Config>,

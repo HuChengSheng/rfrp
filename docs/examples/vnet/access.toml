@@ -1,0 +1,19 @@
+# Replace gateway.example.net with the reachable gateway name or IP.
+server = "gateway.example.net:7443"
+client_id = "laptop-01" # Instance label used in diagnostics.
+
+[auth]
+name = "laptop"
+token_file = "laptop.key"
+
+[vnet]
+address = "10.223.189.2/24"
+
+[[access]]
+type = "vnet"
+provider = "studio"
+service = "office"
+# This address must match the provider's vnet.address without the prefix.
+peer = "10.223.189.1"
+# Auto is the default. The example uses relay until both sides enable direct.
+# Set path to "direct" to forbid relay, or "relay" to skip direct probes.

@@ -2,7 +2,7 @@
 pub(crate) mod paths;
 pub(crate) mod datagrams;
 pub(crate) mod provider;
-pub(crate) mod tls2raw;
+pub(crate) use rfrp_native::tls::forward as tls2raw;
 mod session;
 use crate::{config::Proxy, plugin::Plugin, store::{Kind, RouteDefinitions}};
 use serde_json::{json, Value};

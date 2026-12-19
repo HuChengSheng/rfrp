@@ -15,9 +15,42 @@ anyhow = "1"
 tokio = { version = "1", features = ["macros", "rt", "signal", "time", "net"] }
 ```
 
-## 在本机运行
+## 原生网关
 
-SDK 使用 frp 格式的配置，要求 TLS 和非空 Token 或 OIDC。原生快捷启动配置使用另一套协议。本例将网关的 6000 端口映射到客户端本机的 8080 端口。
+当前源码支持 [SSH 反向转发](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration_zh.md#ssh-反向转发)。显式配置 `[ssh]` 时，`serve_network()` 会同时启动只接受公钥认证的独立监听。省略该表即可关闭 SSH。丢弃服务 future 会停止两处监听。
+
+当前源码新增 `NativeGateway`，需通过上面的本地路径依赖使用。传入已有的 `rfrps.toml`，关闭 `web.enabled` 或省略 `[web]`。宿主控制网络任务的生命周期，丢弃服务 future 即停止监听，可用 `observer()` 查看本进程中的运行数据。
+
+调用 `serve_network()` 前先取得 `let policy = gateway.private_policy();`。修改原文件的 `[[private_services]]` 后调用 `policy.preview().await?`，核对变更，再将返回结果的 `previewId` 字符串传给 `policy.apply(id).await?`。`policy.summary()` 返回规则版本和规则数。只读 `observer()` 不具备重载权限。
+
+原生账户网关在调用 `serve_network()` 前通过 `gateway.users()` 取得 `Some(Users)`。独立设备授权模式没有该句柄。用 `users.list()` 查看账户名、认证方式和有效端口，`users.summary()` 返回版本、启用数量和禁用数量。撤销 office 时在原文件中将 `[auth.users.office]` 表的内容替换为 `enabled = false`。先核对 `users.preview().await?` 的结果，再将其中的 `previewId` 传给 `users.apply(id).await?`。撤销会断开该账户的所有会话。嵌入式网关禁止执行外部凭据命令。
+
+在 `serve_network()` 前调用 `gateway.shared_routes()` 获取 `SharedRoutes`。改动已有监听端口的 `[[routes]]` 后，使用 `routes.preview().await?` 查看变更，核对后调用 `routes.apply(id).await?`。编号取自预览结果的 `previewId`。`routes.summary()` 返回生效版本及规则数。现有 HTTP 连接的下一次请求也会使用新规则。
+
+调用 `serve_network()` 前使用 `gateway.site_certificates()` 获取站点证书句柄。网关没有解密 HTTPS 或 TCPMUX 时返回 `None`。部署新证书后，调用 `sites.preview().await?`，核对 `changes`，再用返回的 `previewId` 调用 `sites.apply(id).await?`。`sites.snapshot()` 返回当前生效的版本和证书摘要。
+
+原生网关按每个客户端的[压缩策略](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration_zh.md#压缩)执行，`rfrps.toml` 不接受 `transport.compression`。私有中转的两段链路分别由各自的客户端决定。直连时双向使用访问端策略。
+
+控制连接和工作连接默认使用 TLS 1.3，转发 HTTP 也不改变此设置。仅在另有保护的网络中，才考虑在两端显式配置 `transport.encryption = "off"` 并使用独立的 SCRAM 凭据启用明文传输。
+
+使用当前源码时，可在两端的 `[transport]` 表中设置 `protocol = "quic"`，并放通网关 UDP 端口，默认 7443。QUIC 始终使用 TLS 1.3 和独立双向流，明文 SCRAM 仅适用于 TCP。
+
+```rust
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> anyhow::Result<()> {
+let gateway = rfrp_server::NativeGateway::load("rfrps.toml").await?;
+let observer = gateway.observer();
+tokio::select! {
+    result = gateway.serve_network() => result?,
+    stop = tokio::signal::ctrl_c() => stop?,
+}
+Ok(())
+}
+```
+
+## 在本机运行兼容模式
+
+下面的示例使用 frp 格式的配置，要求 TLS 和非空 Token 或 OIDC。原生快捷启动配置使用另一套协议。本例将网关的 6000 端口映射到客户端本机的 8080 端口。
 
 1. 参考[本机联调指南](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp_zh.md)，在私有工作目录中生成 `frp.token`、`gateway.crt` 和 `gateway.key`。私钥只交给网关。在本机 8080 端口启动测试服务。
 2. 本机联调时，将测试凭据放在工作目录中，在仓库根目录用两个终端先运行[网关](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/server)，再运行[客户端](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/client)。以下命令启动网关示例。

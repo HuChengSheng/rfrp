@@ -2,10 +2,12 @@
 //! section. Parsing files and waiting for old sessions happen outside it.
 mod preview;
 mod ports;
-mod compression;
 mod pool_limit;
+mod settings;
+mod users;
+use crate::tls::auth::AccountId;
+use settings::Scope;
 pub(super) use pool_limit::{Change as LimitChange, Gate};
-pub(super) use compression::Change as CompressionChange;
 pub(super) use ports::Update;
 mod rotation;
 mod renewal;
@@ -64,11 +66,15 @@ fn same_credentials(a: &Grant, b: &Grant) -> bool {
 }
 
 struct Endpoint {
+    owner: Arc<Owner>,
+    mtls: bool,
+    events: Option<std::sync::Weak<dyn Events>>,
     run: String,
+    access: Arc<Semaphore>,
+    access_stop: watch::Sender<()>,
     incoming: mpsc::Sender<Work>,
     ports: Vec<u16>,
     updates: Option<mpsc::Sender<Update>>,
-    compression: Option<mpsc::Sender<CompressionChange>>,
     pool_limit: Option<mpsc::Sender<LimitChange>>,
     gate: Arc<Mutex<Gate>>,
     pool_allowed: bool,
@@ -79,14 +85,12 @@ struct Endpoint {
 
 struct Inner {
     channel: Arc<GatewayChannel>,
-    compression: Compression,
-    compression_revision: u64,
-    last_compression: Option<ReloadStatus>,
     pool_limit: usize,
     pool_revision: u64,
     last_pool_reload: Option<ReloadStatus>,
     tls_revision: u64,
     last_tls_reload: Option<ReloadStatus>,
+    user_revision: u64,
     renewal: renewal::Status,
     revision: u64,
     last_reload: Option<ReloadStatus>,
@@ -95,10 +99,11 @@ struct Inner {
 }
 
 impl Inner {
-    fn grant(&self, identity: &str) -> Option<&Arc<Grant>> {
-        match self.channel.as_ref() {
-            GatewayChannel::Token(server) => Some(&server.grant),
-            _ => self.policy.by_identity.get(identity),
+    fn grant(&self, identity: &str, account: Option<&AccountId>) -> Option<&Arc<Grant>> {
+        match (self.channel.as_ref(), account) {
+            (GatewayChannel::Accounts(server), Some(id)) => server.grant(id),
+            (GatewayChannel::Accounts(_), None) | (_, Some(_)) => None,
+            (_, None) => self.policy.by_identity.get(identity),
         }
     }
 }
@@ -139,7 +144,7 @@ impl Drop for Attempt<'_> {
 }
 
 #[derive(Clone)]
-pub(super) struct Registry(Arc<Mutex<Inner>>);
+pub(super) struct Registry(Arc<Mutex<Inner>>, crate::ingress::Hub);
 
 /// Read-only view of the identity used for new gateway handshakes.
 /// Cloning this view never delegates config access or reload authority.
@@ -154,7 +159,7 @@ impl GatewayCertificate {
         let inner = registry.0.lock().unwrap();
         match inner.channel.as_ref() {
             GatewayChannel::Mtls(identity) => Some(identity.certificate),
-            GatewayChannel::Token(server) => Some(server.current()),
+            GatewayChannel::Accounts(server) => Some(server.current()),
             GatewayChannel::Scram => None,
         }
     }
@@ -163,8 +168,72 @@ impl GatewayCertificate {
 // Bind the result to the credentials used for this handshake. A socket may
 // sit idle before its Login or Work frame, even across a rotation and rollback.
 pub(super) struct Admission {
-    grant: Arc<Grant>,
+    pub(super) grant: Arc<Grant>,
     tls_revision: u64,
+    pub(super) account: Option<AccountId>,
+    pub(super) method: &'static str,
+    renewal: Option<([u8; 32], u64)>,
+}
+
+impl Admission {
+    pub(super) fn delivery_only(&self, identity: &str) -> bool {
+        self.renewal.is_some() || self.previous_fingerprint.as_deref() == Some(identity)
+    }
+}
+
+// Route selectors, private ACLs and automatic-port hints have different
+// scopes. An instance ID alone must never select a named user's resources.
+pub(super) struct Owner {
+    account: Option<AccountId>,
+    pub(super) route: String,
+    pub(super) allocation: String,
+}
+
+impl Owner {
+    #[cfg(test)]
+    pub(super) fn device(name: &str) -> Self {
+        Self { account: None, route: name.into(), allocation: name.into() }
+    }
+
+    fn new(instance: &str, admission: &Admission) -> Self {
+        let account = admission.account.clone();
+        let (route, allocation) = match &account {
+            Some(AccountId::User(name)) => {
+                let route = crate::ingress::user_selector(name);
+                let allocation = format!("{route}:{instance}");
+                (route, allocation)
+            }
+            Some(_) => (instance.to_owned(), instance.to_owned()),
+            None => (admission.name.clone(), admission.name.clone()),
+        };
+        Self { account, route, allocation }
+    }
+
+    pub(super) fn private(&self) -> Result<&str> {
+        match &self.account {
+            Some(id) => id.name().context("private access not granted"),
+            None => Ok(&self.route),
+        }
+    }
+}
+
+// A child stream carries only the identity and run of its live parent.
+// The server constructs this proof, never the peer's first frame.
+#[derive(Clone, Copy)]
+pub(super) enum Source<'a> {
+    Independent(&'a Admission),
+    Multiplexed(&'a str),
+}
+
+#[derive(Default)]
+pub(super) struct SessionOptions {
+    pub protocol: Protocol,
+    pub quic: Option<Arc<quic::Counters>>,
+    pub dynamic_ports: bool,
+    pub dynamic_services: bool,
+    pub dynamic_pool_limit: bool,
+    pub pool_count: Option<usize>,
+    pub multiplex: bool,
 }
 
 impl std::ops::Deref for Admission {
@@ -173,34 +242,72 @@ impl std::ops::Deref for Admission {
 }
 
 pub(super) struct Lease {
+    pub(super) owner: Arc<Owner>,
     registry: Registry,
     identity: String,
     run: String,
     pub(super) retired: watch::Receiver<bool>,
     pub(super) updates: mpsc::Receiver<Update>,
-    pub(super) compression: Compression,
-    pub(super) changes: mpsc::Receiver<CompressionChange>,
     pub(super) limits: mpsc::Receiver<LimitChange>,
     pub(super) gate: Arc<Mutex<Gate>>,
     pub(super) stats: Arc<PoolStats>,
 }
 
+fn service_ports(offers: &[Offer]) -> Vec<u16> {
+    let mut ports: Vec<_> = offers.iter().map(Offer::effective_port).filter(|&p| p != 0).collect();
+    ports.sort_unstable();
+    ports.dedup();
+    ports
+}
+
 impl Lease {
+    // Serialize withdrawal with policy publication. Finish any queued
+    // acknowledgements first. A later revocation retires the session instead
+    // of rebinding ports that this client has already given up.
+    pub(super) fn begin_drain(&self, active_ports: &[u16]) -> Result<bool> {
+        let mut inner = self.registry.0.lock().unwrap();
+        let entry = inner.entries.get_mut(&self.identity)
+            .filter(|e| e.run == self.run && !*e.retire.borrow()).context("inactive service lease")?;
+        if !self.updates.is_empty() || !self.limits.is_empty() {
+            return Ok(false);
+        }
+        entry.access.close();
+        entry.updates = None;
+        entry.ports.retain(|port| active_ports.contains(port));
+        entry.stats.draining.store(true, Ordering::Relaxed);
+        entry.stats.registered.store(0, Ordering::Relaxed);
+        Ok(true)
+    }
+
+    // Installing the observer marks the end of admission. Before this point
+    // there is no control loop to acknowledge incremental port changes.
+    pub(super) fn registered(&self, admission: &Admission, events: &Arc<dyn Events>) -> Result<()> {
+        let mut inner = self.registry.0.lock().unwrap();
+        ensure!(inner.tls_revision == admission.tls_revision &&
+                inner.grant(&self.identity, self.owner.account.as_ref()).is_some_and(|g| Arc::ptr_eq(g, &admission.grant)),
+                "account changed during registration");
+        let endpoint = inner.entries.get_mut(&self.identity)
+            .filter(|e| e.run == self.run && !*e.retire.borrow()).context("inactive service lease")?;
+        endpoint.events = Some(Arc::downgrade(events));
+        Ok(())
+    }
+
     pub(super) fn grant_for_update(&self) -> Result<Arc<Grant>> {
         let inner = self.registry.0.lock().unwrap();
         ensure!(inner.entries.get(&self.identity).is_some_and(|e| e.run == self.run && !*e.retire.borrow()),
                 "inactive service lease");
-        inner.grant(&self.identity).cloned().context("missing device grant")
+        inner.grant(&self.identity, self.owner.account.as_ref()).cloned().context("missing device grant")
     }
 
-    pub(super) fn replace_ports(&self, grant: &Arc<Grant>, mut ports: Vec<u16>, offers: &[Offer]) -> Result<()> {
-        ports.sort_unstable();
+    pub(super) fn replace_ports(&self, grant: &Arc<Grant>, offers: &[Offer]) -> Result<()> {
+        let ports = service_ports(offers);
         let mut inner = self.registry.0.lock().unwrap();
-        ensure!(inner.grant(&self.identity).is_some_and(|g| Arc::ptr_eq(g, grant)),
+        ensure!(inner.grant(&self.identity, self.owner.account.as_ref()).is_some_and(|g| Arc::ptr_eq(g, grant)),
                 "grant changed during service update");
         let endpoint = inner.entries.get_mut(&self.identity)
             .filter(|e| e.run == self.run && !*e.retire.borrow()).context("inactive service lease")?;
         endpoint.ports = ports;
+        endpoint.stats.registered.store(offers.len(), Ordering::Relaxed);
         endpoint.offers = offers.to_vec();
         Ok(())
     }
@@ -215,50 +322,114 @@ impl Drop for Lease {
     }
 }
 
+pub(super) struct AccessLease {
+    pub owner: String,
+    named_instance: bool,
+    // Queued requests do not hold a retirement acknowledgement. A session
+    // cannot wait for a slow provider dial before it releases its identity.
+    session: watch::Receiver<()>,
+    registry: std::sync::Weak<Mutex<Inner>>,
+    identity: String,
+    run: String,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl AccessLease {
+    pub(super) fn instance(&self) -> &str {
+        if self.named_instance { &self.identity } else { &self.owner }
+    }
+    pub fn closed(&self) -> bool { self.session.has_changed().unwrap_or(true) }
+    pub async fn disconnected(&mut self) { let _ = self.session.changed().await; }
+    pub fn activate(&self) -> Result<watch::Receiver<bool>> {
+        let registry = self.registry.upgrade().context("gateway stopped")?;
+        let inner = registry.lock().unwrap();
+        let entry = inner.entries.get(&self.identity)
+            .filter(|e| e.run == self.run && !*e.retire.borrow())
+            .context("private access session expired")?;
+        Ok(entry.retire.subscribe())
+    }
+}
+
 impl Registry {
     pub(super) async fn watch_token(&self) {
-        let channel = self.0.lock().unwrap().channel.clone();
-        if let GatewayChannel::Token(server) = channel.as_ref() { server.watch().await; }
+        loop {
+            let delay = match self.channel().as_ref() {
+                GatewayChannel::Accounts(server) => server.renewal_delay(),
+                _ => return,
+            };
+            tokio::time::sleep(delay).await;
+        }
     }
 
     #[cfg(test)]
     pub(super) fn new(grants: Vec<Grant>) -> Self {
-        Self::with_channel(grants, GatewayChannel::Scram, Compression::Auto, 4)
+        Self::with_channel(grants, GatewayChannel::Scram, 4, Default::default())
     }
 
-    pub(super) fn with_channel(grants: Vec<Grant>, channel: GatewayChannel, compression: Compression, pool_limit: usize) -> Self {
+    pub(super) fn ingress(&self) -> &crate::ingress::Hub { &self.1 }
+
+    pub(super) fn with_channel(grants: Vec<Grant>, channel: GatewayChannel,
+                               pool_limit: usize, ingress: crate::ingress::Hub) -> Self {
         Self(Arc::new(Mutex::new(Inner {
             channel: Arc::new(channel),
-            compression, compression_revision: 1, last_compression: None,
             pool_limit, pool_revision: 1, last_pool_reload: None,
             tls_revision: 1,
+            user_revision: 1,
             last_tls_reload: None,
             renewal: renewal::Status::default(),
             revision: 1,
             last_reload: None,
             policy: Arc::new(Policy::new(grants, None)),
             entries: HashMap::new(),
-        })))
+        })), ingress)
+    }
+
+    pub(super) fn channel(&self) -> Arc<GatewayChannel> {
+        self.0.lock().unwrap().channel.clone()
     }
 
     pub(super) async fn authenticate(
-        &self, socket: TcpStream,
-    ) -> Result<(Wire, String, Admission)> {
-        let (channel, tls_revision, policy) = {
+        &self, socket: Incoming, transport: &crate::config::Transport,
+    ) -> Result<(Wire, String, Admission, Option<crate::oidc::Session>)> {
+        let (channel, tls_revision, user_revision, policy) = {
             let inner = self.0.lock().unwrap();
-            (inner.channel.clone(), inner.tls_revision, inner.policy.clone())
+            (inner.channel.clone(), inner.tls_revision, inner.user_revision, inner.policy.clone())
         };
-        let (wire, identity) = channel.accept(socket, &policy.by_identity).await?;
-        let grant = match channel.as_ref() {
-            GatewayChannel::Token(server) => Some(&server.grant),
-            _ => policy.by_identity.get(&identity).or_else(|| policy.deliveries.get(&identity)),
-        }
-            .context("identity has no gateway grant")?;
-        Ok((wire, identity, Admission { grant: grant.clone(), tls_revision }))
+        let (wire, identity) = match socket {
+            Incoming::Tcp(socket) => channel.accept(socket, transport, &policy.by_identity).await?,
+            Incoming::Quic(incoming) => quic::accept(incoming, &channel).await?,
+        };
+        use crate::tls::auth::Identity;
+        let (identity, account, oidc, renewal) = match identity {
+            Identity::Device(id) => (id, None, None, None),
+            Identity::Account { account, instance, oidc } => (instance, Some(account), oidc, None),
+            Identity::Renewal { account, instance, previous } =>
+                (instance, Some(account), None, Some((previous, user_revision))),
+        };
+        let (grant, method) = match (channel.as_ref(), account.as_ref()) {
+            (GatewayChannel::Accounts(server), Some(id)) => (server.grant(id), server.user_method(id)),
+            (GatewayChannel::Mtls(_), None) => (policy.by_identity.get(&identity)
+                .or_else(|| policy.deliveries.get(&identity)), "mtls"),
+            (GatewayChannel::Scram, None) => (policy.by_identity.get(&identity), "scram"),
+            _ => bail!("authentication method mismatch"),
+        };
+        let grant = grant.context("identity has no gateway grant")?.clone();
+        Ok((wire, identity, Admission { grant, tls_revision, account, method, renewal }, oidc))
     }
 
     pub(super) fn delivery(&self, identity: &str, admission: &Admission) -> Result<String> {
         let inner = self.0.lock().unwrap();
+        if let Some(account) = &admission.account {
+            let GatewayChannel::Accounts(server) = inner.channel.as_ref() else {
+                bail!("account authentication withdrawn")
+            };
+            let (previous, certificate) = server.delivery(account).context("account delivery withdrawn")?;
+            ensure!(inner.tls_revision == admission.tls_revision
+                && admission.renewal == Some((previous, inner.user_revision))
+                && server.grant(account).is_some_and(|g| Arc::ptr_eq(g, &admission.grant)),
+                "account delivery changed during authentication");
+            return Ok(certificate.to_owned());
+        }
         ensure!(inner.tls_revision == admission.tls_revision &&
             inner.policy.deliveries.get(identity).is_some_and(|g| Arc::ptr_eq(g, &admission.grant)),
             "device delivery withdrawn during authentication");
@@ -270,30 +441,38 @@ impl Registry {
         &self, identity: &str, authenticated: &Admission, run: &str,
         offers: &[Offer], incoming: mpsc::Sender<Work>,
     ) -> Result<Lease> {
-        self.claim_with_policy(identity, authenticated, run, offers, incoming, false, false, false, false, None)
+        self.claim_with_policy(identity, authenticated, run, offers, incoming, SessionOptions::default())
             .map(|(lease, _)| lease)
     }
 
     pub(super) fn claim_with_policy(
         &self, identity: &str, authenticated: &Admission, run: &str,
-        offers: &[Offer], incoming: mpsc::Sender<Work>, dynamic: bool,
-        dynamic_compression: bool, dynamic_services: bool, dynamic_pool_limit: bool, requested: Option<usize>,
+        offers: &[Offer], incoming: mpsc::Sender<Work>, options: SessionOptions,
     ) -> Result<(Lease, pool::Pool)> {
+        let SessionOptions { dynamic_ports, dynamic_services, dynamic_pool_limit,
+            pool_count: requested, multiplex, quic, protocol } = options;
         let mut inner = self.0.lock().unwrap();
         // A socket that finished authenticating before a credential change must
         // not claim a new session, even if the old grant has since been restored.
+        ensure!(!authenticated.delivery_only(identity), "old certificate is for renewal only");
         ensure!(inner.tls_revision == authenticated.tls_revision, "TLS identity changed during authentication");
-        ensure!(inner.grant(identity).is_some_and(|g| Arc::ptr_eq(g, &authenticated.grant)),
+        ensure!(inner.grant(identity, authenticated.account.as_ref()).is_some_and(|g| Arc::ptr_eq(g, &authenticated.grant)),
                 "device grant changed during authentication");
         ensure!(!inner.entries.contains_key(identity), "device already connected");
-        ensure!(inner.entries.len() < 64, "gateway session limit reached");
+        ensure!(inner.entries.len() < PoolStats::SESSION_LIMIT, "gateway session limit reached");
         ensure!(offers.len() <= MAX_SERVICES, "too many services");
         let (retire, retired) = watch::channel(false);
         let (sender, updates) = mpsc::channel(1);
-        let (compression, changes) = mpsc::channel(1);
         let (limit_tx, limits) = mpsc::channel(1);
         let gate = Arc::new(Mutex::new(Gate::default()));
-        let stats = Arc::new(PoolStats::default());
+        let stats = Arc::new(PoolStats {
+            protocol,
+            quic,
+            tls: !matches!(inner.channel.as_ref(), GatewayChannel::Scram),
+            multiplexed: multiplex,
+            registered: AtomicUsize::new(offers.len()),
+            ..Default::default()
+        });
         let pool_allowed = !offers.is_empty() || dynamic_services;
         let mut pool = pool::Pool::new(if pool_allowed { inner.pool_limit } else { 0 }, stats.clone());
         if dynamic_pool_limit {
@@ -301,45 +480,70 @@ impl Registry {
             pool.limit_revision = Some(inner.pool_revision);
         }
         if let Some(count) = requested { pool.resize(0, count); }
-        *stats.compression.lock().unwrap() = SessionCompression {
-            policy: inner.compression, revision: inner.compression_revision,
-            dynamic: dynamic_compression, pending_revision: None,
-        };
-        let mut ports: Vec<_> = offers.iter().map(|offer| offer.port).collect();
-        ports.sort_unstable();
+        let ports = service_ports(offers);
+        let owner = Arc::new(Owner::new(identity, authenticated));
         inner.entries.insert(identity.to_owned(), Endpoint {
+            owner: owner.clone(), events: None, mtls: authenticated.method == "mtls",
+            access: Arc::new(Semaphore::new(MAX_FLOWS)),
+            access_stop: watch::channel(()).0,
             run: run.to_owned(), incoming, retire,
-            ports, updates: dynamic.then_some(sender),
+            ports, updates: dynamic_ports.then_some(sender),
             pool_limit: dynamic_pool_limit.then_some(limit_tx), gate: gate.clone(), pool_allowed,
-            compression: dynamic_compression.then_some(compression), offers: offers.to_vec(), stats:stats.clone(),
+            offers: offers.to_vec(), stats:stats.clone(),
         });
-        Ok((Lease { registry: self.clone(), identity: identity.to_owned(), run: run.to_owned(), retired, updates,
-                   compression: inner.compression, changes, stats, gate, limits }, pool))
+        Ok((Lease { owner, registry: self.clone(), identity: identity.to_owned(), run: run.to_owned(), retired, updates,
+                   stats, gate, limits }, pool))
     }
 
-    pub(super) fn dispatch(
-        &self, identity: &str, authenticated: &Admission, run: &str, work: Work,
-    ) -> Result<()> {
-        let inner = self.0.lock().unwrap();
-        ensure!(inner.tls_revision == authenticated.tls_revision, "TLS identity changed during authentication");
-        ensure!(inner.grant(identity).is_some_and(|g| Arc::ptr_eq(g, &authenticated.grant)),
-                "work credentials changed during authentication");
+    pub(super) fn access(&self, identity:&str, source:Source<'_>, run:&str) -> Result<AccessLease> {
+        let inner=self.0.lock().unwrap();
+        let entry=Self::active(&inner,identity,source,run)?;
+        let owner = entry.owner.private()?;
+        Ok(AccessLease {owner:owner.to_owned(), named_instance: entry.owner.account.is_some(), session:entry.access_stop.subscribe(),
+            registry:Arc::downgrade(&self.0),identity:identity.to_owned(),run:run.to_owned(),
+            _permit:entry.access.clone().try_acquire_owned().context("private access limit reached")?})
+    }
+
+    fn active<'a>(inner:&'a Inner,identity:&str,source:Source<'_>,run:&str) -> Result<&'a Endpoint> {
         let entry = inner.entries.get(identity)
             .filter(|e| e.run == run && !*e.retire.borrow())
             .context("work connection does not match active device session")?;
+        match source {
+            Source::Independent(authenticated) => {
+                ensure!(!authenticated.delivery_only(identity), "old certificate is for renewal only");
+                ensure!(!entry.stats.multiplexed, "session requires multiplexed streams");
+                ensure!(inner.tls_revision == authenticated.tls_revision, "TLS identity changed during authentication");
+                ensure!(entry.owner.account == authenticated.account, "work account does not match control session");
+                ensure!(inner.grant(identity, authenticated.account.as_ref()).is_some_and(|g| Arc::ptr_eq(g, &authenticated.grant)),
+                        "work credentials changed during authentication");
+            }
+            Source::Multiplexed(parent) => {
+                ensure!(entry.stats.multiplexed && parent == run, "stream does not belong to this session");
+            }
+        }
+        Ok(entry)
+    }
+
+    pub(super) fn dispatch(
+        &self, identity: &str, source: Source<'_>, run: &str, work: Work,
+    ) -> Result<()> {
+        let inner = self.0.lock().unwrap();
+        let entry=Self::active(&inner,identity,source,run)?;
         entry.incoming.try_send(work).map_err(|_| anyhow::anyhow!("work queue unavailable"))
     }
 
     #[cfg(test)]
     pub(super) fn grant(&self, id: &str) -> Admission {
         let inner = self.0.lock().unwrap();
-        Admission { grant: inner.policy.by_identity[id].clone(), tls_revision: inner.tls_revision }
+        Admission { grant: inner.grant(id, None).unwrap().clone(), tls_revision: inner.tls_revision,
+            account: None, method: "mtls", renewal: None }
     }
 }
 
 #[derive(Clone)]
 pub struct GrantReloader {
     config: Arc<ServerConfig>,
+    private: Arc<private::Directory>,
     path: Arc<PathBuf>,
     registry: Registry,
     writer: Arc<Semaphore>,
@@ -347,8 +551,9 @@ pub struct GrantReloader {
 }
 
 impl GrantReloader {
-    pub(super) fn new(config: Arc<ServerConfig>, path: PathBuf, registry: Registry, writer: Arc<Semaphore>) -> Self {
-        Self { config, path: Arc::new(path), registry, writer, preview_key: rand::random() }
+    pub(super) fn new(config: Arc<ServerConfig>, path: PathBuf, registry: Registry, writer: Arc<Semaphore>,
+                      private: Arc<private::Directory>) -> Self {
+        Self { config, private, path: Arc::new(path), registry, writer, preview_key: rand::random() }
     }
 
     pub fn summary(&self) -> (u64, usize) {
@@ -378,9 +583,13 @@ impl GrantReloader {
     }
 
     async fn evaluate(&self, dry_run: bool, expected: Option<&str>) -> Result<Value> {
-        ensure!(self.config.auth.is_none(), "token authorization changes require a restart");
+        if self.config.auth.is_some() {
+            return Err(crate::config::reload::rejected("auth",
+                "This gateway uses accounts. The grants command manages standalone device grants",
+                "Preview changes with 'rfrps reload users --dry-run'."));
+        }
         let permit = Arc::new(self.writer.clone().try_acquire_owned().context("another grant reload is in progress")?);
-        let (old, compression, limit) = {
+        let old = {
             let mut inner = self.registry.0.lock().unwrap();
             if !dry_run {
                 inner.last_reload = Some(ReloadStatus {
@@ -388,25 +597,18 @@ impl GrantReloader {
                     started_at_unix_ms: now_ms(), finished_at_unix_ms: None, retired_sessions: None,
                 });
             }
-            (inner.policy.clone(), inner.compression, inner.pool_limit)
+            inner.policy.clone()
         };
         // Drop the attempt before releasing the writer, including on errors.
         let _attempt = (!dry_run).then(|| Attempt { registry: &self.registry, tls: false });
-        let config = self.config.clone();
-        let path = self.path.clone();
+        let reloader = self.clone();
         let key = self.preview_key;
         // Retain the permit in the reader if a filesystem stalls. A timed-out
         // reader can never publish and cannot accumulate background work.
         let read_permit = permit.clone();
         let read = tokio::task::spawn_blocking(move || {
             let _read_permit = read_permit;
-            let mut candidate = ServerConfig::load(&path).context("invalid grant configuration or verifier")?;
-            ensure!(candidate.transport.compression == compression, "reload compression separately before grants");
-            ensure!(candidate.transport.pool_limit() == limit, "reload pool separately before grants");
-            candidate.transport.pool_count = config.transport.pool_count;
-            candidate.transport.compression = config.transport.compression;
-            ensure!(config.same_server(&candidate),
-                    "only grants can be reloaded. Other gateway settings require restart");
+            let candidate = reloader.candidate(Scope::Grants)?;
             let next = Policy::new(candidate.grants, Some(&old));
             next.check_deliveries(&old)?;
             let plan = preview::Plan::new(&old, &next, &key, dry_run);
@@ -418,16 +620,7 @@ impl GrantReloader {
         let count = next.by_name.len();
         let (added, removed, changed, truncated) = (plan.added, plan.removed, plan.changed, plan.truncated);
         let updates = ports::changes(&self.registry.0.lock().unwrap(), &next);
-        let mut listeners = HashMap::new();
-        if !dry_run {
-            for update in &updates {
-                for &port in &update.resumed {
-                    let listener = Bound::tcp(self.config.proxy_bind, port).await
-                        .with_context(|| format!("cannot resume port {port}, policy unchanged"))?;
-                    listeners.insert((update.run.clone(), port), listener);
-                }
-            }
-        }
+        let listeners = ports::prepare(self, &updates, dry_run).await?;
         plan.ports(&updates);
         let mut applying = Vec::new();
         let (revision, affected, retiring, preview_id, changes) = {
@@ -461,13 +654,7 @@ impl GrantReloader {
                     signal.send_replace(true);
                 }
                 let revision = inner.revision;
-                for update in &updates {
-                    let entry = &inner.entries[&update.id];
-                    let resumed = update.resumed.iter().map(|&port| {
-                        listeners.remove(&(update.run.clone(), port)).expect("prebound port")
-                    }).collect();
-                    applying.push(ports::publish(entry, revision, &update.suspended, resumed));
-                }
+                applying = ports::publish_all(&inner, revision, &updates, listeners);
                 let status = inner.last_reload.as_mut().expect("active grant attempt");
                 status.phase = "retiring";
                 status.revision = revision;
@@ -480,8 +667,8 @@ impl GrantReloader {
             "changed":changed, "retiredSessions":affected,
         });
         if !updates.is_empty() {
-            result["suspendedMappings"] = updates.iter().map(|u| u.suspended.len()).sum::<usize>().into();
-            result["resumedMappings"] = updates.iter().map(|u| u.resumed.len()).sum::<usize>().into();
+            result["suspendedMappings"] = updates.iter().map(|u| u.suspended_count).sum::<usize>().into();
+            result["resumedMappings"] = updates.iter().map(|u| u.bindings.len()).sum::<usize>().into();
         }
         if dry_run {
             result["dryRun"] = true.into();
@@ -513,6 +700,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn private_access_cannot_attach_to_a_replacement_session() {
+        let grant = serde_json::from_value(json!({"name":"laptop","ports":[]})).unwrap();
+        let registry = Registry::new(vec![grant]);
+        let auth = registry.grant("laptop");
+        let (tx, _rx) = mpsc::channel(1);
+        let lease = registry.claim("laptop",&auth,"old",&[],tx.clone()).unwrap();
+        let source = Source::Independent(&auth);
+        assert!(registry.access("laptop",source,"wrong").is_err());
+        let queued = registry.access("laptop",source,"old").unwrap();
+        let active = queued.activate().unwrap();
+        drop(lease);
+        let _replacement = registry.claim("laptop",&auth,"new",&[],tx).unwrap();
+        assert!(queued.closed());
+        assert!(queued.activate().is_err());
+        assert!(active.has_changed().is_err());
+        assert!(registry.access("laptop",source,"new").is_ok());
+    }
+
+    #[test]
     fn delivery_only_identity_cannot_claim_work_or_outlive_policy() {
         let make = |prev: &str, port| serde_json::from_value(json!({
             "name":"nas", "fingerprint":"new", "previous_fingerprint":prev,
@@ -527,14 +733,15 @@ mod tests {
         candidate("old",6000).check_deliveries(&old).unwrap();
         let registry = Registry::new(vec![make("old",6000)]);
         let auth = Admission {
-            grant: registry.0.lock().unwrap().policy.deliveries["old"].clone(), tls_revision:1
+            grant: registry.0.lock().unwrap().policy.deliveries["old"].clone(), tls_revision:1,
+            account: None, method: "mtls", renewal: None,
         };
         assert_eq!(registry.delivery("old", &auth).unwrap(), "opaque");
         let (sender, mut queue) = mpsc::channel(1);
         assert!(registry.claim("old", &auth, "run", &[], sender.clone()).is_err());
         let _lease = registry.claim("new", &registry.grant("new"), "run", &[], sender).unwrap();
         let work = Work::Standby { requested:1, revision:None, limit_revision:None, wire:Box::new(tokio::io::duplex(64).0) };
-        assert!(registry.dispatch("old", &auth, "run", work).is_err());
+        assert!(registry.dispatch("old", Source::Independent(&auth), "run", work).is_err());
         assert!(queue.try_recv().is_err());
         registry.0.lock().unwrap().policy = Arc::new(candidate("old",6000));
         assert!(registry.delivery("old", &auth).is_err());
@@ -555,9 +762,9 @@ mod tests {
         assert!(registry.claim("device", &before, "stale", &[], sender.clone()).is_err());
         let _active = registry.claim("device", &current, "fresh", &[], sender).unwrap();
         let standby = || Work::Standby { requested: 1, revision: None, limit_revision:None, wire: Box::new(tokio::io::duplex(64).0) };
-        assert!(registry.dispatch("device", &before, "fresh", standby()).is_err());
+        assert!(registry.dispatch("device", Source::Independent(&before), "fresh", standby()).is_err());
         assert!(queue.try_recv().is_err());
-        registry.dispatch("device", &current, "fresh", standby()).unwrap();
+        registry.dispatch("device", Source::Independent(&current), "fresh", standby()).unwrap();
         assert!(queue.try_recv().is_ok());
     }
 
@@ -572,7 +779,8 @@ mod tests {
         std::fs::write(&path, initial).unwrap();
         let mut config = ServerConfig::load(&path).unwrap();
         let registry = Registry::new(std::mem::take(&mut config.grants));
-        let reload = GrantReloader::new(Arc::new(config), path.clone(), registry.clone(), Arc::new(Semaphore::new(1)));
+        let reload = GrantReloader::new(Arc::new(config), path.clone(), registry.clone(), Arc::new(Semaphore::new(1)),
+                                        Arc::new(private::Directory::new(&[], None)));
         let (sender, _queue) = mpsc::channel(1);
         let mut lease = registry.claim(&id, &registry.grant(&id), "live", &[], sender).unwrap();
         std::fs::write(&path, format!("grants=[]\n{header}")).unwrap();
@@ -607,7 +815,7 @@ mod tests {
         let mut config = ServerConfig::load(&path).unwrap();
         let registry = Registry::new(std::mem::take(&mut config.grants));
         let reload = GrantReloader::new(Arc::new(config), path.clone(), registry.clone(),
-                                        Arc::new(Semaphore::new(1)));
+                                        Arc::new(Semaphore::new(1)), Arc::new(private::Directory::new(&[], None)));
         let old = registry.grant(&id);
         let (sender, _queue) = mpsc::channel(2);
         let mut lease = registry.claim(&id, &old, "live", &[], sender).unwrap();

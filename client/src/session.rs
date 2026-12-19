@@ -646,8 +646,8 @@ async fn forward_backend(
         Some(Plugin::Http2Http(bridge) | Plugin::Http2Https(bridge, _)) =>
             bridge.serve(work, |error| log.warn(format_args!("[{name}] HTTP bridge backend request failed: {error}"))).await,
         #[cfg(unix)]
-        Some(Plugin::UnixDomainSocket(path)) => {
-            let backend = timeout(DIAL_TIMEOUT, crate::plugin::connect_unix(path)).await
+        Some(Plugin::UnixDomainSocket(endpoint)) => {
+            let backend = timeout(DIAL_TIMEOUT, endpoint.connect()).await
                 .with_context(|| format!("[{name}] Unix socket connect timeout"))??;
             relay(work, backend, header, RelayBuffers::DEFAULT).await
         }

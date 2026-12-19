@@ -1,0 +1,7 @@
+# A fragment can add routes without changing gateway authentication.
+[[routes]]
+type = "http"
+port = 18080
+host = "site.example.test"
+client = "studio"
+service = "site"

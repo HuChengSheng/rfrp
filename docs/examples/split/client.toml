@@ -1,0 +1,9 @@
+# Only the root file can opt in to service reloads.
+includes = ["rules/site.toml"]
+server = "127.0.0.1:7443"
+client_id = "studio"
+local_reload = true
+
+[auth]
+method = "token"
+token_env = "RFRP_KEY"

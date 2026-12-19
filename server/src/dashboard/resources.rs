@@ -23,6 +23,10 @@ pub(super) fn view(tail: &str) -> Option<View> {
 }
 
 impl Filters {
+    pub(super) fn allowed_in(&self, info:&Value) -> bool {
+        info["mode"] == "frp" || self.local_name.is_none()
+    }
+
     pub(super) fn from_form(uri: &Uri, view: View) -> Option<Self> {
         Self::parse(uri, view, true, None)
     }
@@ -58,7 +62,7 @@ impl Filters {
             }
             if key == "type" && ((live.is_some() && matches!(view, View::Mappings | View::Connections))
                     || (view == View::Events && uri.path() == "/console/api/events")) {
-                if proxy_type.is_some() || crate::admin::ProxyType::parse(value).is_err() {
+                if proxy_type.is_some() || crate::admin::ProxyType::parse_filter(value).is_err() {
                     return None;
                 }
                 proxy_type = Some(value.to_owned());
@@ -154,12 +158,34 @@ pub(super) fn flow_id(record: &Value) -> Option<&str> {
     })
 }
 
+fn public_account(key: &str, value: &Value) -> bool {
+    match key {
+        "auth_method" => matches!(value.as_str(), Some("token" | "mtls" | "oidc")),
+        "allow_ports" => value.as_array().is_some_and(|ports| ports.len() <= 64 && ports.iter().all(|p|
+            p.as_str().is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit() || b == b'-')))),
+        "allow_ports_truncated" => value.is_boolean(),
+        _ => false,
+    }
+}
+
+fn public_compression(key: &str, value: &Value) -> bool {
+    match key {
+        "compression" | "provider_compression" | "access_compression" =>
+            matches!(value.as_str(), Some("off" | "auto" | "on")),
+        "private_path" => matches!(value.as_str(), Some("pending" | "relay" | "direct")),
+        "compression_enabled" => value.is_boolean(),
+        _ => false,
+    }
+}
+
 fn public_fields(record: &mut Value) {
     let has_flow = flow_id(record).is_some();
     if let Some(fields) = record.as_object_mut() {
-        fields.retain(|k, _| (has_flow && k == "flow_id") || matches!(k.as_str(),
+        let account = fields.contains_key("auth_method");
+        fields.retain(|k, v| (account && (k == "user" || public_account(k, v)))
+            || public_compression(k, v) || (has_flow && k == "flow_id") || matches!(k.as_str(),
             "id" | "client_id" | "run_id" | "since_unix" | "name" | "port" |
-            "type" | "compression_enabled" | "proxy" | "mapping_id" | "peer" | "traffic" |
+            "type" | "proxy" | "mapping_id" | "peer" | "traffic" |
             "pool_policy" | "pool_count" | "idle_work_connections" | "prewarmed_connections" | "on_demand_connections"
         ));
         public_pool(fields);
@@ -213,17 +239,23 @@ struct Continuation {
 fn live_fields(record: &mut Value) {
     let has_flow = flow_id(record).is_some();
     if let Some(fields) = record.as_object_mut() {
-        fields.retain(|key, _| (has_flow && key == "flow_id") || matches!(key.as_str(),
+        fields.retain(|key, v| public_account(key, v) || public_compression(key, v)
+            || (has_flow && key == "flow_id") || matches!(key.as_str(),
             "id" | "client_id" | "run_id" | "since_unix" | "user" | "name" | "local_name" | "port" |
-            "type" | "proxy" | "mapping_id" | "peer" | "traffic" | "draining" | "compression_enabled" |
+            "type" | "proxy" | "mapping_id" | "peer" | "traffic" | "draining" | "closed_unix" |
             "transport_protocol" | "transport_tls" | "wire_protocol" | "multiplexed" |
-            "http_version" | "http_kind" | "ssh_auth" | "udp" | "pool_policy" |
+            "http_version" | "http_kind" | "ssh_auth" | "udp" | "pool_policy" | "routes" | "visitor_client_id" |
             "pool_count" | "idle_work_connections" | "prewarmed_connections" | "on_demand_connections"
         ));
         public_pool(fields);
+        if let Some(routes)=fields.get_mut("routes").and_then(Value::as_array_mut) {
+            for route in routes {
+                *route = pick(route, &["host","path","connect_port","state","balance","weight"]);
+            }
+        }
         if let Some(udp) = fields.get_mut("udp").and_then(Value::as_object_mut) {
             udp.retain(|key, value| match key.as_str() {
-                "active_sources" | "expired_sources" | "dropped_packets" | "source_limit" |
+                "active_sources" | "expired_sources" | "dropped_packets" | "rate_limited_packets" | "source_limit" |
                 "packet_limit" | "idle_seconds" => value.is_u64(),
                 "session_limit" => value.is_u64() || value.is_null(),
                 "drops" => value.is_object(),
@@ -286,7 +318,6 @@ fn diagnostics(page: &crate::admin::web::Page, admin: bool) -> Value {
         for (name, keys) in [
             ("heartbeat", &["started","accepted","rejected","timeout_seconds","last_accepted_ms_ago","remaining_ms"][..]),
             ("keepalive", &["interval_seconds","timeout_seconds","sent","acknowledged","pending_ms","last_ack_ms_ago"]),
-            ("compression", &["policy","revision","dynamic","pending_revision"]),
             ("registrations", &["accepted","rejected","withdrawn"]),
         ] {
             if client[name].is_object() { session[name] = pick(&client[name], keys); }
@@ -328,14 +359,18 @@ fn list(tail: &str, uri: &Uri, state: &State, info: &Value, projection: Projecti
     let Some(filters) = Filters::parse(uri, view, false, Some(&mut guard)) else {
         return failure(StatusCode::BAD_REQUEST, "invalid live query");
     };
-    if (filters.user.is_some() || filters.transport.is_some() || filters.local_name.is_some()) && info["mode"] != "frp" {
-        return failure(StatusCode::BAD_REQUEST, "filter requires frp mode");
+    if !filters.allowed_in(info) {
+        return failure(StatusCode::BAD_REQUEST, "filter unavailable in this mode");
     }
     if matches!(projection, Projection::Detail { .. }) && guard.instance.is_none() {
         return failure(StatusCode::BAD_REQUEST, "detail requires a gateway instance");
     }
     let monitor = matches!(projection, Projection::Monitor);
-    let scope = if monitor { "monitor" } else { tail };
+    let scope = match (projection, view) {
+        (Projection::Monitor, _) => "monitor",
+        (Projection::Detail { .. }, View::Connection(_)) => "console-connection",
+        _ => tail,
+    };
     let Ok(page) = state.live_page(view, &filters, info, scope, guard.cursor.as_deref()) else {
         return failure(StatusCode::CONFLICT, "stale cursor or changed filters");
     };
@@ -359,7 +394,7 @@ fn list(tail: &str, uri: &Uri, state: &State, info: &Value, projection: Projecti
         let extra = monitor.then(|| {
             let hb = &row["heartbeat"];
             json!({
-                "heartbeat_age_ms": hb["last_accepted_ms_ago"].as_u64(),
+                "heartbeat_age_ms": hb["last_pong_ms_ago"].as_u64().or_else(|| hb["last_accepted_ms_ago"].as_u64()),
                 "heartbeat_remaining_ms": hb["remaining_ms"].as_u64(),
                 "heartbeat_timeout": hb["timeout_seconds"].as_u64(),
                 "registration_rejections": row["registration_rejections"].as_u64(),

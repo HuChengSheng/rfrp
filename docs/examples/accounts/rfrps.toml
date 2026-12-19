@@ -1,0 +1,25 @@
+# Use a gateway certificate valid for gateway.example.net.
+listen = "0.0.0.0:7443"
+proxy_bind = "127.0.0.1"
+
+[tls]
+mode = "file"
+cert_file = "server.crt"
+key_file = "server.key"
+# CA that signs client certificates. Keep its private key offline.
+ca_file = "ca.crt"
+
+[auth]
+# The port ceiling applies to all named accounts. Global access is disabled.
+allow_ports = ["6000-7999"]
+
+[auth.users.office]
+method = "mtls"
+# Only the public leaf belongs here. Alternatively use its SHA-256 fingerprint.
+cert_file = "office.crt"
+allow_ports = ["6000-6999"]
+
+[auth.users.home]
+method = "token"
+token_file = "home.token"
+allow_ports = ["7000-7999"]

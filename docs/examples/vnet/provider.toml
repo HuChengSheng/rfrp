@@ -1,0 +1,19 @@
+# Replace gateway.example.net with the reachable gateway name or IP.
+server = "gateway.example.net:7443"
+client_id = "studio-01" # Instance label used in diagnostics.
+
+[auth]
+name = "studio"
+token_file = "studio.key"
+
+[vnet]
+# Choose a private subnet unused by the gateway, local network and VPNs.
+address = "10.223.189.1/24"
+
+[[services]]
+name = "office"
+type = "vnet"
+# Accept packets only from this virtual IP. No port or target is needed.
+peer = "10.223.189.2"
+# Optional. Also enable direct on the gateway rule and set direct_ports.
+# direct = true

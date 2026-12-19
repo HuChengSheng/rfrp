@@ -58,6 +58,19 @@ fn parse_entry(line: &str) -> Result<(PublicKey, &str)> {
     Ok((entry, comment.trim()))
 }
 
+pub(super) fn single_key(path: &Path) -> Result<PublicKey> {
+    let contents = read(path, 16 * 1024)?;
+    let mut lines = contents.lines().map(str::trim).filter(|s| !s.is_empty() && !s.starts_with('#'));
+    let line = lines.next().context("missing public key")?;
+    ensure!(lines.next().is_none(), "expected exactly one plain OpenSSH public key");
+    Ok(parse_entry(line)?.0)
+}
+
+pub(super) fn host(path:&Path) -> Result<PrivateKey> {
+    let text = read(path, 128 * 1024).context("reading SSH host key")?;
+    keys::decode_secret_key(&text, None).context("invalid or encrypted SSH host key")
+}
+
 pub(super) fn authorized(path: &Path, offered: Option<&PublicKey>) -> Result<Option<String>> {
     let contents = read(path, 1024 * 1024).context("reading SSH authorizedKeysFile")?;
     let mut user = None;
@@ -128,10 +141,7 @@ impl Settings {
         if auto && !path.try_exists()? {
             return Ok(None);
         }
-        let text = read(path, 128 * 1024).context("reading SSH host key")?;
-        let key =
-            keys::decode_secret_key(&text, None).context("invalid or encrypted SSH host key")?;
-        Ok(Some(key))
+        host(path).map(Some)
     }
 
     pub(crate) fn verify_files(&self) -> Result<()> {

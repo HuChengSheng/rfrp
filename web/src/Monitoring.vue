@@ -19,7 +19,7 @@ const details = computed(()=>[
       <footer>{{ t('instance') }} <code>{{ data.instance_id }}</code></footer>
     </article>
     <article class="panel">
-      <header><h2>{{ t('income') }}</h2></header>
+      <header><h2>{{ t('income') }}</h2><a v-if="data.live" class="more" href="#/traffic">{{ t('traffic') }}<Icon name="next"/></a></header>
       <div class="volume">
         <div><Icon name="up"/>{{ t('up') }}<strong>{{ bytes(data.up) }}</strong></div>
         <div><Icon name="down"/>{{ t('down') }}<strong>{{ bytes(data.down) }}</strong></div>

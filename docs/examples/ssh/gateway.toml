@@ -1,0 +1,23 @@
+# Keep the ordinary rfrpc listener local for this SSH-only demonstration.
+listen = "127.0.0.1:7443"
+proxy_bind = "127.0.0.1"
+
+[auth]
+# This key is for native rfrpc sessions. SSH uses its own keys below.
+method = "token"
+token_file = "connection.key"
+allow_ports = []
+
+[ssh]
+# For a remote client, change this to a reachable interface on the gateway.
+listen = "127.0.0.1:2222"
+host_key_file = "gateway_ssh_key"
+
+[[ssh.users]]
+# One plain OpenSSH public key per SSH user. Never copy the client private key.
+name = "studio"
+public_key_file = "studio.pub"
+# An omitted bind defaults to IPv4 loopback. Only this address is permitted.
+bind = "127.0.0.1"
+# -R 0 chooses the first available port in this list.
+ports = [6000, 6001]

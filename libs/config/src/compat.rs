@@ -265,19 +265,18 @@ fn decode<T: DeserializeOwned>(source: String, path: &Path, role: Role, strict: 
             // Even an unknown field name may have been constructed from an environment secret.
             result.map_err(|_| anyhow!("invalid rendered frp configuration fields in {}", path.display()))
         } else {
-            result.with_context(|| format!("checking fields in {}", path.display()))
+            result.map_err(|err| {
+                let reason = err.to_string();
+                let field = reason.rsplit_once("config.").map(|(_, name)| name)
+                    .filter(|name| name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._[]".contains(&b)));
+                let label = field.map(|name| crate::diagnostic::field(path, input, name))
+                    .unwrap_or_else(|| path.display().to_string());
+                err.context(format!("checking frp fields in {label}. Check the field name and nesting for this proxy type"))
+            })
         }
     };
     if toml_hint || toml.is_ok() {
-        let diagnostic = |e: toml::de::Error| {
-            let line = e.span().map_or(1, |s| {
-                input.bytes().take(s.start).filter(|b| *b == b'\n').count() + 1
-            });
-            anyhow!(
-                "invalid TOML configuration in {} at line {line}",
-                path.display()
-            )
-        };
+        let diagnostic = |e: toml::de::Error| crate::diagnostic::toml_error(path, input, e, templated);
         let mut value = serde_json::to_value(toml.map_err(diagnostic)?).context("invalid TOML value")?;
         let changed = normalize(&mut value)?;
         if !changed {

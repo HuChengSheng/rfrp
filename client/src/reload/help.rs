@@ -7,16 +7,16 @@ Usage:
   rfrpc reload -c <FILE> [--mode frp] [--dns] [--strict_config=false]
 
 Native: set local_reload = true at startup to enable same-user local reload.
-Change services.target for TCP or HTTP bridges. By default existing connections
+Change services.target for TCP, UDP or HTTP bridges. By default existing connections
 retain their original target. Set target_per_request = true in [services.plugin]
 to route new HTTP requests or RPCs on existing connections to the updated target.
 In-flight requests keep their origin. Also set dynamic_services = true on a supported
-gateway connection to add TCP services, remove services, move ports or
-change service compression and compressible. The client default in
-transport.compression affects only services without their own compression
-setting. Existing streams retain their codec. Check compression_enabled
-on new connections after applying. Set dynamic_compression = true at startup
-to accept gateway compression changes. Encryption changes require a restart.
+gateway connection to add TCP or UDP services, remove services, move ports or
+change service compression. The default in transport.compression is auto.
+It applies to inherited services and new private access requests.
+Existing connections retain their policy. Check new connections with
+'rfrps conn --comp'. Restart rfrpc after changing the gateway address, client_id,
+auth, TLS, transport protocol, encryption, multiplexing, logging or reload flags.
 Set dynamic_pool = true at startup to reload transport.pool_count (0..16)
 on a supported gateway. Zero disables prewarming. Existing transfers stay
 open. Use 'rfrpc info' to check the requested and negotiated pool sizes.
@@ -24,7 +24,13 @@ Set dynamic_pool_limit = true to allow 'rfrps reload pool' to adjust the
 gateway limit without granting local reload access.
 Moving or removing a port closes its streams. Preview checks the local file.
 The gateway checks port grants and listener availability when applying.
-Set dynamic_plugins = true at startup to enable native plugin changes.
+With dynamic_services = true, edit [[access]] to add, move, replace or remove
+ptcp and pudp loopback listeners. Applying checks the gateway access list
+and binds new ports before switching. Removed or replaced entries close
+their connections. Reordering keeps them open. VNET changes require restart.
+  rfrpc reload -c rfrpc.toml --dry-run
+  rfrpc reload -c rfrpc.toml --if-preview <ID>
+Set dynamic_backends = true (alias dynamic_plugins) at startup to change built-in backends.
 Replacing a plugin or its policy closes existing streams on that service.
 Preview lists plugin types and affected services without credentials.
 Adding a new service with a plugin also requires dynamic_services = true.
@@ -52,9 +58,10 @@ Alias: st
 
   -c, --config <FILE>     Show proxy details, plugin errors and visitor TLS information
   -n, --name <NAME>       Exact local proxy or service name (also positional)
-  -t, --type <TYPE>       tcp, udp, http, https, stcp, sudp, xtcp or tcpmux
-  -H, --health            Show backend probe results alongside registration status (frp mode)
-  -T, --tls2raw           Show tls2raw visitor handshakes and TCP dials (frp mode)
+  -t, --type <TYPE>       tcp, udp, http, https or tcpmux
+                          Private services use ptcp/pudp/vnet in native mode and stcp/sudp/xtcp in frp mode
+  -H, --health            Show gateway route health (native) or backend probes (frp)
+  -T, --tls2raw           Show TLS handshakes and backend dials for TLS-to-TCP services
   -d, --config-dir <DIR>  Query clients in a trusted directory recursively (alias: --config_dir)
       --local              Only use same-user IPC by path with --mode frp. Skip all file parsing.
   -j, --json              Print JSON for scripts
@@ -62,6 +69,11 @@ Alias: st
 Native clients use same-user local IPC. Run 'rfrpc info -c <FILE>' for details.
 POLICY-CLOSED counts work stopped by native plugin changes, separately from FAILED.
 For a single file, --mode native locates the running client even with invalid TOML.
+Use 'rfrpc st docs -H' for the gateway's current routing decisions. No extra
+backend probes are sent. HEALTHY, UNHEALTHY, PENDING and UNCHECKED count routes.
+Mixed means the routes have different states. Unrouted means the gateway has
+no matching route. Unavailable means the health query did not return a result.
+JSON adds route_health to each service. Local access listeners have no probe.
 In frp mode, rfrpc shows registration attempts and the remaining wait
 before retrying (milliseconds). A dash means no retry is scheduled.
 Official frpc omits these columns.
@@ -73,7 +85,7 @@ HOPS counts HTTP redirects followed (at most 9). CROSS indicates an origin
 change. The probe drops configured headers when following a different origin.
 A dash means no data. Official frpc does not expose probe details.
 JSON keeps the full status including health when available.
-Use 'rfrpc st docs -T --mode frp -c frpc.toml' to diagnose tls2raw.
+Use 'rfrpc st docs -T' for a native TLS-to-TCP service or add --mode frp -c frpc.toml for tls2raw.
 TLS counts completed visitor handshakes. DIAL counts backend TCP attempts
 after TLS succeeds. FAIL and TIMEOUT are separate. A dash means unavailable.
 Counters survive local changes within one registration. JSON retains all rows.
@@ -144,11 +156,31 @@ Sent means toward the gateway. Native counters reset when the session reconnects
 
 pub(super) const TIMEOUT_HELP: &str = "\n  --api-timeout <DURATION>  Per management request, default 30s (e.g. 500ms, 2s or 1m30s).
 Zero or negative durations expire immediately. A timeout does not undo a remote change.";
-const STOP_HELP: &str = "Stop one running frp client and release its connections and mappings.
+const DRAIN_HELP: &str = "Withdraw native mappings and local access listeners without exiting.
+
+Usage
+  rfrpc drain [-c <FILE>] [--mode native] [-j]
+
+After withdrawal, existing streams can finish. UDP, PUDP, VNET and idle
+standby connections do not extend the wait. The client stays available
+for local status and stop. Reload and Store writes are disabled.
+Check 'rfrpc info' for draining, drained or drain_failed. Run 'rfrpc stop' to exit.
+Start a new client process to serve again. Requires local_status = true.";
+
+const STOP_HELP: &str = "Stop one running client and release its connections and mappings.
 
 Usage:
+  rfrpc stop [-c <FILE>] [--mode native] [-g <DURATION>] [-j]
   rfrpc stop -c <FILE> [--mode frp] [-g <SECONDS>]
 
+Native mode
+  Stop immediately or use --grace 30s (also 30, 500ms, 2m) to wait for
+  active streams before exiting. Expiry forces remaining connections closed.
+  The default API timeout allows for this wait. Requires local_status = true.
+  Use 'rfrpc drain' to withdraw listeners without exiting.
+  SIGTERM and Ctrl+C allow up to 5 seconds. A second signal forces exit.
+
+frp mode
   -g, --grace <SECONDS>  Withdraw routes and wait 1 to 20 seconds for active streams.
                          Covers TCP, HTTP, HTTPS, TCPMUX, STCP and XTCP connections.
                          UDP, SUDP, VirtualNet and idle tunnels do not extend the wait.
@@ -201,6 +233,7 @@ QUIC and independent connections have no yamux keepalive."),
         "dg" | "datagrams" => Some(paths::DATAGRAM_HELP),
         "store" => Some(store_view::HELP),
         "stop" => Some(STOP_HELP),
+        "drain" => Some(DRAIN_HELP),
         _ => None,
     }
 }

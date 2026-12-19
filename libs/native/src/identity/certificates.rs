@@ -1,4 +1,4 @@
-use super::{grant, publish};
+use super::{certificate_grant, publish};
 use anyhow::{ensure, Context, Result};
 use rand::{rngs::OsRng, RngCore};
 use rcgen::{
@@ -56,7 +56,7 @@ pub(super) fn renew_device(out: &Path, ca_dir: &Path, grant_path: &Path, current
     ensure!(next_end > end, "renewal would not extend device validity");
     let next = request.signed_by(&issuer, &key)?;
     let fingerprint = hex::encode(Sha256::digest(next.der().as_ref()));
-    let active = grant(name, &device.ports, &format!("fingerprint = \"{fingerprint}\""));
+    let active = certificate_grant(name, &device.ports, &fingerprint, device.account);
     let delivery = format!("{active}previous_fingerprint = \"{digest}\"\nprevious_der = \"{}\"\nrenewal_der = \"{}\"\n",
                            STANDARD.encode(&old), STANDARD.encode(next.der().as_ref()));
     publish(out, &[("agent.pem", &next.pem()), ("grant.toml", &active), ("renewal.toml", &delivery)])?;
@@ -348,6 +348,7 @@ pub(super) fn issue(
     name: &str,
     ports: &[u16],
     expected: Option<&str>,
+    account: bool,
 ) -> Result<()> {
     let csr = read_der(&bounded(csr_path, "CERTIFICATE REQUEST")?)?;
     let digest = hex::encode(Sha256::digest(&csr));
@@ -361,7 +362,7 @@ pub(super) fn issue(
     let (issuer, key, pem) = load_issuer(ca_dir, &mut request.params)?;
     let cert = request.signed_by(&issuer, &key)?;
     let fingerprint = hex::encode(Sha256::digest(cert.der().as_ref()));
-    let grant = grant(name, ports, &format!("fingerprint = \"{fingerprint}\""));
+    let grant = certificate_grant(name, ports, &fingerprint, account);
     publish(
         out,
         &[

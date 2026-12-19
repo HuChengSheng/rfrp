@@ -1,0 +1,6 @@
+[[services]]
+name = "site"
+type = "http"
+port = 18080
+# Supply the complete backend address, for example 127.0.0.1:8080.
+target = { env = "RFRP_BACKEND" }

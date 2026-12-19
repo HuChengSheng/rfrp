@@ -1,5 +1,5 @@
 //! Role-specific configuration discovery. Never treat an unreadable file as absent.
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use serde::{de::DeserializeOwned, Deserialize};
 use std::{
     fs,
@@ -9,6 +9,16 @@ use std::{
 
 /// Include the identity inside the container, which can differ from the host user.
 pub fn read_error(path: &Path, error: io::Error) -> anyhow::Error {
+    if error.kind() == io::ErrorKind::NotFound {
+        return anyhow::Error::new(error).context(format!(
+            "file {path:?} not found. Check the path and container mount. Relative credential paths start at the configuration directory"
+        ));
+    }
+    if error.kind() == io::ErrorKind::IsADirectory {
+        return anyhow::Error::new(error).context(format!(
+            "{path:?} is a directory. Mount an existing file or pass its full filename with -c"
+        ));
+    }
     #[cfg(unix)]
     if error.kind() == io::ErrorKind::PermissionDenied {
         return anyhow::Error::new(error).context(format!(
@@ -21,8 +31,37 @@ pub fn read_error(path: &Path, error: io::Error) -> anyhow::Error {
     anyhow::Error::new(error).context(format!("cannot read {}", path.display()))
 }
 
+pub const MAX_CONFIG_BYTES: usize = 4 * 1024 * 1024;
+
 pub fn read(path: &Path) -> Result<String> {
-    fs::read_to_string(path).map_err(|err| read_error(path, err))
+    let mut text = String::new();
+    read_into(path, MAX_CONFIG_BYTES, &mut text)?;
+    Ok(text)
+}
+
+/// Apply the same size and file type checks before mode selection and during reload.
+pub fn read_into(path: &Path, remaining: usize, text: &mut String) -> Result<()> {
+    use std::io::Read;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
+    }
+    let file = options
+        .open(path)
+        .map_err(|e| read_error(path, e))?;
+    let meta = file.metadata()?;
+    if meta.is_dir() {
+        return Err(read_error(path, io::ErrorKind::IsADirectory.into()));
+    }
+    ensure!(meta.is_file(), "expected a regular configuration file at {}", path.display());
+    text.clear();
+    let limit = remaining.min(MAX_CONFIG_BYTES);
+    file.take(limit as u64 + 1).read_to_string(text).map_err(|e| read_error(path, e))?;
+    ensure!(text.len() <= limit, "main configuration and fragments exceed 4 MiB while reading {}", path.display());
+    Ok(())
 }
 
 pub fn check_directory(dir: &Path) -> Result<()> {
@@ -30,11 +69,10 @@ pub fn check_directory(dir: &Path) -> Result<()> {
     {
         use std::os::unix::fs::MetadataExt;
         let meta = fs::metadata(dir)?;
-        ensure!(
-            meta.mode() & 0o022 == 0
-                && (meta.uid() == rustix::process::geteuid().as_raw() || meta.uid() == 0),
-            "unsafe working directory, use a private directory or an explicit -c path"
-        );
+        ensure!(meta.is_dir(), "expected a configuration directory");
+        if meta.mode() & 0o022 != 0 || (meta.uid() != rustix::process::geteuid().as_raw() && meta.uid() != 0) {
+            eprintln!("Warning: verify that the owner and writers of {dir:?} are trusted before using automatic configuration discovery.");
+        }
     }
     #[cfg(not(unix))]
     ensure!(dir.is_dir(), "expected a configuration directory");
@@ -59,12 +97,9 @@ pub fn find(role: &str) -> Result<Option<PathBuf>> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            ensure!(
-                (meta.uid() == rustix::process::geteuid().as_raw() || meta.uid() == 0)
-                    && meta.mode() & 0o022 == 0,
-                "automatic discovery requires {} to be owned by the service user or root and not writable by group or others. Use -c for a trusted host-managed file",
-                path.display()
-            );
+            if (meta.uid() != rustix::process::geteuid().as_raw() && meta.uid() != 0) || meta.mode() & 0o022 != 0 {
+                eprintln!("Warning: automatically discovered {path:?} can be changed by another user. Check the mount owner and permissions.");
+            }
         }
         #[cfg(windows)]
         {
@@ -86,36 +121,37 @@ pub fn find(role: &str) -> Result<Option<PathBuf>> {
 }
 
 pub fn decode<T: DeserializeOwned>(path: &Path, text: &str) -> Result<T> {
+    use crate::diagnostic::{json_position, parse_error, reason, yaml_position};
     ensure!(
-        text.len() <= 4 * 1024 * 1024 && !text.trim().is_empty(),
-        "expected a nonempty configuration up to 4 MiB"
+        text.len() <= MAX_CONFIG_BYTES && !text.trim().is_empty(),
+        "{} must contain a nonempty configuration up to 4 MiB", path.display()
     );
     match path.extension().and_then(|s| s.to_str()) {
         Some("json") => {
-            let value = rfrp_json::parse(text.as_bytes()).context("invalid native JSON")?;
-            serde_json::from_value(value).map_err(|_| anyhow::anyhow!("invalid native JSON fields"))
+            rfrp_json::parse(text.as_bytes()).map_err(|e| parse_error(
+                path, if e.duplicate { "duplicate JSON member" } else { "invalid JSON" },
+                json_position(text, e.line, e.column), ". Check JSON syntax and duplicate keys",
+            ))?;
+            serde_json::from_str(text).map_err(|e| parse_error(
+                path, "invalid JSON configuration", json_position(text, e.line(), e.column()),
+                format_args!(": {}", reason(&e.to_string())),
+            ))
         }
         Some("yaml" | "yml") => {
             let mut opt = serde_saphyr::Options::default();
             opt.with_snippet = false;
-            let value: serde_json::Value = serde_saphyr::from_str_with_options(text, opt)
-                .map_err(|_| anyhow::anyhow!("invalid native YAML"))?;
-            serde_json::from_value(value).map_err(|_| anyhow::anyhow!("invalid native YAML fields"))
+            let value: serde_json::Value = serde_saphyr::from_str_with_options(text, opt.clone())
+                .map_err(|e| parse_error(path, "invalid YAML", yaml_position(&e),
+                    ". Check indentation, mapping keys and quotes"))?;
+            serde_json::from_value(value).map_err(|err| {
+                // Keep Value normalization authoritative. Recover coordinates
+                // from the typed decoder only when normalization lost them.
+                let at = serde_saphyr::from_str_with_options::<T>(text, opt)
+                    .err().as_ref().and_then(yaml_position);
+                parse_error(path, "invalid YAML fields", at, format_args!(": {}", reason(&err.to_string())))
+            })
         }
-        _ => toml::from_str(text).map_err(|err| {
-            let line = err.span().map(|s| {
-                text.as_bytes()[..s.start]
-                    .iter()
-                    .filter(|b| **b == b'\n')
-                    .count()
-                    + 1
-            });
-            anyhow::anyhow!(
-                "invalid native configuration in {} at line {}",
-                path.display(),
-                line.unwrap_or(1)
-            )
-        }),
+        _ => toml::from_str(text).map_err(|err| crate::diagnostic::toml_error(path, text, err, false)),
     }
 }
 

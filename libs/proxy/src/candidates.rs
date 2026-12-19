@@ -1,22 +1,30 @@
 //! Race socket establishment only. The caller owns the overall deadline and
 //! starts the proxy handshake or application protocol on the winning socket.
 use futures::future::poll_fn;
-use std::{collections::{HashSet, VecDeque}, future::Future, net::SocketAddr, task::Poll, time::Duration};
+use std::{collections::{HashSet, VecDeque}, future::Future, net::{IpAddr, SocketAddr}, task::Poll, time::Duration};
 use tokio::time::{sleep_until, Instant};
+
+// Classify IPv4-mapped literals like IPv4, keeping scoped IPv6 addresses intact.
+pub fn canonical(addr: SocketAddr) -> SocketAddr {
+    match addr.ip().to_canonical() {
+        IpAddr::V4(ip) => SocketAddr::new(ip.into(), addr.port()),
+        IpAddr::V6(_) => addr,
+    }
+}
 
 const STAGGER: Duration = Duration::from_millis(250);
 const MAX_IN_FLIGHT: usize = 4;
 
 // Own both lists and iterate lazily. A DNS answer with many source and
 // destination addresses should not allocate their Cartesian product.
-pub(super) struct Pairs {
+pub struct Pairs {
     peers: Vec<SocketAddr>,
     sources: [Vec<SocketAddr>; 2],
     peer: usize,
     source: usize,
 }
 
-pub(super) fn pairs(peers: Vec<SocketAddr>, locals: Vec<SocketAddr>, tcp: bool) -> Pairs {
+pub fn pairs(peers: Vec<SocketAddr>, locals: Vec<SocketAddr>, tcp: bool) -> Pairs {
     let mut sources = [Vec::new(), Vec::new()];
     for local in locals {
         if tcp && local.ip().is_unspecified() {
@@ -55,14 +63,14 @@ impl Iterator for Pairs {
 
 // Preserve resolver preference within each family. Give the other family
 // the second slot even when the resolver grouped all its answers together.
-pub(super) fn ordered(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
+pub fn ordered(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
     if addrs.is_empty() { return addrs; }
-    if addrs.len() == 1 { return addrs.into_iter().map(super::canonical).collect(); }
+    if addrs.len() == 1 { return addrs.into_iter().map(canonical).collect(); }
     let mut seen = HashSet::new();
     let (mut primary, mut other) = (VecDeque::new(), VecDeque::new());
-    let v4_first = super::canonical(addrs[0]).is_ipv4();
+    let v4_first = canonical(addrs[0]).is_ipv4();
     for address in addrs {
-        let address = super::canonical(address);
+        let address = canonical(address);
         if !seen.insert(address) { continue; }
         if address.is_ipv4() == v4_first { primary.push_back(address); }
         else { other.push_back(address); }
@@ -78,7 +86,7 @@ pub(super) fn ordered(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
 /// All attempts are owned by this future, so cancellation drops their sockets.
 /// Keep the preferred address alive for the caller's full budget. When all
 /// slots are occupied, rotate the oldest fallback to try the next address.
-pub(super) async fn race<I, F, T, E>(
+pub async fn race<I, F, T, E>(
     candidates: I,
     mut connect: impl FnMut(I::Item) -> F,
     empty: impl FnOnce() -> E,

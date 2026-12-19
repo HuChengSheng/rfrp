@@ -15,6 +15,10 @@ pub(super) struct Revisions {
 }
 
 impl Revisions {
+    pub(super) fn routes_changed(&mut self) {
+        self.mappings = self.mappings.wrapping_add(1);
+    }
+
     pub(super) fn changed(&mut self, kind: Kind) {
         let revision = match kind {
             Kind::Session => &mut self.clients,

@@ -81,18 +81,9 @@ impl super::State {
         self.inner.lock().unwrap().prometheus = Some(Collector::default());
     }
 
-    pub(crate) fn prometheus_text(&self) -> String {
-        let (clients, series, earliest) = {
-            let r = self.inner.lock().unwrap();
-            // Session count is bounded. No per-device labels or stale time series.
-            let earliest = r.sessions.values().filter_map(|s| s.peer_certificate()?.validity_period())
-                .map(|(_, end)| end).min();
-            (r.sessions.len(), r.prometheus.as_ref().expect("enabled Prometheus collector").series.clone(), earliest)
-        };
-        let mut out = rfrp_native::metrics::process_metrics("rfrps");
+    fn process_and_tls(&self, earliest: Option<i64>) -> String {
+        let mut out = rfrp_native::metrics::process_metrics("rfrps", env!("CARGO_PKG_VERSION"));
         self.inner.append(&mut out);
-        self.plugins.metrics(&mut out);
-        self.udp_sources.metrics(&mut out);
         if let Some(expiry) = earliest {
             let name = "rfrp_client_tls_certificate_earliest_not_after_seconds";
             writeln!(out, "# HELP {name} Earliest known TLS client leaf expiry among live control sessions, in Unix seconds.\n# TYPE {name} gauge\n{name} {expiry}").unwrap();
@@ -117,6 +108,62 @@ impl super::State {
                 }
             }
         }
+        out
+    }
+
+    // Native scrapes use the same counters as status, without allocating
+    // frp's per-mapping collector or copying any client-controlled labels.
+    pub(crate) fn native_prometheus_text(&self) -> String {
+        let (sessions, by_type, traffic, earliest, pending) = {
+            let r = self.inner.lock().unwrap();
+            let pending: u64 = r.sessions.values().map(|session| match &session.activity {
+                super::Activity::Pool(pool, _) => pool.work_waits()[0],
+                _ => 0,
+            }).sum();
+            (r.sessions.len(), r.by_type, r.finished, earliest_expiry(&r), pending)
+        };
+        let mut out = self.process_and_tls(earliest);
+        for (key, help, value) in [
+            ("uptime_seconds", "Seconds since gateway startup.", self.started.elapsed().as_secs()),
+            ("sessions", "Active gateway client sessions.", sessions as u64),
+            ("pending_work_requests", "On-demand work requests awaiting a connection.", pending),
+        ] {
+            let name = format!("rfrp_native_{key}");
+            writeln!(out, "# HELP {name} {help}\n# TYPE {name} gauge\n{name} {value}").unwrap();
+        }
+        for (key, help) in [
+            ("mappings", "Active gateway mappings by service type."),
+            ("connections", "Active gateway connections and associations by service type."),
+        ] {
+            let name = format!("rfrp_native_{key}");
+            writeln!(out, "# HELP {name} {help}\n# TYPE {name} gauge").unwrap();
+            for ty in ProxyType::ALL {
+                if matches!(ty, ProxyType::Stcp | ProxyType::Sudp | ProxyType::Xtcp) { continue; }
+                let counts = by_type[ty as usize];
+                let value = if key == "mappings" { counts.proxies } else { counts.connections };
+                writeln!(out, "{name}{{type=\"{}\"}} {value}", ty.as_str()).unwrap();
+            }
+        }
+        for (key, help, sent, received) in [
+            ("payload", "Application bytes on completed native transfers.", traffic.sent_plain, traffic.received_plain),
+            ("framed", "Bytes including frame headers on completed native transfers.", traffic.sent_framed, traffic.received_framed),
+        ] {
+            let name = format!("rfrp_native_{key}_bytes_total");
+            writeln!(out, "# HELP {name} {help}\n# TYPE {name} counter").unwrap();
+            writeln!(out, "{name}{{direction=\"to_client\"}} {sent}").unwrap();
+            writeln!(out, "{name}{{direction=\"from_client\"}} {received}").unwrap();
+        }
+        out
+    }
+
+    pub(crate) fn prometheus_text(&self) -> String {
+        let (clients, series, earliest) = {
+            let r = self.inner.lock().unwrap();
+            (r.sessions.len(), r.prometheus.as_ref().expect("enabled Prometheus collector").series.clone(), earliest_expiry(&r))
+        };
+        let mut out = self.process_and_tls(earliest);
+        self.plugins.metrics(&mut out);
+        self.udp_sources.metrics(&mut out);
         family(&mut out, "client_counts","gauge","The current client counts of frps");
         writeln!(out,"frp_server_client_counts {clients}").unwrap();
         if !series.is_empty() {
@@ -150,4 +197,10 @@ impl super::State {
         }
         out
     }
+}
+
+#[cfg(any(feature = "standalone", test))]
+fn earliest_expiry(r: &super::Registry) -> Option<i64> {
+    r.sessions.values().filter_map(|s| s.peer_certificate()?.validity_period())
+        .map(|(_, end)| end).min()
 }

@@ -40,13 +40,13 @@ docker compose config -q
 docker compose up -d
 docker compose ps -a
 docker compose exec gateway rfrps proxies -p 6000
-docker compose exec client rfrpc status -c /config/rfrpc.toml
+docker compose exec client rfrpc status -c /etc/rfrp/rfrpc.toml
 curl --retry 10 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:6000/
 ```
 
 正常情况下 `keygen` 以 0 退出，`gateway` 变为 healthy，`web` 显示 running。HTTP 请求应返回 `Hello through rfrp`。健康检查验证本机管理通道，HTTP 请求验证整条业务链路。
 
-一次性容器 `keygen` 用 32 字节随机数生成连接密钥，保存在 `keys` 卷中。两端只读挂载该卷。演示默认关闭管理页。保留目录名或固定 Compose 项目名，以便重启时使用相同卷。`docker compose down` 会保留卷。加 `-v` 会移除密钥，需要原连接凭据时请勿使用。
+一次性容器 `keygen` 用 32 字节随机数生成连接密钥，保存在 `keys` 卷中。网关只读挂载该卷，客户端以读写方式挂载到 `/etc/rfrp`，可在此保存映射。Compose 提供的 TOML 文件仍是只读的。演示默认关闭管理页。保留目录名或固定 Compose 项目名，以便重启时使用相同卷。`docker compose down` 会保留卷。加 `-v` 会移除密钥，需要原连接凭据时请勿使用。
 
 如宿主机端口冲突，只改中间的数字，例如 `"127.0.0.1:16000:6000/tcp"`。容器内端口、`auth.allow_ports` 和 `services.listen` 应保持一致。要替换后端，修改客户端文件中的 `target`。改完演示配置后重建客户端容器。
 
@@ -132,7 +132,7 @@ services:
 
 ## Docker 命令行
 
-也可以直接使用上述目录，在两台主机上分别执行对应命令。先把示例后端换成可访问的内网地址，或用 `--network` 加入应用所在网络。示例只读挂载独立的配置目录。
+也可以直接使用上述目录，在两台主机上分别执行对应命令。先把示例后端换成可访问的内网地址，或用 `--network` 加入应用所在网络。网关只读挂载现有配置，客户端使用读写目录，便于保存动态映射。
 
 ```sh
 # Gateway host. Only the control listener accepts external clients.
@@ -143,7 +143,7 @@ docker run -d --name rfrps --restart unless-stopped \
 
 # Private host. The client needs no published port.
 docker run -d --name rfrpc --restart unless-stopped \
-  --mount type=bind,src="$PWD/client",dst=/etc/rfrp,readonly \
+  --mount type=bind,src="$PWD/client",dst=/etc/rfrp \
   huchengsheng/rfrpc:0.1.1 -c /etc/rfrp/rfrpc.toml
 ```
 
@@ -154,6 +154,66 @@ docker run -d --name rfrps-auto -v rfrps-state:/etc/rfrp \
   -p 7443:7443/tcp -p 127.0.0.1:6000:6000/tcp huchengsheng/rfrps:0.1.1
 docker exec rfrps-auto cat /etc/rfrp/.rfrps-bootstrap
 ```
+
+## 保存动态映射
+
+原生 [Store](configuration_zh.md#持久化动态映射) 需要[当前源码构建的镜像](#本地构建镜像)，`0.1.1` 尚未包含此功能。推荐把配置与映射放在同一个持久目录 `/etc/rfrp`。**保存映射需要对 Store 所在目录有读写和进入权限。只读挂载无法创建或替换文件。**
+
+### 单个读写目录
+
+[分机部署的客户端](examples/docker/compose.client.yaml)把宿主机 `./client` 以读写方式挂到 `/etc/rfrp`。使用 `rfrpc:local`，在 `client/rfrpc.toml` 顶层开启以下设置。在已有配置中修改对应行，避免重复定义。
+
+```toml
+local_reload = true
+dynamic_services = true
+store_file = "routes.store"
+```
+
+首次保存后，宿主机上会出现 `./client/routes.store` 和 `./client/routes.store.lock`。等价的 Compose 短写是 `./client:/etc/rfrp:rw`。宿主机目录也必须允许容器用户写入。按前文准备目录时，默认用户 `65532:65532` 已经是属主。读写挂载也允许客户端替换该目录下的配置和密钥，需要限制这项权限时选择下面的分离方案。
+
+### 启动时检查写权限
+
+启用 `store_file` 或兼容模式的 `store.path` 时，`rfrpc` 启动会在目标目录试写并清理临时文件。若只能读取，已保存的有效映射仍可启动，日志会给出路径、运行用户和修复建议。删除 `:ro` 或设置 `read_only: false`，检查宿主机目录权限后重建客户端。更改挂载方式不会自动修改宿主机的文件属主。可以用 `docker compose exec client id` 和 `docker compose exec client stat -c '%u:%g %a %n' /etc/rfrp` 核对。无法读取的已有 Store 必须先修复，避免启动空配置。
+
+只需要静态配置时可以只读挂载。若要保留只读配置又要保存映射，可以另挂可写的 `client_state:/var/lib/rfrp`，并设置 `store_file = "/var/lib/rfrp/routes.store"`。不挂载时，容器内可写层的数据只在同一容器重启后保留，重建容器会丢失。
+
+挂载变更后执行 `docker compose up -d --force-recreate client`。以下命令用于分机部署。若网关仍使用示例配置，需先在 `auth.allow_ports` 中允许 `6001`，并在网关 Compose 中发布 `127.0.0.1:6001:6001/tcp`，再重建网关。已有的 `web` 保留在 6000。
+
+```sh
+docker compose exec client rfrpc store add extra 6001:origin:8080
+docker compose exec client rfrpc store ls -j
+docker compose exec client rfrpc st extra
+```
+
+备份时单独保存 Store 文件，保留命名卷。不要将 Store 文件作为单个文件挂载，客户端会在其目录内创建临时文件并原子替换正式文件。
+
+## WebSocket 隧道和出站代理
+
+两端都使用[本地构建镜像](#本地构建镜像)，并在两份配置中选择相同的 [WebSocket 传输](configuration_zh.md#websocket-与-wss)。WS 与 WSS 沿用 TCP 隧道端口。WSS 需要将 TLS 透传给 rfrps。按 HTTP 路径分流时，使用 `websocket` 并转发 HTTP/1.1 Upgrade。
+
+在客户端容器的配置中设置[出站代理](configuration_zh.md#出站代理)。按需将密码文件和私有代理 CA 以只读方式挂载，例如挂载到 `/etc/rfrp/proxy.pass` 和 `/etc/rfrp/proxy-ca.pem`。客户端容器需能访问第一跳代理。设置 `source_ip` 时请填写容器内部已分配的 IP。重启后运行 `docker compose exec gateway rfrps ts` 检查会话。
+
+## QUIC 隧道
+
+分机部署时，用当前源码[本地构建两端镜像](#本地构建镜像)，在两端配置的 `[transport]` 表中设置 `protocol = "quic"`。没有该表时先添加。在网关 Compose 的 `ports` 中将 `"7443:7443/tcp"` 替换为以下条目，保留业务端口和管理页面设置。
+
+```yaml
+# Native QUIC control and work streams share this UDP port.
+- "7443:7443/udp"
+```
+
+允许客户端访问网关 UDP 7443，重建两端容器后运行 `docker compose exec gateway rfrps ts -T quic`。客户端无需发布隧道端口。详见 [QUIC 配置与回滚](configuration_zh.md#quic)。
+
+## UDP 映射
+
+两端请使用[本地构建镜像](#本地构建镜像)。已发布的 `0.1.1` 镜像需使用兼容模式转发 UDP。在网关 Compose 的 `ports` 列表中加入以下条目，保留控制端口。根据实际访问范围调整宿主机 IP。
+
+```yaml
+# Only local callers can reach the forwarded UDP port.
+- "127.0.0.1:6000:6000/udp"
+```
+
+客户端使用 [UDP 配置](configuration_zh.md#udp-端口映射)，确保 `target` 从容器内可达。修改 Compose 端口后执行 `docker compose up -d` 重建服务。
 
 ## 挂载文件
 
@@ -169,6 +229,8 @@ docker compose run --rm --no-deps gateway verify -c /etc/rfrp/rfrps.toml
 
 v0.1.0 镜像请使用上文的私有文件权限。从 v0.1.1 开始，可以把密钥设为 `0640`、目录设为 `0750`，并确保服务用户属于对应的可信用户组。详见[连接密钥权限](configuration_zh.md#连接密钥与-tls)。
 
+当前源码对属主和权限位给出警告，不自动修改挂载。系统仍需允许进程读取文件和进入目录。首次初始化需要目录可写。
+
 ## 本地构建镜像
 
 [下载源码](usage_zh.md#从源码构建)后，在仓库根目录使用 Docker BuildKit 执行以下命令。两个目标分别包含相应的主程序和 `rfrp-backup`。在单机演示中试用本地构建时，将 `keygen` 和 `gateway` 的镜像都改成 `rfrps:local`，将 `client` 的镜像改成 `rfrpc:local`。
@@ -183,6 +245,30 @@ docker run --rm rfrpc:local --version
 
 ## 维护与排查
 
+使用[具名隧道账户](configuration_zh.md#隧道账户)时，先使用同一份源码构建两端镜像并调整 Compose 的镜像名。每个账户的密钥仅保存到对应客户端和网关。在分机示例中，将 `office.token` 放在各自 TOML 文件旁，分别用下列配置替换原有 `[auth]` 表。网关端口发布和客户端映射保持不变。
+
+```toml
+# Gateway /etc/rfrp/rfrps.toml
+[auth.users.office]
+token_file = "office.token"
+allow_ports = ["6000"]
+```
+
+```toml
+# Client /etc/rfrp/rfrpc.toml
+[auth]
+name = "office"
+token_file = "office.token"
+```
+
+```sh
+# Run on the gateway host after both services start.
+docker compose exec gateway rfrps usr office
+docker compose exec gateway rfrps client -u office
+```
+
 - **管理页。** 自动生成的管理页只监听容器内 `127.0.0.1:7500`，仅映射端口无法访问。需要浏览器管理时，在网关容器内监听 `0.0.0.0:7500`，配置[账号与 HTTPS](configuration_zh.md#管理页面与凭据)，挂载匹配的证书和私钥，在网关端口列表加入 `"127.0.0.1:7500:7500/tcp"`。通过宿主机本地绑定或 SSH 隧道访问与证书匹配的域名。
+- **从 v0.1.1 升级。** v0.1.1 可继续使用 `--mode frp` 兼容模式。新版原生模式与 v0.1.1 不兼容。替换网关前请先停止全部旧版原生客户端，两端使用相同的新镜像版本。
+- **压缩。** 更新镜像前请检查[配置变更](usage_zh.md#升级与回退)。当前源码构建的镜像只在客户端 `/etc/rfrp/rfrpc.toml` 设置[压缩策略](configuration_zh.md#压缩)，省略时默认为 `auto`。使用单机示例时，执行 `docker compose exec gateway rfrps client --comp` 可查看各映射的策略。
 - **升级。** 保存配置、密钥和旧镜像版本。调整两端镜像标签，先在网关、再在内网主机运行 `docker compose pull` 和 `docker compose up -d`。检查 `rfrps proxies` 和实际请求。如需回退，恢复原标签及对应配置，保留命名卷。
 - **启动异常。** 先看 `docker compose logs --tail 50`。权限报错检查挂载目录属主、文件权限和容器 UID。只读挂载需要预先准备配置，也会阻止自动写入设备续签证书。连接异常时依次检查客户端到网关的 7443、网关授权、Docker 端口发布和客户端到 `target` 的可达性。

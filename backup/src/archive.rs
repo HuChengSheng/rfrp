@@ -19,7 +19,9 @@ use zeroize::Zeroizing;
 const MAGIC: &[u8] = b"RFRPBK\x00\x01";
 const NONCE: usize = 24;
 const LIMIT: usize = 16 * 1024 * 1024;
-const FILES: usize = 512;
+// A gateway can reference an independent file for each of 1024 accounts.
+// Keep the existing 16 MiB cap on the total encoded snapshot.
+const FILES: usize = 2048;
 const DIR: OFlags = OFlags::RDONLY.union(OFlags::CLOEXEC).union(OFlags::DIRECTORY).union(OFlags::NOFOLLOW);
 const REGULAR: OFlags = OFlags::RDONLY.union(OFlags::CLOEXEC).union(OFlags::NONBLOCK).union(OFlags::NOFOLLOW);
 
@@ -93,6 +95,7 @@ enum Usage {
     Trust,
     Key,
     Scram,
+    AccountSecret,
 }
 
 #[derive(Default)]
@@ -144,6 +147,8 @@ impl References {
                     ensure!(seen, "empty certificate file");
                 }
                 Usage::Scram => ensure!(data.len() <= 4096, "credential file too long"),
+                Usage::AccountSecret => ensure!(!data.is_empty() && data.len() <= 64 * 1024,
+                    "empty or oversized authentication file"),
             }
         }
         for (cert, key) in &self.identities {
@@ -175,9 +180,15 @@ fn references(kind: &str, config: &Path, raw: &[u8]) -> Result<References> {
         return Ok(result);
     }
     ensure!(key_headers(raw)? == 0, "private key embedded in native configuration");
-    let doc: toml::Table = toml::from_str(std::str::from_utf8(raw)?)
+    let document: toml::Value = toml::from_str(std::str::from_utf8(raw)?)
         .map_err(|_| anyhow::anyhow!("invalid native TOML"))?;
+    let doc = document.as_table().context("invalid native TOML root")?;
+    ensure!(doc.get("includes").is_none_or(|v| v.as_array().is_some_and(Vec::is_empty)),
+        "format 1 cannot back up configuration fragments. Back up the main file, fragments and referenced credentials together");
     let gateway = kind == "native-gateway";
+    if doc.contains_key("ssh") || doc.contains_key("store_file") {
+        eprintln!("Warning: back up SSH keys and native Store data separately before restoring this configuration.");
+    }
     ensure!(doc.get("schema_version").is_none_or(|v| v.as_integer() == Some(1))
         && doc.get("mode").is_none_or(|v| v.as_str() == Some("native")), "unsupported native schema");
     ensure!(if gateway {
@@ -185,25 +196,32 @@ fn references(kind: &str, config: &Path, raw: &[u8]) -> Result<References> {
     } else {
         doc.get("server").is_some_and(toml::Value::is_str) && !doc.contains_key("grants") && !doc.contains_key("web")
     }, "configuration does not match specified role");
-    let mut add = |section: &toml::Value, fields: &[&str]| -> Result<()> {
+    let mut add = |section: &toml::Value, fields: &[&str], public_leaf: bool| -> Result<()> {
         let table = section.as_table().context("invalid credential section")?;
         let mut identity = (None, None);
         for field in fields {
             if let Some(value) = table.get(*field) {
-                let file = relative(Path::new(value.as_str().context("invalid credential path")?))?;
+                let file = relative(Path::new(value.as_str().context("invalid credential path")?))
+                    .with_context(|| format!("{field} must be relative to the configuration directory. Back up external credentials separately"))?;
                 let file = relative(&parent(config).join(file))?;
                 ensure!(file != config, "credential aliases main configuration");
                 let usage = match *field {
                     "cert_file" => { identity.0 = Some(file.clone()); Usage::Certificate }
                     "key_file" => { identity.1 = Some(file.clone()); Usage::Key }
-                    "ca_file" => Usage::Trust,
+                    "ca_file" | "gateway_ca_file" => Usage::Trust,
                     "password_file" | "verifier_file" => Usage::Scram,
+                    "token_file" | "client_secret_file" => Usage::AccountSecret,
                     _ => bail!("unsupported credential field"),
                 };
                 ensure!(result.files.insert(file, usage).is_none_or(|old| old == usage),
                         "conflicting credential file roles");
                 ensure!(result.files.len() < FILES, "too many runtime files");
             }
+        }
+        // A gateway pins the client's public leaf. It must never hold that private key.
+        if public_leaf {
+            ensure!(identity.1.is_none(), "gateway account entries cannot include a client key_file");
+            return Ok(());
         }
         match identity {
             (Some(cert), Some(key)) => { result.identities.insert((cert, key)); }
@@ -219,18 +237,56 @@ fn references(kind: &str, config: &Path, raw: &[u8]) -> Result<References> {
         Some(value) if value.as_str() == Some("off") => true,
         _ => bail!("invalid encryption setting"),
     };
-    ensure!(doc.contains_key("tls") != plaintext, "inconsistent TLS settings");
+    let auth = doc.get("auth");
+    ensure!(!plaintext || auth.is_none(), "account authentication requires TLS");
+    if let Some(auth) = auth {
+        let mut external = false;
+        let mut account = |entry: &toml::Value| -> Result<()> {
+            external |= entry.get("token_env").is_some() || entry.get("token_command").is_some();
+            add(entry, &["cert_file", "key_file", "token_file"], gateway)
+        };
+        account(auth)?;
+        if let Some(users) = auth.get("users") {
+            ensure!(gateway, "auth.users belongs on the gateway");
+            for user in users.as_table().context("invalid auth.users")?.values() {
+                account(user)?;
+            }
+        }
+        if let Some(oidc) = auth.get("oidc") {
+            external |= oidc.get("token_command").is_some();
+            add(oidc, &["token_file", "client_secret_file", "ca_file"], false)?;
+        }
+        if external {
+            eprintln!("Warning: credentials from environment variables or commands are external. Supply them separately before starting a restored service.");
+        }
+    }
     if let Some(tls) = doc.get("tls") {
-        ensure!(tls_fields.iter().all(|key| tls.get(*key).is_some()), "incomplete TLS settings");
-        add(tls, &tls_fields)?;
+        ensure!(!plaintext, "inconsistent TLS settings");
+        if auth.is_none() {
+            ensure!(tls_fields.iter().all(|key| tls.get(*key).is_some()), "incomplete TLS settings");
+        } else if gateway {
+            ensure!(tls.get("cert_file").is_some() && tls.get("key_file").is_some(), "missing gateway certificate or key");
+        } else {
+            ensure!(tls.get("ca_file").is_some() || tls.get("use_system_ca").and_then(toml::Value::as_bool) == Some(true),
+                "missing gateway trust settings");
+        }
+        add(tls, &tls_fields, false)?;
+    } else {
+        ensure!(plaintext || auth.is_some(), "inconsistent TLS settings");
     }
     if gateway {
-        if let Some(web) = doc.get("web") { add(web, &["cert_file", "key_file"])?; }
+        add(&document, &["gateway_ca_file"], false)?;
+        if let Some(web) = doc.get("web") { add(web, &["cert_file", "key_file"], false)?; }
+        if let Some(routes) = doc.get("routes") {
+            for route in routes.as_array().context("invalid route list")? {
+                add(route, &["cert_file", "key_file"], false)?;
+            }
+        }
         if let Some(grants) = doc.get("grants") {
             for grant in grants.as_array().context("invalid grant list")? {
                 ensure!(grant.get("verifier_file").is_some() == plaintext
                     && grant.get("fingerprint").is_some() != plaintext, "inconsistent grant credentials");
-                add(grant, &["verifier_file"])?;
+                add(grant, &["verifier_file"], false)?;
             }
         }
     } else {
@@ -238,10 +294,11 @@ fn references(kind: &str, config: &Path, raw: &[u8]) -> Result<References> {
         if plaintext {
             let scram = doc.get("scram").context("missing SCRAM settings")?;
             ensure!(scram.get("password_file").is_some(), "missing password_file");
-            add(scram, &["password_file"])?;
+            add(scram, &["password_file"], false)?;
         }
         if let Some(services) = doc.get("services") {
             for service in services.as_array().context("invalid service list")? {
+                add(service, &tls_fields, false)?;
                 if let Some(plugin) = service.get("plugin") {
                     let (frontend, backend) = match plugin.get("type").and_then(|v| v.as_str()) {
                         Some("http2https") => (false, true),
@@ -253,12 +310,73 @@ fn references(kind: &str, config: &Path, raw: &[u8]) -> Result<References> {
                     ensure!(plugin.get("cert_file").is_some() == frontend
                         && plugin.get("key_file").is_some() == frontend
                         && (backend || plugin.get("ca_file").is_none()), "inconsistent plugin TLS settings");
-                    add(plugin, &tls_fields)?;
+                    add(plugin, &tls_fields, false)?;
                 }
             }
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod account_tests {
+    use super::*;
+
+    #[test]
+    fn backup_account_credential_roles_are_distinct() {
+        let refs = |kind, config: &str| references(kind, Path::new("conf/rfrp.toml"), config.as_bytes());
+        let gateway = r#"
+[tls]
+mode = "file"
+cert_file = "server.pem"
+key_file = "server.key"
+ca_file = "ca.pem"
+[auth]
+token_file = "admin.token"
+[auth.users.office]
+method = "mtls"
+cert_file = "office.pem"
+[auth.users.lab]
+token_file = "lab.token"
+"#;
+        let files = refs("native-gateway", gateway).unwrap();
+        assert_eq!(files.files.len(), 6);
+        assert_eq!(files.identities.len(), 1);
+        assert!(files.files[Path::new("conf/office.pem")] == Usage::Certificate);
+        assert!(files.files[Path::new("conf/lab.token")] == Usage::AccountSecret);
+        assert!(refs("native-gateway", &format!("{gateway}key_file='client.key'")).is_err());
+        let agent = "server='gw:7443'\n[tls]\nca_file='ca.pem'\n[auth]\nname='office'\nmethod='mtls'\ncert_file='office.pem'\n";
+        assert!(refs("native-agent", agent).is_err());
+        let paired = refs("native-agent", &format!("{agent}key_file='office.key'")).unwrap();
+        assert_eq!(paired.identities.len(), 1);
+        let oidc = "server='gw:7443'\n[tls]\nuse_system_ca=true\n[auth.oidc]\nclient_secret_file='secret'\nca_file='issuer.pem'";
+        assert_eq!(refs("native-agent", oidc).unwrap().files.len(), 2);
+        assert!(refs("native-gateway", "[auth.users.lab]\ntoken_file='../escape'").is_err());
+    }
+
+    #[test]
+    fn backup_account_file_limit_supports_all_users() {
+        let mut cfg = String::from("[auth]\ntoken_file='root.token'\n");
+        for i in 0..1024 {
+            cfg.push_str(&format!("[auth.users.u{i}]\ntoken_file='keys/u{i}'\n"));
+        }
+        let refs = references("native-gateway", Path::new("gateway.toml"), cfg.as_bytes()).unwrap();
+        assert_eq!(refs.files.len(), 1025);
+    }
+
+    #[test]
+    fn backup_account_files_are_restored_with_a_token_gateway() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("rfrps.toml"), "[auth.users.office]\ntoken_file='office.token'").unwrap();
+        fs::write(root.join("office.token"), b"0123456789abcdefghijklmnopqrstuvwxyz").unwrap();
+        let cipher = XChaCha20Poly1305::new_from_slice(&[42;32]).unwrap();
+        let archive = root.join("backup");
+        let restored = root.join("restored");
+        assert_eq!(create(&cipher, "native-gateway", root, Path::new("rfrps.toml"), &archive).unwrap(), 2);
+        assert_eq!(read(&cipher, "native-gateway", &archive, Some(&restored)).unwrap(), 2);
+        assert_eq!(fs::read(root.join("office.token")).unwrap(), fs::read(restored.join("office.token")).unwrap());
+    }
 }
 
 // The authenticated payload starts with the main document, then the sorted

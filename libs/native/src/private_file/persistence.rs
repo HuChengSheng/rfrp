@@ -1,4 +1,4 @@
-//! Same-directory, synchronized publication of sensitive CLI-managed files.
+//! Same-directory publication shared by native and frp stores and config saves.
 use std::{
     fs::{File, OpenOptions},
     io,
@@ -6,11 +6,53 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-pub(crate) use rfrp_native::private_file::stage;
+pub use super::stage;
+
+#[derive(Clone, Copy)]
+pub enum StoreMode {
+    Native,
+    Frp,
+}
+
+/// A best-effort startup check. Never create the Store or its lock here.
+pub fn probe_store(path: &Path, mode: StoreMode) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut dir = std::path::absolute(parent)?;
+    if matches!(mode, StoreMode::Frp) {
+        // The frp writer creates missing subdirectories on its first write.
+        while !dir.try_exists()? {
+            if !dir.pop() {
+                return Err(io::ErrorKind::NotFound.into());
+            }
+        }
+    }
+    let mut temp = stage(&dir)?;
+    std::io::Write::write_all(&mut temp, b"rfrpc")?;
+    temp.close()?;
+    let mut lock = path.as_os_str().to_owned();
+    lock.push(".lock");
+    // Native replaces the snapshot by rename. The frp writer additionally
+    // checks write access to an existing file for compatibility.
+    let existing = matches!(mode, StoreMode::Frp).then_some(path);
+    for target in std::iter::once(Path::new(&lock)).chain(existing) {
+        let mut options = OpenOptions::new();
+        options.write(true).read(true);
+        no_follow(&mut options);
+        match options.open(target) {
+            Ok(file) => regular(&file.metadata()?)?,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
 
 // Keep the lock on a stable sibling across replacement. Never follow a
 // symlink or block opening a special file at the lock path.
-pub(crate) fn lock_file(path: &Path) -> io::Result<File> {
+pub fn lock_file(path: &Path) -> io::Result<File> {
     let mut opts = OpenOptions::new();
     opts.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -24,7 +66,7 @@ pub(crate) fn lock_file(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-pub(crate) fn no_follow(options: &mut OpenOptions) {
+pub fn no_follow(options: &mut OpenOptions) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -39,7 +81,7 @@ pub(crate) fn no_follow(options: &mut OpenOptions) {
     }
 }
 
-pub(crate) fn regular(meta: &std::fs::Metadata) -> io::Result<()> {
+pub fn regular(meta: &std::fs::Metadata) -> io::Result<()> {
     if !meta.is_file() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -56,8 +98,12 @@ pub(crate) fn regular(meta: &std::fs::Metadata) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn publish(stage: NamedTempFile, path: &Path, existing: bool) -> io::Result<()> {
+pub fn publish(stage: NamedTempFile, path: &Path, existing: bool) -> io::Result<()> {
     stage.as_file().sync_all()?;
+    publish_synced(stage, path, existing)
+}
+
+pub(crate) fn publish_synced(stage: NamedTempFile, path: &Path, existing: bool) -> io::Result<()> {
     if existing {
         #[cfg(windows)]
         replace(stage, path)?;
@@ -85,8 +131,13 @@ fn replace(stage: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
     // Resolve directories only. In particular, a relative frpc Store path
     // can contain forward slashes, which verbatim Win32 paths do not accept.
     let absolute = |file: &Path| -> io::Result<_> {
-        let parent = file.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        Ok(wide(&parent.canonicalize()?.join(file.file_name().ok_or(io::ErrorKind::InvalidInput)?)))
+        let parent = file
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        Ok(wide(&parent.canonicalize()?.join(
+            file.file_name().ok_or(io::ErrorKind::InvalidInput)?,
+        )))
     };
     let (target, source) = (absolute(path)?, absolute(&stage)?);
     // ReplaceFileW carries the destination's discretionary ACL onto the new file.

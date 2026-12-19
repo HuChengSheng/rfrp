@@ -21,7 +21,6 @@ toml_edit = { version = "0.22", optional = true }
 rfrp-json.workspace = true
 ntlmclient = "0.2.0"
 zeroize = "1.9.2"
-hickory-resolver = { version = "0.26.4", default-features = false, features = ["tokio"] }
 hmac = "0.12"
 ipnet = { version = "2", features = ["serde"] }
 frp-auth.workspace = true
@@ -58,13 +57,10 @@ tokio-util = { version = "0.7", features = ["compat", "rt"] }
 yamux = "0.14"
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
-
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-tun-rs = { version = "2.8.21", features = ["async_tokio"] }
 
 # Use Quinn where native AtomicU64 or the libc::max_align_t required by s2n-tls is unavailable.
 [target.'cfg(any(all(unix, target_has_atomic = "64", not(any(target_os = "openbsd", all(target_os = "freebsd", target_arch = "aarch64")))), all(windows, target_env = "gnu")))'.dependencies]

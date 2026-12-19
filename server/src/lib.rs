@@ -1,8 +1,9 @@
 //! Gateway session engine shared by the CLI and in-process clients.
 mod embedded;
 pub use frp_wire::virtual_link;
+pub use rfrp_native::session::SiteCertificates;
 mod web_config;
-pub use embedded::{virtual_pool, DrainOutcome, Gateway, Observer, VirtualIncoming, VirtualLease, VirtualPool};
+pub use embedded::{virtual_pool, Users, DrainOutcome, Gateway, NativeGateway, Observer, PrivatePolicy, SharedRoutes, VirtualIncoming, VirtualLease, VirtualPool};
 #[cfg_attr(not(feature = "standalone"), expect(dead_code, reason = "Embedded observers share the registry but have no management listeners."))]
 mod admin;
 #[cfg(feature = "standalone")]
@@ -333,12 +334,13 @@ async fn command(input: Vec<String>) -> Result<()> {
         return Ok(());
     }
     if args.first().is_some_and(|s| s == "reload") {
-        anyhow::ensure!(args == input, "reload grants does not accept frp startup options");
+        anyhow::ensure!(args == input, "reload does not accept frp startup options");
     }
     if rfrp_config::verify::handle_checked("rfrps", &args, |selected, audit| match selected {
         rfrp_config::Selection::Native(path) => {
-            let cfg = rfrp_native::config::ServerConfig::load(path)?;
+            let cfg = rfrp_native::config::ServerConfig::load_with_policy(path, options.exec)?;
             web_config::WebServer::native(cfg.web.as_ref())?.acceptor()?;
+            session::ssh::native::Gateway::load(&cfg,path)?;
             rfrp_native::session::verify_server(&cfg)
         }
         rfrp_config::Selection::Frp(path) => {
@@ -371,26 +373,44 @@ async fn command(input: Vec<String>) -> Result<()> {
     let path = match selection {
         rfrp_config::Selection::Frp(path) => path,
         rfrp_config::Selection::Native(path) => {
-            let cfg = match &first {
+            let mut cfg = match &first {
                 Some(init) => init.parse(&path)?,
-                None => rfrp_native::config::ServerConfig::load(&path)?,
+                None => rfrp_native::config::ServerConfig::load_with_policy(&path, options.exec)?,
             };
+            if let Some(auth) = &mut cfg.auth { auth.load_startup_token().await?; }
             #[cfg(unix)]
             if let Some(auth) = &cfg.auth {
-                auth.warn_if_world_readable(&path);
+                auth.warn_permissions(&path);
             }
-            let listener = TcpListener::bind(cfg.listen).await.context("bind native listener")?;
+            let listener = rfrp_native::session::NativeListener::bind(&cfg).await
+                .map_err(|err| rfrp_config::diagnostic::bind(&path, "listen", cfg.listen, err))?;
             let protected = matches!(cfg.transport.encryption, rfrp_native::config::Encryption::Required);
-            let info = json!({"mode":"native","configFile":path,"listen":listener.local_addr()?,
+            let mut info = json!({"mode":"native","configFile":path,"listen":listener.local_addr()?,
                 "proxyBindAddr":cfg.proxy_bind,"encryption":cfg.transport.encryption,
+                "metricsListen":cfg.metrics.as_ref().map(|m| m.listen),
+                "allowMultiplex":cfg.transport.allows_multiplex(),
+                "transportProtocol":cfg.transport.protocol,
                 "tls":if protected {Some("1.3")} else {None},
-                "authMethod":if cfg.auth.is_some() {"token"} else if protected {"mutual_tls"} else {"scram-sha-256"},
+                "authMethod":if let Some(auth) = &cfg.auth {
+                    if auth.has_users() { "users" } else { auth.method() }
+                } else if protected {"mutual_tls"} else {"scram-sha-256"},
                 "disconnectOnDeviceExpiry":cfg.disconnect_on_device_expiry,
                 "autoReloadTls":cfg.auto_reload_tls,
                 "acceptBackendReports":cfg.accept_backend_reports,
-                "compression":cfg.transport.compression,"poolCount":cfg.transport.pool_limit(),
+                "portLimitsBytesPerSecond":cfg.bandwidth_limits(),
+                "poolCount":cfg.transport.pool_limit(),
                 "authorizedAgents":cfg.grants.len()});
-            let web = web_config::WebServer::native(cfg.web.as_ref())?.bind().await?;
+            let ssh = if let Some(gateway) = session::ssh::native::Gateway::load(&cfg,&path)? {
+                gateway.describe(&mut info);
+                Some(gateway.bind().await?)
+            } else {None};
+            let web = web_config::WebServer::native(cfg.web.as_ref())?.bind().await
+                .with_context(|| format!("{} [web.listen] check the dashboard address, port and TLS files", path.display()))?;
+            let metrics = match &cfg.metrics {
+                Some(m) => Some(rfrp_native::metrics::Listener::loopback(m.listen).await
+                    .map_err(|err| rfrp_config::diagnostic::bind(&path, "metrics.listen", m.listen, err))?),
+                None => None,
+            };
             let prepared = rfrp_native::session::PreparedServer::new(cfg)?;
             let events = prepared.logger();
             let mut log = rfrp_config::logging::Log::default();
@@ -398,21 +418,29 @@ async fn command(input: Vec<String>) -> Result<()> {
             #[cfg(any(unix, windows))]
             let ipc = rfrp_native::local::Listener::bind(&admin_socket).await?;
             if let Some(init) = first { init.publish(&path)?; }
-            if info["authMethod"] == "token" { eprintln!("Gateway         {} (TLS 1.3, token)", listener.local_addr()?); }
+            if let Some(method @ ("token" | "users")) = info["authMethod"].as_str() {
+                eprintln!("Gateway         {} (TLS 1.3, {method})", listener.local_addr()?);
+            }
             let reloader = GrantReloader { grants: prepared.grant_reloader(path), log, events: events.clone() };
             let state = admin::State::with_certificates(None, web.as_ref(), None, None)
                 .with_native_certificate(prepared.live_certificate())
+                .with_sites(prepared.site_certificates())
                 .with_native_log(events);
-            let web_info = info.clone();
+            let mut web_info = info.clone();
+            if let Some(object)=web_info.as_object_mut() {object.remove("sshHostKey");}
             #[cfg(any(unix, windows))]
             let manage = admin::serve_bound(ipc, state.clone(), info, Some(reloader));
             #[cfg(not(any(unix, windows)))]
             let manage = admin::serve(&admin_socket, state.clone(), info, Some(reloader));
             return tokio::select! {
+                result = rfrp_native::metrics::serve(metrics, {
+                    let state = state.clone();
+                    move || state.native_prometheus_text()
+                }) => result,
+                result = session::ssh::native::serve(ssh, state.clone(), prepared.ssh_routes()) => result,
                 result = dashboard::serve(web, state.clone(), web_info) => result,
                 result = manage => result,
-                result = prepared.serve(listener, Arc::new(state.clone())) => result,
-                result = shutdown_signal() => Ok(result?),
+                result = prepared.serve_until(listener, Arc::new(state.clone()), shutdown_signal()) => result,
             };
         }
     };
@@ -422,7 +450,8 @@ async fn command(input: Vec<String>) -> Result<()> {
     if let Some(warning) = cfg.auth.token_warning() {
         cfg.log.warn(format_args!("{warning}"));
     }
-    let listener = TcpListener::bind((cfg.bind_addr, cfg.bind_port)).await.context("bind frp listener")?;
+    let listener = TcpListener::bind((cfg.bind_addr, cfg.bind_port)).await
+        .map_err(|err| rfrp_config::diagnostic::bind(&path, "bindPort", cfg.bind_port, err))?;
     let log_info = json!({"to":cfg.log.destination(), "level":cfg.log.level(),
                           "maxDays":cfg.log.max_days(), "disablePrintColor":cfg.log.disable_print_color()});
     let mut info = json!({"compatVersion":VERSION,"configFile":path,

@@ -90,31 +90,17 @@ struct AcceptedTcp {
 
 impl AcceptedTcp {
     async fn relay(self, _owner: Arc<controls::Lease>, tcp_tls_mux: bool) -> Result<()> {
-        use tokio_util::io::InspectWriter;
         self.socket.set_nodelay(true).context("set TCP_NODELAY on public TCP connection")?;
         let (work, _permit, attempt) = self.dial.open(Some(self.peer), Some(self.socket.local_addr()?)).await?;
         let progress = Arc::new(rfrp_native::codec::RelayProgress::default());
         let _active = self.dial.track(self.peer, progress.clone(), attempt)?;
-        // Count only successful writes, independently of frp's historical
-        // dashboard meter, which still settles exactly once on stream drop.
-        let (mut up, mut down) = (0u64, 0u64);
-        let mut work = InspectWriter::new(work.compat(), |bytes: &[u8]| {
-            up = up.saturating_add(bytes.len() as u64);
-            progress.sent(up);
-        });
-        let mut public = InspectWriter::new(self.socket, |bytes: &[u8]| {
-            down = down.saturating_add(bytes.len() as u64);
-            progress.received(down);
-        });
         let buffers = frp_wire::work_v1::RelayBuffers::tcp(
             self.dial.use_compression, self.dial.use_encryption, tcp_tls_mux,
         );
-        tokio::io::copy_bidirectional_with_sizes(
-            &mut public, &mut work, buffers.to_tunnel, buffers.from_tunnel,
-        ).await?;
-        Ok(())
+        rfrp_native::codec::relay_tcp(self.socket, work.compat(), &progress, buffers.to_tunnel, buffers.from_tunnel).await
     }
 }
+
 
 async fn accept_tcp(
     listener: Ingress, dial: Dialer, tcp: mpsc::Sender<AcceptedTcp>,

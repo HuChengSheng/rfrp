@@ -1,4 +1,4 @@
-//! TCP dial observations. Only the gateway stamps time and order. Data from
+//! TCP dials and per-source UDP socket associations. Only the gateway stamps time and order. Data from
 //! the client never determines routing or admission.
 use super::*;
 use serde_json::{json, Value};
@@ -115,11 +115,11 @@ mod tests {
     #[test]
     fn default_frames_do_not_disclose_backend_capability() {
         let ready: Message = serde_json::from_value(json!({
-            "type":"ready", "version":1,"run":"x","compression":"auto"
+            "type":"ready", "version":1,"run":"x"
         })).unwrap();
         assert!(serde_json::to_value(ready).unwrap().get("backend_reports").is_none());
         let login = json!({"type":"login","version":1,"services":[
-            {"name":"docs","port":6000,"compression":"auto","compressible":false}
+            {"name":"docs","port":6000}
         ]});
         let work = json!({"type":"work","version":1,"run":"x","ticket":"y","service":"docs","backend_ready":true});
         for raw in [login,work] {

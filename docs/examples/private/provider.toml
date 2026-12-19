@@ -1,0 +1,26 @@
+# Native provider. Replace the loopback address with the gateway on another host.
+server = "127.0.0.1:7443"
+client_id = "studio-01" # Instance label used in diagnostics.
+
+# Direct connections also use this address when set. Omit for automatic selection.
+# [transport]
+# source_ip = "192.168.1.10"
+
+[auth]
+name = "studio"
+token_file = "studio.key"
+
+# Use fixed targets as seen from this client. Omit port and listen.
+[[services]]
+name = "web"
+type = "ptcp"
+target = "127.0.0.1:8080"
+# This overrides the provider-to-gateway link only. The access client controls direct connections.
+# compression = "off"
+# Allow a mutually authenticated QUIC path to the authorized access client.
+# direct = true
+
+[[services]]
+name = "echo"
+type = "pudp"
+target = "127.0.0.1:8080"

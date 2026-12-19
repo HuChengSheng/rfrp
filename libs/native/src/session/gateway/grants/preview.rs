@@ -125,6 +125,13 @@ impl Plan {
         for update in updates {
             field(&mut self.signature, update.name.as_bytes());
             field(&mut self.signature, update.run.as_bytes());
+            self.signature.update(&(update.suspended_count as u64).to_be_bytes());
+            self.signature.update(&(update.bindings.len() as u64).to_be_bytes());
+            for (port, kind, name) in &update.bindings {
+                self.signature.update(&port.to_be_bytes());
+                field(&mut self.signature, kind.name().as_bytes());
+                field(&mut self.signature, name.as_bytes());
+            }
             for ports in [&update.suspended, &update.resumed] {
                 self.signature.update(&(ports.len() as u64).to_be_bytes());
                 for port in ports { self.signature.update(&port.to_be_bytes()); }

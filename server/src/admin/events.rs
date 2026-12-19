@@ -34,6 +34,8 @@ struct Event {
     client_id: Box<str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     user: Option<Box<str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auth_method: Option<Box<str>>,
     run_id: Box<str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<Box<str>>,
@@ -53,12 +55,14 @@ struct Event {
 
 impl Event {
     fn local_name(&self) -> Option<&str> {
+        if self.auth_method.is_some() { return None; }
         Some(local_name(self.user.as_deref()?, self.name.as_deref()?))
     }
 
     fn text_bytes(&self) -> usize {
         self.client_id.len() + self.run_id.len() + self.name.as_deref().map_or(0, str::len)
             + self.user.as_deref().map_or(0, str::len)
+            + self.auth_method.as_deref().map_or(0, str::len)
             + self.transport_protocol.as_deref().map_or(0, str::len)
             + self.wire_protocol.as_deref().map_or(0, str::len)
     }
@@ -92,6 +96,7 @@ impl History {
         let wire = value["wire_protocol"].as_str();
         let bytes = row.client_id.len() + run.len() + name.map_or(0, str::len)
             + row.user.as_deref().map_or(0, str::len)
+            + value["auth_method"].as_str().map_or(0, str::len)
             + transport.map_or(0, str::len) + wire.map_or(0, str::len);
         if bytes > MAX_TEXT_BYTES {
             self.discarded += 1;
@@ -114,6 +119,7 @@ impl History {
             disconnect_reason: reason.filter(|_| matches!(kind, Kind::Session) && !added),
             client_id: row.client_id.as_ref().into(),
             user: row.user.as_deref().map(Into::into),
+            auth_method: value["auth_method"].as_str().map(Into::into),
             run_id: run.into(),
             name: name.map(Into::into),
             kind: ty,
@@ -153,6 +159,9 @@ impl Page {
     pub(super) fn render(self) -> Value {
         let items: Vec<_> = self.items.iter().map(|e| {
             let mut row = json!(e.as_ref());
+            if e.auth_method.is_some() && e.user.as_deref() == Some("") {
+                row["user"] = Value::Null;
+            }
             if let Some(name) = e.local_name() { row["local_name"] = name.into(); }
             row
         }).collect();

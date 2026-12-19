@@ -1,0 +1,17 @@
+server = "gateway.example.net:7443"
+server_name = "gateway.example.net"
+client_id = "laptop-01"
+
+[tls]
+mode = "file"
+# Use this gateway's CA even when the account authenticates with a token.
+ca_file = "ca.crt"
+
+[auth]
+name = "home"
+token_file = "home.token"
+
+[[services]]
+name = "web"
+port = 7000
+target = "127.0.0.1:8080"

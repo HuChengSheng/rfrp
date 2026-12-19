@@ -2,6 +2,7 @@
 //! application bytes. No client-provided command is ever run on the host.
 mod command;
 mod keys;
+pub(crate) mod native;
 use super::*;
 pub(crate) use keys::Settings;
 use russh::{
@@ -15,6 +16,21 @@ use tokio_util::{compat::TokioAsyncReadCompatExt, sync::CancellationToken};
 pub(crate) struct Listener {
     listener: TcpListener,
     server: Arc<server::Config>,
+}
+
+fn transport(key: russh::keys::PrivateKey, methods: MethodSet) -> Arc<server::Config> {
+    Arc::new(server::Config {
+        keys: vec![key],
+        methods,
+        max_auth_attempts: 4,
+        auth_rejection_time_initial: Some(Duration::ZERO),
+        inactivity_timeout: Some(Duration::from_secs(120)),
+        keepalive_interval: Some(Duration::from_secs(30)),
+        keepalive_max: 3,
+        window_size: 256 * 1024,
+        channel_buffer_size: 16,
+        ..Default::default()
+    })
 }
 
 impl Listener {
@@ -35,18 +51,7 @@ impl Listener {
             methods.push(MethodKind::None);
         }
         let key = tokio::task::spawn_blocking(move || settings.host_key()).await??;
-        let server = server::Config {
-            keys: vec![key],
-            methods,
-            max_auth_attempts: 4,
-            auth_rejection_time_initial: Some(Duration::ZERO),
-            inactivity_timeout: Some(Duration::from_secs(120)),
-            keepalive_interval: Some(Duration::from_secs(30)),
-            keepalive_max: 3,
-            window_size: 256 * 1024,
-            channel_buffer_size: 16,
-            ..Default::default()
-        };
+        let server = transport(key, methods);
         let listener = TcpListener::bind((cfg.bind_addr, cfg.ssh_tunnel_gateway.bind_port))
             .await
             .context("bind sshTunnelGateway.bindPort")?;
@@ -56,7 +61,7 @@ impl Listener {
         ));
         Ok(Self {
             listener,
-            server: Arc::new(server),
+            server,
         })
     }
 

@@ -1,4 +1,4 @@
-mod budget;
+use rfrp_native::codec::budget;
 pub(crate) use budget::{Account, Budget, Limits};
 use budget::{DropReason, Lease, Queued};
 use crate::proxy_protocol::Version;

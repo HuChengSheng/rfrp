@@ -48,11 +48,20 @@ fn update<K: Eq + Hash, Q: Eq + Hash + ?Sized>(
 }
 
 impl Indexes {
+    pub(super) fn replace_domains(&mut self, id:u64, before:&Value, after:&Value) {
+        for (list, opened) in [(before,false), (after,true)] {
+            for host in list.as_array().into_iter().flatten().filter_map(Value::as_str) {
+                update(&mut self.proxies_by_domain,host,id,opened);
+            }
+        }
+    }
+
     pub(super) fn usage(&self, session: &Record) -> Usage {
         let run = session.value["run_id"].as_str().expect("session run id");
         Usage {
             ports: self.ports_used.get(run).copied().unwrap_or(0),
             proxies: self.proxies_by_session.get(run).map_or(0, Ids::len),
+            connections: self.connections_by_session.get(run).map_or(0, Ids::len),
         }
     }
 
@@ -172,6 +181,7 @@ impl Indexes {
 pub(super) struct Usage {
     ports: usize,
     proxies: usize,
+    connections: usize,
 }
 
 impl Usage {
@@ -186,6 +196,7 @@ pub(super) struct Selection {
     rows: Vec<(Arc<Record>, Usage)>,
     pub(super) next_after: Option<u64>,
     gateway_proxies: usize,
+    native_sessions: usize,
 }
 
 impl Selection {
@@ -239,13 +250,22 @@ impl Selection {
         json!({"items": items, "next_after": self.next_after})
     }
 
-    pub(super) fn heartbeats(self) -> Value {
-        let items: Vec<_> = self.rows.into_iter().map(|(row, _)| json!({
-            "id": row.value["id"], "client_id": row.client_id.as_ref(), "run_id": row.value["run_id"],
-            "transport_protocol": row.value["transport_protocol"], "wire_protocol": row.value["wire_protocol"],
-            "heartbeat": row.heartbeat(),
-        })).collect();
-        json!({"items": items, "next_after": self.next_after})
+    pub(super) fn heartbeats(self, native: bool) -> Value {
+        let items: Vec<_> = self.rows.into_iter().map(|(row, _)| {
+            let mut item = json!({
+                "id": row.value["id"], "client_id": row.client_id.as_ref(), "run_id": row.value["run_id"],
+                "transport_protocol": row.value["transport_protocol"], "wire_protocol": row.value["wire_protocol"],
+                "heartbeat": row.heartbeat(),
+            });
+            if native && row.value.get("auth_method").is_some() {
+                item["user"] = row.value["user"].clone();
+                item["auth_method"] = row.value["auth_method"].clone();
+            }
+            item
+        }).collect();
+        let mut page = json!({"items": items, "next_after": self.next_after});
+        if native { page["mode"] = "native".into(); }
+        page
     }
 
     pub(super) fn render(self, clients: bool, info: &Value) -> Value {
@@ -254,7 +274,13 @@ impl Selection {
 
     pub(super) fn render_page(self, clients: bool, info: &Value, monitor: bool) -> Value {
         let quotas = clients && info["mode"] == "frp";
+        let native = clients && info["mode"] == "native";
         let mut result = json!({"next_after":self.next_after});
+        if native {
+            result["native_sessions_used"] = self.native_sessions.into();
+            result["native_session_limit"] = super::PoolStats::SESSION_LIMIT.into();
+            result["service_limit"] = super::PoolStats::SERVICE_LIMIT.into();
+        }
         if quotas {
             result["port_limit"] = json!(info["maxPortsPerClient"].as_i64().filter(|&n| n > 0));
             result["proxy_limit"] = info["rfrpMaxProxiesPerClient"].clone();
@@ -264,6 +290,17 @@ impl Selection {
         }
         result["items"] = Value::Array(self.rows.into_iter().map(|(record, used)| {
             let mut row = record.render();
+            if native {
+                if let super::Activity::Pool(pool, _) = &record.activity {
+                    let registered = pool.registered_services();
+                    row["registered_services"] = registered.into();
+                    row["service_limit"] = super::PoolStats::SERVICE_LIMIT.into();
+                    row["active_services"] = used.proxies.into();
+                    row["suspended_services"] = registered.saturating_sub(used.proxies).into();
+                    row["active_connections"] = used.connections.into();
+                    if monitor { row["heartbeat"] = pool.heartbeat(); }
+                }
+            }
             if monitor {
                 if let super::Activity::CompatSession(stats) = &record.activity {
                     row["heartbeat"] = stats.heartbeat.snapshot();
@@ -309,6 +346,7 @@ impl Registry {
             Some(Some(ids)) => self.collect_page(q, deadline, ids.range(bounds).map(|id| &records[id])),
         };
         page.gateway_proxies = self.proxies.len();
+        page.native_sessions = self.native_sessions;
         page
     }
 

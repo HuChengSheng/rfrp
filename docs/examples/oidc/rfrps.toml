@@ -1,0 +1,24 @@
+# Native gateway. Replace the example issuer, audience and subjects.
+listen = "0.0.0.0:7443"
+
+[tls]
+# Clients must verify this gateway before sending bearer tokens.
+mode = "file"
+cert_file = "gateway.crt"
+key_file = "gateway.key"
+
+[auth]
+# Global ceiling for public ports. No global credential is configured.
+allow_ports = ["6000"]
+
+[auth.oidc]
+# Match the signed iss and aud values. Discovery and JWKS must use HTTPS.
+issuer = "https://id.example.net"
+audience = "rfrp"
+# For a private identity provider, supply its own CA bundle.
+# ca_file = "idp-ca.pem"
+
+[auth.users.studio]
+method = "oidc"
+# Exact signed subject for the configured issuer. Do not use the client label.
+subject = "device-a"
