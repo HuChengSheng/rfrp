@@ -10,6 +10,8 @@ We compared native `rfrpc + rfrps` with `frpc + frps` from [frp v0.72.1](https:/
 | HTTP short · requests/s | On | 7,487 | 21,125 | **+184.9%** |
 | HTTP short · P99 TTFB (ms) | Off | 32.36 | 2.17 | **−93.3%** |
 | HTTP short · P99 TTFB (ms) | On | 10.30 | 2.51 | **−74.9%** |
+| HTTPS passthrough · requests/s | On | 2,449 | 2,811 | **+14.8%** |
+| HTTPS passthrough · P99 TTFB (ms) | On | 4.91 | 3.71 | **−24.6%** |
 | TCP short · requests/s | Off | 2,329 | 3,380 | **+46.8%** |
 | TCP short · P99 TTFB (ms) | Off | 9.04 | 3.98 | **−56.9%** |
 | TCP download · 8 streams (MiB/s) | On | 720 | 1,031 | **+41.4%** |
@@ -29,7 +31,7 @@ We compared native `rfrpc + rfrps` with `frpc + frps` from [frp v0.72.1](https:/
 - Three rounds alternated the order of the two pairs. Each run had a 3-second warm-up and 10 seconds of measurement. We show each product’s median. Change is the median of `(rfrp / frp − 1) × 100%` within each pair. It can differ from the ratio of the displayed medians.
 - HTTP used 32 concurrent visitors, a new connection per request and 4 KiB JSON responses. TCP short connections used 8 concurrent visitors and a 1 KiB echo. Time to first byte (TTFB) includes the dial. We checked request IDs, payloads and closure, plus sequence numbers and SHA-256 per block for bulk transfers. At 1 Gbit/s across 8 downloads, CPU and RSS are the combined averages for the gateway and client.
 
-These short, same-host measurements apply only to the workloads shown. Each implementation could reuse upstream connections after HTTP visitors disconnected. A separate HTTPS short-connection test passed body checks but recorded work connection resets. We excluded this workload because it did not pass every closure check.
+These short, same-host measurements apply only to the workloads shown. Each implementation could reuse upstream connections after HTTP visitors disconnected. HTTPS used 8 concurrent visitors, 4 KiB responses and a fresh TLS 1.3 handshake per request. The first test origin closed without reading the peer’s shutdown response. Both products were retested with the origin waiting for TLS EOF. Only the three complete pairs are included.
 
 We used the binaries from the [Linux amd64 release archive](https://github.com/HuChengSheng/rfrp/releases/download/v0.3.0/rfrp_0.3.0_linux_amd64.tar.gz) directly. Their SHA-256 hashes after extraction are shown below.
 

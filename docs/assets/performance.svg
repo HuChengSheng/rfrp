@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="728" viewBox="0 0 1100 728" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="804" viewBox="0 0 1100 804" role="img" aria-labelledby="title desc">
 <title id="title">rfrp v0.3.0 native vs frp v0.72.1</title>
 <desc id="desc">Each pair starts at zero with its own scale. Percentages are median paired changes.</desc>
-<rect x="0" y="0" width="1100" height="728" rx="18" fill="#f6f9fb"/>
+<rect x="0" y="0" width="1100" height="804" rx="18" fill="#f6f9fb"/>
 <g font-family="Inter,Segoe UI,Arial,Microsoft YaHei,Noto Sans CJK SC,sans-serif">
 <rect x="31" y="26" width="25" height="16" rx="4" fill="#00796c"/>
 <text x="68" y="43" font-size="24" fill="#00796c" font-weight="700" text-anchor="start">rfrp v0.3.0 native</text>
@@ -44,26 +44,33 @@
 <rect x="315" y="375" width="338.6" height="20" rx="4" fill="#839cb0"/>
 <text x="664.6" y="392" font-size="20" fill="#435e70" font-weight="500" text-anchor="start">524</text>
 <text x="1067" y="383" font-size="36" fill="#00796c" font-weight="750" text-anchor="end">+36.8%</text>
-<text x="32" y="494" font-size="21" fill="#102e40" font-weight="650" text-anchor="start">TCP first byte P99</text>
+<text x="32" y="494" font-size="21" fill="#102e40" font-weight="650" text-anchor="start">HTTP first byte P99</text>
 <text x="32" y="520" font-size="18" fill="#435e70" font-weight="500" text-anchor="start">Short · ms · mux off</text>
-<rect x="315" y="476" width="200.5" height="20" rx="4" fill="#00796c"/>
-<text x="526.5" y="493" font-size="20" fill="#00796c" font-weight="700" text-anchor="start">3.98</text>
+<rect x="315" y="476" width="30.5" height="20" rx="4" fill="#00796c"/>
+<text x="356.5" y="493" font-size="20" fill="#00796c" font-weight="700" text-anchor="start">2.17</text>
 <rect x="315" y="503" width="455.0" height="20" rx="4" fill="#839cb0"/>
-<text x="781.0" y="520" font-size="20" fill="#435e70" font-weight="500" text-anchor="start">9.04</text>
-<text x="1067" y="511" font-size="36" fill="#00796c" font-weight="750" text-anchor="end">−56.9%</text>
-<text x="32" y="570" font-size="21" fill="#102e40" font-weight="650" text-anchor="start">CPU at 1 Gbit/s</text>
-<text x="32" y="596" font-size="18" fill="#435e70" font-weight="500" text-anchor="start">Total cores · mux on</text>
-<rect x="315" y="552" width="232.2" height="20" rx="4" fill="#00796c"/>
-<text x="558.2" y="569" font-size="20" fill="#00796c" font-weight="700" text-anchor="start">0.412</text>
+<text x="781.0" y="520" font-size="20" fill="#435e70" font-weight="500" text-anchor="start">32.36</text>
+<text x="1067" y="511" font-size="36" fill="#00796c" font-weight="750" text-anchor="end">−93.3%</text>
+<text x="32" y="570" font-size="21" fill="#102e40" font-weight="650" text-anchor="start">TCP first byte P99</text>
+<text x="32" y="596" font-size="18" fill="#435e70" font-weight="500" text-anchor="start">Short · ms · mux off</text>
+<rect x="315" y="552" width="200.5" height="20" rx="4" fill="#00796c"/>
+<text x="526.5" y="569" font-size="20" fill="#00796c" font-weight="700" text-anchor="start">3.98</text>
 <rect x="315" y="579" width="455.0" height="20" rx="4" fill="#839cb0"/>
-<text x="781.0" y="596" font-size="20" fill="#435e70" font-weight="500" text-anchor="start">0.806</text>
-<text x="1067" y="587" font-size="36" fill="#00796c" font-weight="750" text-anchor="end">−49.6%</text>
-<text x="32" y="646" font-size="21" fill="#102e40" font-weight="650" text-anchor="start">Log tunnel traffic</text>
-<text x="32" y="672" font-size="18" fill="#435e70" font-weight="500" text-anchor="start">KiB per MiB · mux on</text>
-<rect x="315" y="628" width="240.6" height="20" rx="4" fill="#00796c"/>
-<text x="566.6" y="645" font-size="20" fill="#00796c" font-weight="700" text-anchor="start">255</text>
+<text x="781.0" y="596" font-size="20" fill="#435e70" font-weight="500" text-anchor="start">9.04</text>
+<text x="1067" y="587" font-size="36" fill="#00796c" font-weight="750" text-anchor="end">−56.9%</text>
+<text x="32" y="646" font-size="21" fill="#102e40" font-weight="650" text-anchor="start">CPU at 1 Gbit/s</text>
+<text x="32" y="672" font-size="18" fill="#435e70" font-weight="500" text-anchor="start">Total cores · mux on</text>
+<rect x="315" y="628" width="232.2" height="20" rx="4" fill="#00796c"/>
+<text x="558.2" y="645" font-size="20" fill="#00796c" font-weight="700" text-anchor="start">0.412</text>
 <rect x="315" y="655" width="455.0" height="20" rx="4" fill="#839cb0"/>
-<text x="781.0" y="672" font-size="20" fill="#435e70" font-weight="500" text-anchor="start">482</text>
-<text x="1067" y="663" font-size="36" fill="#00796c" font-weight="750" text-anchor="end">−47.1%</text>
-<text x="32" y="712" font-size="17" fill="#435e70" font-weight="500" text-anchor="start">Each pair starts at zero on its own scale.</text>
+<text x="781.0" y="672" font-size="20" fill="#435e70" font-weight="500" text-anchor="start">0.806</text>
+<text x="1067" y="663" font-size="36" fill="#00796c" font-weight="750" text-anchor="end">−49.6%</text>
+<text x="32" y="722" font-size="21" fill="#102e40" font-weight="650" text-anchor="start">Log tunnel traffic</text>
+<text x="32" y="748" font-size="18" fill="#435e70" font-weight="500" text-anchor="start">KiB per MiB · mux on</text>
+<rect x="315" y="704" width="240.6" height="20" rx="4" fill="#00796c"/>
+<text x="566.6" y="721" font-size="20" fill="#00796c" font-weight="700" text-anchor="start">255</text>
+<rect x="315" y="731" width="455.0" height="20" rx="4" fill="#839cb0"/>
+<text x="781.0" y="748" font-size="20" fill="#435e70" font-weight="500" text-anchor="start">482</text>
+<text x="1067" y="739" font-size="36" fill="#00796c" font-weight="750" text-anchor="end">−47.1%</text>
+<text x="32" y="788" font-size="17" fill="#435e70" font-weight="500" text-anchor="start">Each pair starts at zero on its own scale.</text>
 </g></svg>
