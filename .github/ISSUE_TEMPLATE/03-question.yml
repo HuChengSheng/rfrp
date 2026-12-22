@@ -1,0 +1,23 @@
+name: Question
+description: Ask about installation, configuration or usage.
+labels:
+  - question
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English and Chinese are welcome. 欢迎用中文或英文填写。
+        [Browse the guides](https://github.com/HuChengSheng/rfrp/tree/main/docs) or [report a vulnerability privately](https://github.com/HuChengSheng/rfrp/security/advisories/new).
+        Remove tokens, passwords, connection keys and private keys before posting.
+  - type: textarea
+    id: question
+    attributes:
+      label: What do you need help with?
+      description: Tell us what you are trying to do and where you got stuck.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Include versions, deployment details or a redacted example if useful.

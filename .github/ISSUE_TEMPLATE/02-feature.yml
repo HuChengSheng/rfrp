@@ -1,0 +1,20 @@
+name: Feature request
+description: Suggest a new feature or improvement.
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: English and Chinese are welcome. 欢迎用中文或英文填写。
+  - type: textarea
+    id: need
+    attributes:
+      label: What would you like to do?
+      description: Describe your use case and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: How could rfrp help?
+      description: A command, configuration example or sketch is welcome.

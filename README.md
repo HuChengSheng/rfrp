@@ -120,6 +120,10 @@ Native clients use [automatic Zstandard compression](https://github.com/HuChengS
 | Compare throughput, latency, CPU time and memory | [Benchmarks](https://github.com/HuChengSheng/rfrp/blob/main/docs/performance.md) · [CSV](https://github.com/HuChengSheng/rfrp/blob/main/docs/benchmark.csv) |
 | Embed either endpoint in Rust | [Client SDK and examples](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/client/README.md) · [Server SDK and examples](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/server/README.md) · [rfrp-client 0.3.0](https://crates.io/crates/rfrp-client/0.3.0) · [rfrp-server 0.3.0](https://crates.io/crates/rfrp-server/0.3.0) |
 
+## Contributing
+
+[Report a bug, suggest a feature or ask a question](https://github.com/HuChengSheng/rfrp/issues/new/choose). We welcome issues and pull requests in English or Chinese. See the [contribution guide](https://github.com/HuChengSheng/rfrp/blob/main/CONTRIBUTING.md) and [code of conduct](https://github.com/HuChengSheng/rfrp/blob/main/CODE_OF_CONDUCT.md).
+
 ## Security
 
 See the [security policy](https://github.com/HuChengSheng/rfrp/blob/main/SECURITY.md) for supported versions and how to report a vulnerability privately.
