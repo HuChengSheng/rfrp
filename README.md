@@ -12,6 +12,14 @@ When you follow the [quick start](https://github.com/HuChengSheng/rfrp/blob/main
 
 Already running [frp](https://github.com/fatedier/frp)? Use `--mode frp` to connect **rfrpc to frps** or **frpc to rfrps**. The compatibility baseline is **frp v0.72.0**. [Replace one endpoint](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp.md), [review the migration checklist](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp.md#before-you-switch) or [look up a tested feature](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp.md#frp-feature-compatibility).
 
+## Performance compared with frp
+
+**519.7% more HTTP requests per second** on short connections with tunnel multiplexing off and **184.9% more with it on**. At a fixed TCP download rate of 1 Gbit/s, the gateway and client together used **49.6% less CPU**.
+
+![Paired bars comparing rfrp and frp. Eight concurrent TCP downloads delivered 41.4% higher throughput. TCP short connections saw 56.9% lower P99 time to first byte. Tunnel traffic per MiB of logs fell by 47.1%.](https://raw.githubusercontent.com/HuChengSheng/rfrp/main/docs/assets/performance.svg)
+
+We tested the Linux amd64 releases of **rfrp v0.3.0 in native mode** and **frp v0.72.1** on one Docker host. Both used TLS and matching multiplexing settings. Percentages are median changes across three alternating pairs of runs. [Method, full comparison and binary hashes](https://github.com/HuChengSheng/rfrp/blob/main/docs/performance.md) · [Per-round data (CSV)](https://github.com/HuChengSheng/rfrp/blob/main/docs/benchmark.csv)
+
 ## What's new in v0.3.0
 
 [Choose multiplexed or dedicated connections per service](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#tcp-multiplexing) on the same client. HTTP requests can reuse idle upstream connections while the gateway checks each request's route. The client adjusts spare connections as demand changes. [Read the release notes](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.0)
@@ -109,6 +117,7 @@ Native clients use [automatic Zstandard compression](https://github.com/HuChengS
 | Inspect quotas and change mappings while running | [Gateway API](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#read-only-gateway-api) · [Store](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#persistent-mappings) · [Reload](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#reload) |
 | Prepare for maintenance | [Drain a client](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#drain-and-stop-a-client) · [Backup and restore](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#offline-backup-on-linux) · [Rollback](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#upgrade-and-rollback) |
 | Keep an existing frp endpoint or use UDP, HTTP, STCP and XTCP | [frp compatibility](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp.md) · [Configuration examples for mixed deployments](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp-examples.md) |
+| Compare throughput, latency, CPU time and memory | [Benchmarks](https://github.com/HuChengSheng/rfrp/blob/main/docs/performance.md) · [CSV](https://github.com/HuChengSheng/rfrp/blob/main/docs/benchmark.csv) |
 | Embed either endpoint in Rust | [Client SDK and examples](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/client/README.md) · [Server SDK and examples](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/server/README.md) · [rfrp-client 0.3.0](https://crates.io/crates/rfrp-client/0.3.0) · [rfrp-server 0.3.0](https://crates.io/crates/rfrp-server/0.3.0) |
 
 ## Security

@@ -12,6 +12,14 @@
 
 如果你已经部署了 [frp](https://github.com/fatedier/frp)，可以使用 `--mode frp` 让 **rfrpc 连接 frps**，或让 **frpc 连接 rfrps**。兼容基准为 **frp v0.72.0**。详见[单端替换指南](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp_zh.md)、[迁移前检查清单](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp_zh.md#替换前先核对)和[功能兼容对照表](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp_zh.md#frp-功能兼容对照表)。
 
+## 与 frp 的性能对比
+
+**HTTP 短连接每秒请求数提升 519.7%**（关闭隧道复用），**开启复用时提升 184.9%**。在 1 Gbit/s 的 TCP 下载负载下，网关与客户端合计 **少用 49.6% 的 CPU**。
+
+![rfrp 与 frp 的横向柱状图。TCP 八路并发下载吞吐提升 41.4%，短连接首字节 P99 降低 56.9%，每 MiB 日志的隧道流量减少 47.1%。](https://raw.githubusercontent.com/HuChengSheng/rfrp/main/docs/assets/performance-zh.svg)
+
+使用 **rfrp v0.3.0 原生模式**和 **frp v0.72.1** 的 Linux amd64 正式发布包。双方启用 TLS，逐项匹配复用设置。在同一台 Docker 主机上交替测试三轮，百分比为每轮相对变化的中位数。[测试方法、完整对比与程序哈希](https://github.com/HuChengSheng/rfrp/blob/main/docs/performance_zh.md) · [逐轮数据（CSV）](https://github.com/HuChengSheng/rfrp/blob/main/docs/benchmark.csv)
+
 ## v0.3.0 主要改进
 
 同一客户端可以为不同服务[单独选择复用或独立连接](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration_zh.md#tcp-多路复用)。HTTP 请求可复用空闲上游连接，网关仍按每次请求匹配路由。客户端会根据负载自动调整预热连接数量。[查看发布说明](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.0)
@@ -109,6 +117,7 @@ rfrps conn -p 6000 -j
 | 查看配额和在线修改映射 | [网关 API](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage_zh.md#网关只读-api) · [Store](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration_zh.md#持久化动态映射) · [配置重载](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration_zh.md#重载) |
 | 停机维护 | [排空客户端](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage_zh.md#排空与停止客户端) · [备份与恢复](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage_zh.md#linux-离线备份) · [版本回退](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage_zh.md#升级与回退) |
 | 接入现有 frp 部署，使用 UDP、HTTP、STCP 和 XTCP | [frp 兼容模式](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp_zh.md) · [混合部署配置示例](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp-examples_zh.md) |
+| 对照吞吐、延迟、CPU 和内存 | [性能说明](https://github.com/HuChengSheng/rfrp/blob/main/docs/performance_zh.md) · [CSV 数据](https://github.com/HuChengSheng/rfrp/blob/main/docs/benchmark.csv) |
 | 在 Rust 应用中嵌入客户端或网关 | [客户端 SDK 与示例](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/client/README_zh.md) · [服务端 SDK 与示例](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/server/README_zh.md) · [rfrp-client 0.3.0](https://crates.io/crates/rfrp-client/0.3.0) · [rfrp-server 0.3.0](https://crates.io/crates/rfrp-server/0.3.0) |
 
 ## 安全
