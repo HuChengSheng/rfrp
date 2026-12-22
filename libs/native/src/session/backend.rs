@@ -115,13 +115,13 @@ mod tests {
     #[test]
     fn default_frames_do_not_disclose_backend_capability() {
         let ready: Message = serde_json::from_value(json!({
-            "type":"ready", "version":1,"run":"x"
+            "type":"ready","version":VERSION,"work_format":WORK_FORMAT,"pool_limit":4,"run":"x"
         })).unwrap();
         assert!(serde_json::to_value(ready).unwrap().get("backend_reports").is_none());
-        let login = json!({"type":"login","version":1,"services":[
+        let login = json!({"type":"login","version":VERSION,"work_format":WORK_FORMAT,"services":[
             {"name":"docs","port":6000}
         ]});
-        let work = json!({"type":"work","version":1,"run":"x","ticket":"y","service":"docs","backend_ready":true});
+        let work = json!({"type":"work","version":VERSION,"run":"x","ticket":"y","service":"docs","backend_ready":true});
         for raw in [login,work] {
             let message: Message = serde_json::from_value(raw.clone()).unwrap();
             assert_eq!(serde_json::to_value(message).unwrap(), raw);
