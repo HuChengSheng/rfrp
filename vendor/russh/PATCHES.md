@@ -14,6 +14,9 @@ The server initiates closure of that channel immediately. EOF still allows a rev
 
 The private manifest omits examples, benches and unrelated development dependencies.
 Upstream test fixtures with sample keys and tests that need extra tools have been omitted.
+This copy also omits the optional 3DES implementation. The remaining AES test fixtures
+generate keys and IVs for each run. Debug logs no longer print signing keys, agent
+identities, signing payloads or response buffers.
 The server SDK packages this same source as a private module with the gateway feature set.
 When replacing this copy, check local close, peer close, delayed window updates, half-close
 and cancelled opens in both gateway modes and the packaged SDK.

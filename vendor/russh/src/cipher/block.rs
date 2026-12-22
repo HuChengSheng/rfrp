@@ -321,8 +321,8 @@ mod tests {
     #[test]
     fn stream_cipher_probe_does_not_advance_cipher_state() {
         let plaintext = *b"0123456789ABCDEF";
-        let key = fixture_bytes::<16>(7);
-        let iv = fixture_bytes::<16>(3);
+        let key = rand::random::<[u8; 16]>();
+        let iv = rand::random::<[u8; 16]>();
 
         let mut encryptor = CtrWrapper::<Ctr128BE<Aes128>>::new(&key.into(), &iv.into());
         let mut ciphertext = plaintext;
@@ -407,14 +407,5 @@ mod tests {
                 prefix.copy_from_slice(&[0, 0, 0, 12]);
             }
         }
-    }
-
-    #[cfg(feature = "cipher-aes-ctr")]
-    fn fixture_bytes<const N: usize>(seed: u8) -> [u8; N] {
-        let mut bytes = [0; N];
-        for (i, byte) in bytes.iter_mut().enumerate() {
-            *byte = seed.wrapping_add(i as u8);
-        }
-        bytes
     }
 }

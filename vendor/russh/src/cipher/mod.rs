@@ -87,9 +87,6 @@ pub(crate) trait Cipher {
 
 /// `clear`
 pub const CLEAR: Name = Name("clear");
-/// `3des-cbc`
-#[cfg(feature = "cipher-3des")]
-pub const TRIPLE_DES_CBC: Name = Name("3des-cbc");
 /// `aes128-ctr`
 #[cfg(feature = "cipher-aes-ctr")]
 pub const AES_128_CTR: Name = Name("aes128-ctr");
@@ -120,8 +117,6 @@ pub const CHACHA20_POLY1305: Name = Name("chacha20-poly1305@openssh.com");
 pub const NONE: Name = Name("none");
 
 pub(crate) static _CLEAR: Clear = Clear {};
-#[cfg(feature = "cipher-3des")]
-static _3DES_CBC: SshBlockCipher<CbcWrapper<des::TdesEde3>> = SshBlockCipher(PhantomData);
 #[cfg(feature = "cipher-aes-ctr")]
 static _AES_128_CTR: SshBlockCipher<CtrWrapper<Ctr128BE<Aes128>>> = SshBlockCipher(PhantomData);
 #[cfg(feature = "cipher-aes-ctr")]
@@ -143,8 +138,6 @@ static _CHACHA20_POLY1305: SshChacha20Poly1305Cipher = SshChacha20Poly1305Cipher
 pub static ALL_CIPHERS: &[&Name] = &[
     &CLEAR,
     &NONE,
-    #[cfg(feature = "cipher-3des")]
-    &TRIPLE_DES_CBC,
     #[cfg(feature = "cipher-aes-ctr")]
     &AES_128_CTR,
     #[cfg(feature = "cipher-aes-ctr")]
@@ -169,8 +162,6 @@ pub(crate) static CIPHERS: LazyLock<HashMap<&'static Name, &(dyn Cipher + Send +
         let mut h: HashMap<&'static Name, &(dyn Cipher + Send + Sync)> = HashMap::new();
         h.insert(&CLEAR, &_CLEAR);
         h.insert(&NONE, &_CLEAR);
-        #[cfg(feature = "cipher-3des")]
-        h.insert(&TRIPLE_DES_CBC, &_3DES_CBC);
         #[cfg(feature = "cipher-aes-ctr")]
         h.insert(&AES_128_CTR, &_AES_128_CTR);
         #[cfg(feature = "cipher-aes-ctr")]
@@ -359,9 +350,7 @@ pub(crate) async fn read<R: AsyncRead + Unpin>(
             // A valid packet (with its MAC tag) can never be shorter than the
             // block we already read to probe it; a smaller value would shrink
             // the buffer below `l` below and panic on the `buffer.buffer[l..]`
-            // slice. Reject it as a protocol error instead. The tag counts:
-            // with an EtM MAC and 8-byte blocks (3des-cbc), packet_length can
-            // be 8, and the probe also reads the start of the tag.
+            // slice. Reject it as a protocol error instead.
             if len + PACKET_LENGTH_LEN + cipher.tag_len()
                 < cipher.packet_length_to_read_for_block_length()
             {
@@ -426,35 +415,3 @@ pub(crate) const MAXIMUM_DECOMPRESSED_PACKET_LEN: usize = MAXIMUM_PACKET_LEN;
 
 #[cfg(feature = "_bench")]
 pub mod benchmark;
-
-#[cfg(all(test, feature = "cipher-3des"))]
-mod tests {
-    use super::*;
-    use crate::mac::_HMAC_SHA512_ETM;
-
-    #[tokio::test]
-    async fn read_accepts_shortest_3des_etm_packet() {
-        let key = [1; 24];
-        let iv = [2; 8];
-        let mac_key = [3; 64];
-        let mut sealing_key = _3DES_CBC.make_sealing_key(&key, &iv, &mac_key, &_HMAC_SHA512_ETM);
-        let mut opening_key = _3DES_CBC.make_opening_key(&key, &iv, &mac_key, &_HMAC_SHA512_ETM);
-
-        // With EtM the packet_length is not encrypted, so with 8-byte blocks
-        // OpenSSH sends packet_length 8 for a one-byte payload: the padding
-        // length, the payload and six bytes of padding.
-        let mut packet = vec![0, 0, 0, 8, 6, 52, 0, 0, 0, 0, 0, 0];
-        let mut tag = vec![0; sealing_key.tag_len()];
-        sealing_key.seal(0, &mut packet, &mut tag);
-        packet.extend_from_slice(&tag);
-
-        let mut buffer = SSHBuffer::new();
-        let n = read(&mut &packet[..], &mut buffer, opening_key.as_mut())
-            .await
-            .unwrap();
-
-        #[allow(clippy::indexing_slicing)]
-        let payload = &buffer.buffer[5..n];
-        assert_eq!(payload, [52]);
-    }
-}

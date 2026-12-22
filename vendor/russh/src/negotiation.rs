@@ -954,7 +954,7 @@ mod tests {
         assert!(names.ignore_guessed);
     }
 
-    /// A cipher that requires a separate integrity MAC (aes*-ctr/cbc, 3des)
+    /// A cipher that requires a separate integrity MAC (aes*-ctr/cbc)
     /// must never negotiate `mac=none`, even when both peers list `none` as a
     /// common choice: the resulting tag_len()==0 pairing panics the read path.
     #[cfg(feature = "cipher-aes-ctr")]
