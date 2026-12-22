@@ -9,7 +9,7 @@ publish = false
 portable-atomic.workspace = true
 rfrp-json.workspace = true
 anyhow = "1"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+jiff.workspace = true
 gtmpl-ng.workspace = true
 lexical-parse-float = { version = "1", features = ["format", "power-of-two"] }
 ryu = "1"

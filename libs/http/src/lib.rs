@@ -165,6 +165,12 @@ enum Backend {
     H2(h2_backend::Origin),
 }
 
+struct OriginPool {
+    resolver: Option<Arc<dyn rfrp_proxy::Resolver>>,
+    max_idle: usize,
+    idle_timeout: Duration,
+}
+
 pub struct Bridge {
     backend: Authority,
     host: Option<HeaderValue>,
@@ -190,12 +196,25 @@ impl Bridge {
 
     pub fn with_backend_http2(local_addr: &str, rewrite: &str, configured: BTreeMap<String, String>,
                tls: Option<ClientConfig>, forwarded_headers: ForwardedHeaders, http2: bool) -> Result<Self> {
-        Self::with_resolver(local_addr, rewrite, configured, tls, forwarded_headers, http2, None)
+        // Concurrent visitors often finish in bursts. Keep enough HTTP/1
+        // connections for the next burst, then release idle sockets promptly.
+        Self::build(local_addr, rewrite, configured, tls, forwarded_headers, http2, OriginPool {
+            resolver: None, max_idle: 32, idle_timeout: Duration::from_secs(10),
+        })
     }
 
     pub fn with_resolver(local_addr: &str, rewrite: &str, configured: BTreeMap<String, String>,
                tls: Option<ClientConfig>, forwarded_headers: ForwardedHeaders, http2: bool,
                resolver: Option<Arc<dyn rfrp_proxy::Resolver>>) -> Result<Self> {
+        Self::build(local_addr, rewrite, configured, tls, forwarded_headers, http2, OriginPool {
+            resolver, max_idle: 2, idle_timeout: Duration::from_secs(90),
+        })
+    }
+
+    fn build(local_addr: &str, rewrite: &str, configured: BTreeMap<String, String>,
+             tls: Option<ClientConfig>, forwarded_headers: ForwardedHeaders, http2: bool,
+             pool: OriginPool) -> Result<Self> {
+        let OriginPool { resolver, max_idle, idle_timeout } = pool;
         let backend = authority(local_addr).context("invalid HTTP backend address")?;
         let host = if rewrite.is_empty() { None } else {
             Some(HeaderValue::from_str(authority(rewrite)?.as_str()).context("invalid hostHeaderRewrite")?)
@@ -214,7 +233,7 @@ impl Bridge {
         let mut connector = HttpConnector::new_with_resolver(BridgeDns(resolver.clone()));
         connector.set_connect_timeout(Some(Duration::from_secs(10)));
         let mut builder = Client::builder(TokioExecutor::new());
-        builder.pool_timer(TokioTimer::new()).pool_idle_timeout(Duration::from_secs(90)).pool_max_idle_per_host(2);
+        builder.pool_timer(TokioTimer::new()).pool_idle_timeout(idle_timeout).pool_max_idle_per_host(max_idle);
         let client = match tls {
             tls if http2 => Backend::H2(h2_backend::Origin::new(&backend, tls, resolver)?),
             Some(tls) => {
@@ -235,26 +254,29 @@ impl Bridge {
 
     pub async fn serve(&self, work: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
                        report: impl Fn(&anyhow::Error) + Sync) -> Result<()> {
-        Self::serve_http1(work, None, report, || Some(self)).await
+        Self::serve_http1(work, None, report, || Some(self)).await.map(drop)
     }
 
     pub async fn serve_tls(self: Arc<Self>, work: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
                            acceptor: &tokio_rustls::TlsAcceptor, source: Option<IpAddr>,
                            report: impl Fn(&anyhow::Error) + Send + Sync + 'static) -> Result<()> {
-        Self::serve_routed(work, Some(acceptor), source, report, move || Some(self.clone())).await
+        Self::serve_routed(work, Some(acceptor), source, report, move || Some(self.clone())).await.map(drop)
     }
 
     /// Select an immutable origin when each request is accepted. Never retry
     /// an already dispatched request against a later origin. A retired policy
     /// must return None instead of selecting another service with the same name.
-    pub async fn serve_routed(
-        work: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    /// After an ordinary HTTP/1 TLS shutdown, return the read side to the
+    /// tunnel owner. HTTP upgrades and HTTP/2 own their own shutdown.
+    pub async fn serve_routed<W: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+        work: W,
         acceptor: Option<&tokio_rustls::TlsAcceptor>, source: Option<IpAddr>,
         report: impl Fn(&anyhow::Error) + Send + Sync + 'static,
         select: impl Fn() -> Option<Arc<Self>> + Send + Sync + 'static,
-    ) -> Result<()> {
+    ) -> Result<Option<tokio_rustls::server::TlsStream<W>>> {
         let Some(acceptor) = acceptor else {
-            return Self::serve_http1(work, None, report, select).await;
+            Self::serve_http1(work, None, report, select).await?;
+            return Ok(None);
         };
         let socket = timeout(Duration::from_secs(60), acceptor.accept(work)).await.context("visitor TLS handshake timed out")??;
         let session = socket.get_ref().1;
@@ -289,14 +311,15 @@ impl Bridge {
                 }
                 Ok(())
             }
-        }, |err| (context.1)(&err)).await
+        }, |err| (context.1)(&err)).await?;
+        Ok(None)
     }
 
-    async fn serve_http1<B: std::ops::Deref<Target = Self> + Send>(
-        work: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    async fn serve_http1<B: std::ops::Deref<Target = Self> + Send, W: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+        work: W,
         visitor: Option<&VisitorTls>, report: impl Fn(&anyhow::Error) + Sync,
         select: impl Fn() -> Option<B> + Sync,
-    ) -> Result<()> {
+    ) -> Result<Option<W>> {
         let (handoff, mut upgraded) = mpsc::channel(1);
         let (hints, work) = interim::channel(work, true);
         let service = hyper::service::service_fn(|mut request: Request<Incoming>| {
@@ -314,19 +337,22 @@ impl Bridge {
                 Ok::<_, Infallible>(bridge.handle(request, visitor, Some(handoff), incoming, report).await)
             }
         });
-        hyper::server::conn::http1::Builder::new()
+        let mut connection = hyper::server::conn::http1::Builder::new()
+            // A TLS visitor can finish its request direction while the
+            // origin is still producing the response.
+            .half_close(visitor.is_some())
             .timer(TokioTimer::new())
             .header_read_timeout(Duration::from_secs(60))
             .max_buf_size(64 * 1024)
             .serve_connection(TokioIo::new(work), service)
-            .with_upgrades()
-            .await?;
+            .with_upgrades();
+        (&mut connection).await?;
         // Keep the upgraded transfer under the session's work-task limit and cancellation.
         if let Ok((down, up)) = upgraded.try_recv() {
             let (down, up) = timeout(Duration::from_secs(10), async { tokio::try_join!(down, up) }).await??;
             relay_upgrade(TokioIo::new(down), TokioIo::new(up)).await?;
         }
-        Ok(())
+        Ok(connection.into_parts().map(|parts| parts.io.into_inner().into_inner()))
     }
 
     async fn handle(&self, request: Request<Upload>, visitor: Option<&VisitorTls>,

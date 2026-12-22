@@ -55,8 +55,12 @@ export interface Row {
   idle_work_connections?:number
   prewarmed_connections?:number
   on_demand_connections?:number
-  pool_policy?:{requested?:number,limit:number,pending:boolean,dynamic:boolean,revision?:number,limit_revision?:number}
+  pool_policy?:{requested?:number,limit:number,pending:boolean,dynamic:boolean,automatic?:boolean,revision?:number,limit_revision?:number}
   multiplexed?:boolean
+  multiplex?:boolean
+  default_multiplex?:boolean
+  work_mode?:'independent'|'multiplexed'|'mixed'|'none'
+  shared_http?:boolean
   ssh_auth?:string
   udp?:Udp
   transport_protocol?:string

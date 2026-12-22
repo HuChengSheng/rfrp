@@ -123,6 +123,10 @@ impl<W: AsyncRead + Unpin> AsyncRead for Writer<W> {
 }
 
 impl<W: AsyncWrite + Unpin> Writer<W> {
+    pub(super) fn into_inner(self) -> W {
+        self.inner
+    }
+
     fn drain(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let Some(rx) = &mut self.rx else { return Poll::Ready(Ok(())) };
         loop {

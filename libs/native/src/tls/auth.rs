@@ -2,7 +2,7 @@
 //! proof. File-backed listeners can also verify mTLS and OIDC accounts.
 mod accounts;
 use super::*;
-use crate::config::{Grant, ServerConfig};
+use crate::config::{Grant, Protocol, ServerConfig};
 use crate::diagnostics::Failure;
 use crate::{scram, token::Auth};
 pub(crate) use accounts::AccountId;
@@ -25,13 +25,15 @@ const DAYS: i64 = 90;
 const RENEW: i64 = 30 * 86400;
 
 struct Material {
+    protocol: Protocol,
+    changes: tokio::sync::watch::Sender<(u64, [u8; 32])>,
     acceptor: TlsAcceptor,
     certificate: Certificate,
     end: i64,
 }
 
 impl Material {
-    fn generate(now: OffsetDateTime) -> Result<Self> {
+    fn generate(now: OffsetDateTime, protocol: Protocol) -> Result<Self> {
         let mut params = rcgen::CertificateParams::new(vec![TEMP_NAME.into()])?;
         params.not_before = now - Duration::minutes(5);
         params.not_after = params.not_before + Duration::days(DAYS);
@@ -44,17 +46,17 @@ impl Material {
         let (_, end) = certificate
             .validity_period()
             .context("invalid TLS validity")?;
-        let mut cfg =
+        let cfg =
             rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
                 .with_no_client_auth()
                 .with_single_cert(
                     chain,
                     rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
                 )?;
-        cfg.send_tls13_tickets = 0;
-        cfg.alpn_protocols = vec![AUTO.to_vec()];
         Ok(Self {
-            acceptor: TlsAcceptor::from(Arc::new(cfg)),
+            protocol,
+            changes: tokio::sync::watch::channel((1, certificate.fingerprint())).0,
+            acceptor: super::gateway_acceptor(cfg, AUTO, protocol == Protocol::Tcp),
             certificate,
             end,
         })
@@ -84,6 +86,7 @@ fn material(config: &ServerConfig) -> Result<Live> {
             files,
             config.gateway_ca_file.as_deref(),
             config.auto_reload_tls,
+            config.transport.protocol,
         )?;
         ensure!(
             !auth.has_mtls() || id.required.is_some(),
@@ -97,6 +100,7 @@ fn material(config: &ServerConfig) -> Result<Live> {
         );
         Ok(Live::Automatic(Arc::new(RwLock::new(Material::generate(
             OffsetDateTime::now_utc(),
+            config.transport.protocol,
         )?))))
     }
 }
@@ -106,6 +110,7 @@ pub(crate) fn verify_material(config: &ServerConfig) -> Result<()> {
 }
 
 pub(crate) enum Identity {
+    Work(crate::session::work_auth::Header),
     Device(String),
     Renewal {
         account: AccountId,
@@ -193,11 +198,25 @@ impl Server {
         }
     }
 
+    pub(crate) fn changes(&self) -> Option<tokio::sync::watch::Receiver<(u64, [u8;32])>> {
+        match &self.live {
+            Live::Automatic(live) => Some(live.read().unwrap().changes.subscribe()),
+            Live::File(_) => None,
+        }
+    }
+
     fn rotate(&self, now: OffsetDateTime) -> Result<()> {
         if let Live::Automatic(live) = &self.live {
-            if live.read().unwrap().end - now.unix_timestamp() <= RENEW {
-                let next = Material::generate(now)?;
-                *live.write().unwrap() = next;
+            let current = live.read().unwrap();
+            if current.end - now.unix_timestamp() <= RENEW {
+                let protocol = current.protocol;
+                drop(current);
+                let mut next = Material::generate(now, protocol)?;
+                let mut state = live.write().unwrap();
+                next.changes = state.changes.clone();
+                let revision = next.changes.borrow().0.checked_add(1).context("certificate revision exhausted")?;
+                *state = next;
+                state.changes.send_replace((revision, state.certificate.fingerprint()));
             }
         }
         Ok(())
@@ -247,8 +266,13 @@ impl Server {
             tls.alpn_protocol() == Some(self.alpn),
             "native TLS protocol mismatch"
         );
-        let binding =
-            tls.export_keying_material([0; 32], mercurio_scram::TLS_EXPORTER_LABEL, Some(&[]))?;
+        // A ticket authenticates only the channel. Restrict resumed connections
+        // to the work proof, which uses a separate exporter for each new socket.
+        let binding = if tls.handshake_kind() == Some(rustls::HandshakeKind::Resumed) {
+            None
+        } else {
+            Some(tls.export_keying_material([0; 32], mercurio_scram::TLS_EXPORTER_LABEL, Some(&[]))?)
+        };
         let peer = tls.peer_certificates().and_then(Certificate::from_peer);
         let id = self.prove(&mut wire, binding, peer).await?;
         Ok((wire, id))
@@ -257,7 +281,7 @@ impl Server {
     pub(crate) async fn prove(
         &self,
         wire: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
-        binding: [u8; 32],
+        login_binding: Option<[u8; 32]>,
         peer: Option<Certificate>,
     ) -> Result<Identity> {
         let method = wire.read_u8().await?;
@@ -267,6 +291,10 @@ impl Server {
             (method == MTLS) == peer.is_some(),
             "account authentication failed"
         );
+        if method == crate::session::work_auth::METHOD {
+            return Ok(Identity::Work(crate::session::work_auth::Header::read(wire).await?));
+        }
+        let binding = login_binding.context("resumed TLS requires work authorization")?;
         let account = match method {
             scram::TOKEN => {
                 let name = scram::server_proof(
@@ -450,8 +478,7 @@ impl Client {
             "client certificates and OIDC require verified gateway TLS"
         );
         let mut certificate = None;
-        let builder =
-            rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13]);
+        let builder = super::client_builder(super::independent_tcp(cfg))?;
         let (mut config, name, alpn) = if let Some(f) = &cfg.tls {
             let roots = roots.context("missing gateway trust roots")?;
             let builder = builder.with_root_certificates(roots);
@@ -481,7 +508,14 @@ impl Client {
                 AUTO,
             )
         };
-        config.resumption = rustls::client::Resumption::disabled();
+        // A fresh connector is built on every login. The cache belongs to this
+        // control session alone, including services switched to independent TCP.
+        config.resumption = if auth.method() == "token" && cfg.transport.protocol == Protocol::Tcp {
+            rustls::client::Resumption::in_memory_sessions(8)
+        } else {
+            rustls::client::Resumption::disabled()
+        };
+        config.enable_early_data = false;
         config.alpn_protocols = vec![alpn.to_vec()];
         Ok(Self {
             certificate,
@@ -497,10 +531,17 @@ impl Client {
             alpn,
         })
     }
+    #[cfg(test)]
     pub(crate) async fn connect<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         &self,
         socket: S,
         cfg: &crate::config::ClientConfig,
+    ) -> Result<tokio_rustls::client::TlsStream<S>> {
+        self.open(socket, cfg, false).await
+    }
+
+    pub(crate) async fn open<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+        &self, socket: S, cfg: &crate::config::ClientConfig, work: bool,
     ) -> Result<tokio_rustls::client::TlsStream<S>> {
         let mut wire = self
             .connector
@@ -515,6 +556,19 @@ impl Client {
                 "Native TLS protocol mismatch. Check transport.protocol and TLS mode on both peers"
             )
         );
+        if tls.handshake_kind() == Some(rustls::HandshakeKind::Resumed) {
+            ensure!(work, "control login requires a full TLS handshake");
+            // rustls restores the verified chain without rechecking its dates.
+            let now = OffsetDateTime::now_utc().unix_timestamp();
+            ensure!(
+                tls.peer_certificates().is_some_and(|chain| certificate::current(chain, now)),
+                "resumed gateway certificate outside validity period"
+            );
+        }
+        if work {
+            ensure!(self.secret.is_some(), "session authorization requires Token");
+            return Ok(wire);
+        }
         let binding =
             tls.export_keying_material([0; 32], mercurio_scram::TLS_EXPORTER_LABEL, Some(&[]))?;
         self.prove(&mut wire, cfg, binding).await.map_err(|_| {

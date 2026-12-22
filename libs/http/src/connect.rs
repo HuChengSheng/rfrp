@@ -31,7 +31,8 @@ pub fn basic(user: &[u8], password: &[u8]) -> Result<HeaderValue> {
     Ok(header)
 }
 
-type Challenge<'a> = dyn Fn(&hyper::HeaderMap) -> Result<HeaderValue> + Sync + 'a;
+// The one retry consumes this socket's authentication state.
+type Challenge<'a> = dyn FnOnce(&hyper::HeaderMap) -> Result<HeaderValue> + Send + 'a;
 
 pub async fn tunnel(
     socket: BoxedIo,
@@ -39,7 +40,7 @@ pub async fn tunnel(
     port: u16,
     user_agent: &'static str,
     initial: Option<HeaderValue>,
-    challenge: Option<&Challenge<'_>>,
+    challenge: Option<Box<Challenge<'_>>>,
 ) -> Result<BoxedIo> {
     let authority = match host.parse::<IpAddr>() {
         Ok(ip) => std::net::SocketAddr::new(ip, port).to_string(),

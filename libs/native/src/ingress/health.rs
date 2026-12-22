@@ -172,6 +172,15 @@ pub(super) fn spawn(router: &Table, tasks: &mut JoinSet<Result<()>>, limit: &Arc
                             };
                             drop(permit);
                             check.observe(&tx,ok,&policy);
+                            if !ok && check.status(&tx) == Some(false) {
+                                let retired = {
+                                    let mut entry = slot.lock().unwrap();
+                                    if entry.active.as_ref().is_some_and(|s| s.same_channel(&tx)) {
+                                        entry.http_pool.as_mut().map(std::mem::take)
+                                    } else { None }
+                                };
+                                drop(retired);
+                            }
                             tokio::select! {
                                 _=tx.closed()=>break,
                                 _=tokio::time::sleep(Duration::from_secs(policy.interval_secs))=>{}
@@ -205,6 +214,7 @@ mod tests {
                     socket: _work,
                     cancel,
                     probe: true,
+                    ..
                 },
                 _,
                 load,

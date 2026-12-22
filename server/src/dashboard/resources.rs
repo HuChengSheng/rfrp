@@ -142,7 +142,7 @@ fn public_pool(fields: &mut serde_json::Map<String, Value>) {
             policy.retain(|key, value| match key.as_str() {
                 "requested" | "revision" => value.is_null() || value.is_u64(),
                 "limit" | "limit_revision" => value.is_u64(),
-                "dynamic" | "pending" => value.is_boolean(),
+                "dynamic" | "pending" | "automatic" => value.is_boolean(),
                 _ => false,
             });
         } else {

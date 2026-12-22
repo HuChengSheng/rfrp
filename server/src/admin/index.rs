@@ -370,7 +370,13 @@ impl Registry {
                 page.next_after = page.rows.last().and_then(|(row, _)| row.value["id"].as_u64());
                 break;
             }
-            let usage = if q.command == "clients" { self.index.usage(record) } else { Usage::default() };
+            let mut usage = if q.command == "clients" { self.index.usage(record) } else { Usage::default() };
+            if usage.connections > 0 && matches!(record.activity, super::Activity::Pool(..)) {
+                let run = record.value["run_id"].as_str().unwrap_or_default();
+                if let Some(ids) = self.index.connections_by_session.get(run) {
+                    usage.connections -= ids.iter().filter(|id| self.connections[*id].idle_http()).count();
+                }
+            }
             page.rows.push((record.clone(), usage));
         }
         page

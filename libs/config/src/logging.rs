@@ -2,7 +2,7 @@
 mod daily;
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Local};
+use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
 use portable_atomic::{AtomicI64, AtomicU64};
 use std::{
@@ -166,13 +166,13 @@ pub fn drain() {
 }
 
 fn emit(file: &mut Option<daily::FileSink>, record: Record, keep: i64) -> io::Result<()> {
-    let when = DateTime::<Local>::from(record.time);
     let plain = if record.rendered {
         let mut text = record.text;
         text.push('\n');
         text
     } else {
-        format!("{} [{}] {}\n", when.format("%Y-%m-%d %H:%M:%S%.3f"), record.level.label(), record.text)
+        let when = ZonedDateTime::try_from(record.time).map_err(io::Error::other)?;
+        format!("{} [{}] {}\n", when.strftime("%Y-%m-%d %H:%M:%S%.3f"), record.level.label(), record.text)
     };
     if let Some(file) = file {
         file.emit(keep, Some(plain.as_bytes()))

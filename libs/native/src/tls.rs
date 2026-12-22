@@ -20,6 +20,30 @@ use crate::config::TlsFiles;
 
 pub const ALPN: &[u8] = b"rfrp/1";
 
+/// Hyper already closed the writer. Let rustls authenticate the other
+/// direction, even when its alert arrives after the HTTP response.
+pub(crate) async fn finish_https<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    mut stream: tokio_rustls::server::TlsStream<S>,
+    await_work_fin: bool,
+) -> Result<()> {
+    use crate::codec::{RelayFailure, ResetReason};
+    use tokio::io::AsyncReadExt;
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        let mut byte = [0];
+        let n = stream.read(&mut byte).await.context(RelayFailure::TlsClose)?;
+        ensure!(n == 0, RelayFailure::TlsClose);
+        if await_work_fin {
+            // This side is a native duplex pipe. Only the decoder's FIN
+            // closes it cleanly. RESET and truncation cancel the HTTP task.
+            let n = stream.get_mut().0.read(&mut byte).await?;
+            ensure!(n == 0, RelayFailure::TlsClose);
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context(RelayFailure::Local(ResetReason::Timeout))?
+}
+
 // A credential may be replaced while an agent is offline. Bound each read
 // and reject non-regular sources even if a rotation left a FIFO at the path.
 pub(crate) fn identity_pem(path: &Path) -> Result<zeroize::Zeroizing<Vec<u8>>> {
@@ -93,6 +117,15 @@ pub(crate) fn backend_with_identity(ca_file: Option<&Path>) -> Result<(rustls::C
     Ok((rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth(), identity))
 }
 
+// Build a new, bounded rustls session store with each gateway identity.
+// Never share it with another certificate or client authentication policy.
+fn gateway_acceptor(mut cfg: rustls::ServerConfig, alpn: &[u8], resume_work: bool) -> TlsAcceptor {
+    cfg.alpn_protocols = vec![alpn.to_vec()];
+    cfg.send_tls13_tickets = if resume_work { 2 } else { 0 };
+    cfg.max_early_data_size = 0;
+    TlsAcceptor::from(Arc::new(cfg))
+}
+
 pub fn server(files: &TlsFiles) -> Result<TlsAcceptor> {
     Ok(ServerIdentity::load(files, None, false)?.acceptor)
 }
@@ -145,13 +178,13 @@ pub fn visitor_acceptor(chain: Vec<CertificateDer<'static>>, key: PrivateKeyDer<
 }
 
 pub fn client(files: &TlsFiles) -> Result<TlsConnector> {
-    Ok(client_identity(files, trust_roots(&files.ca_file)?)?.0)
+    Ok(client_identity(files, trust_roots(&files.ca_file)?, false)?.0)
 }
 
-pub(crate) fn client_identity(files: &TlsFiles, roots: RootCertStore) -> Result<(TlsConnector, Certificate)> {
+pub(crate) fn client_identity(files: &TlsFiles, roots: RootCertStore, independent: bool) -> Result<(TlsConnector, Certificate)> {
     let (chain, key) = device_pair(files)?;
     let certificate = Certificate::from_chain(&chain, false)?;
-    Ok((device_connector(chain, key, roots)?, certificate))
+    Ok((device_connector(chain, key, roots, independent)?, certificate))
 }
 
 fn device_pair(files: &TlsFiles) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
@@ -163,10 +196,41 @@ fn device_pair(files: &TlsFiles) -> Result<(Vec<CertificateDer<'static>>, Privat
     Ok((chain, key))
 }
 
+fn client_builder(independent: bool) -> Result<rustls::ConfigBuilder<rustls::ClientConfig, rustls::WantsVerifier>> {
+    let builder = rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13]);
+    // Reorder only groups already allowed by this provider. Preserve hybrid defaults.
+    let groups = &builder.crypto_provider().kx_groups;
+    if independent && groups.first().is_some_and(|g| g.name() == rustls::NamedGroup::secp384r1) {
+        if let Some(i) = groups.iter().position(|g| g.name() == rustls::NamedGroup::X25519) {
+            let mut provider = (**builder.crypto_provider()).clone();
+            provider.kx_groups[..=i].rotate_right(1);
+            return Ok(rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+                .with_protocol_versions(&[&rustls::version::TLS13])?);
+        }
+    }
+    Ok(builder)
+}
+
+pub(crate) fn independent_tcp(cfg: &crate::config::ClientConfig) -> bool {
+    let default_mux = cfg.transport.multiplex();
+    cfg.transport.protocol == crate::config::Protocol::Tcp &&
+        (!default_mux || cfg.services.iter().any(|s| s.multiplex == Some(false)))
+}
+
+#[test]
+fn work_tls_preserves_allowed_groups() {
+    let groups = |independent| client_builder(independent).unwrap().crypto_provider()
+        .kx_groups.iter().map(|g| g.name()).collect::<Vec<_>>();
+    let mut expected = groups(false);
+    if expected.first() == Some(&rustls::NamedGroup::secp384r1) {
+        expected.sort_by_key(|g| *g != rustls::NamedGroup::X25519);
+    }
+    assert_eq!(groups(true), expected);
+}
+
 fn device_connector(chain: Vec<CertificateDer<'static>>, key: PrivateKeyDer<'static>,
-                    roots: RootCertStore) -> Result<TlsConnector> {
-    let mut config =
-        rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+                    roots: RootCertStore, independent: bool) -> Result<TlsConnector> {
+    let mut config = client_builder(independent)?
             .with_root_certificates(roots)
             .with_client_auth_cert(chain, key)?;
     config.alpn_protocols = vec![ALPN.to_vec()];
@@ -188,7 +252,7 @@ pub(crate) fn check_device(files: &TlsFiles, issuer: Option<&Path>) -> Result<Ce
     WebPkiClientVerifier::builder(Arc::new(issuer)).build()?
         .verify_client_cert(leaf, intermediates, rustls::pki_types::UnixTime::now())
         .context("device certificate chain, client usage or validity check failed")?;
-    device_connector(chain, key, roots).context("device certificate and private key must match")?;
+    device_connector(chain, key, roots, false).context("device certificate and private key must match")?;
     Ok(certificate)
 }
 

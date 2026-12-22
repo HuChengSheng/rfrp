@@ -36,5 +36,6 @@ ENTRYPOINT ["/usr/local/bin/rfrpc"]
 
 FROM runtime AS server
 COPY server/src/dashboard/assets/vue-license.txt /usr/share/doc/rfrp/vue.LICENSE
+COPY vendor/russh/LICENSE /usr/share/doc/rfrp/russh.LICENSE
 COPY --from=build /bin-out/rfrps /usr/local/bin/
 ENTRYPOINT ["/usr/local/bin/rfrps"]

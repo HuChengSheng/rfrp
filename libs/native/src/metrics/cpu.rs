@@ -10,7 +10,7 @@ mod supported {
     use anyhow::{ensure, Result};
     use flate2::{write::GzEncoder, Compression};
     use hyper::header;
-    use pprof::{protos::Message, ProfilerGuardBuilder};
+    use rpprof::{protos::Message, ProfilerGuardBuilder};
     use std::{io::Write, sync::mpsc, time::Duration};
     use tokio::sync::Semaphore;
 

@@ -6,6 +6,7 @@ use percent_encoding::percent_decode_str;
 use rfrp_http::connect;
 use std::sync::Arc;
 use tokio_rustls::{rustls::pki_types::ServerName, TlsConnector};
+use zeroize::Zeroizing;
 
 enum Protocol {
     Http(Option<TlsConnector>),
@@ -17,7 +18,7 @@ pub struct Proxy {
     pub(super) host: String,
     pub(super) port: u16,
     protocol: Protocol,
-    credentials: Option<(Vec<u8>, Vec<u8>)>,
+    credentials: Option<(Vec<u8>, Zeroizing<Vec<u8>>)>,
 }
 
 impl Proxy {
@@ -75,7 +76,7 @@ impl Proxy {
             let (user, password) = info.split_once(':').unwrap_or((info, ""));
             (
                 percent_decode_str(user).collect::<Vec<_>>(),
-                percent_decode_str(password).collect::<Vec<_>>(),
+                Zeroizing::new(percent_decode_str(password).collect::<Vec<_>>()),
             )
         });
         let protocol = match url.scheme() {
@@ -137,17 +138,16 @@ impl Proxy {
 
     async fn http(&self, socket: BoxedIo, host: &str, port: u16) -> Result<BoxedIo> {
         let ntlm = matches!(self.protocol, Protocol::Ntlm);
-        let initial = match &self.credentials {
-            None => None,
-            Some(_) if ntlm => Some(ntlm::negotiate()?),
-            Some((user, pass)) => Some(connect::basic(user, pass)?),
+        let (initial, exchange) = match &self.credentials {
+            None => (None, None),
+            Some((user, pass)) if ntlm => {
+                let (initial, exchange) = ntlm::start(user, pass)?;
+                (Some(initial), Some(exchange))
+            }
+            Some((user, pass)) => (Some(connect::basic(user, pass)?), None),
         };
-        let respond = |headers: &hyper::HeaderMap| {
-            let (user, password) = self
-                .credentials
-                .as_ref()
-                .context("NTLM proxy requires credentials")?;
-            ntlm::authenticate(headers, user, password)
+        let respond = move |headers: &hyper::HeaderMap| {
+            ntlm::authenticate(headers, exchange.context("NTLM proxy requires credentials")?)
         };
         connect::tunnel(
             socket,
@@ -155,7 +155,7 @@ impl Proxy {
             port,
             "Mozilla/5.0",
             initial,
-            if ntlm { Some(&respond) } else { None },
+            if ntlm { Some(Box::new(respond)) } else { None },
         )
         .await
     }

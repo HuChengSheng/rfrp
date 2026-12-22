@@ -16,6 +16,8 @@ pub enum PrivatePath { Pending, Direct, Relay }
 /// Work connection policy observed by the gateway in the current session.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct PoolPolicy {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
     /// None until a legacy native peer sends its first standby request.
     pub requested: Option<u64>,
     pub limit: u64,

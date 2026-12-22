@@ -350,9 +350,19 @@ fn print_reload(body: Value, dry_run: bool, json: bool) -> Result<()> {
             println!("Default compression    {} -> {}", text(&change["from"]), text(&change["to"]));
             println!("Only services without an explicit compression policy inherit this default.");
         }
+        if let Some(change) = body.get("pool_mode_change") {
+            println!("Pool mode         {} -> {}", text(&change["from"]), text(&change["to"]));
+        }
         if let Some(change) = body.get("pool_count_change") {
             println!("Pool requested    {} -> {}", text(&change["from"]), text(&change["to"]));
             println!("The gateway caps the target. Existing transfers stay open.");
+        }
+        if let Some(items) = body["multiplex_changes"].as_array().filter(|rows| !rows.is_empty()) {
+            println!("SERVICE\tOLD MUX\tNEW MUX\tINHERITED");
+            for row in items {
+                println!("{}\t{}\t{}\t{}", text(&row["name"]), text(&row["from"]),
+                    text(&row["to"]), text(&row["inherited"]));
+            }
         }
         if let Some(items) = body["compression_changes"].as_array().filter(|rows| !rows.is_empty()) {
             println!("SERVICE\tOLD COMPRESSION\tNEW COMPRESSION\tINHERITED");
@@ -534,14 +544,19 @@ pub(crate) fn print(report: &mut Value, info: bool, json: bool) -> Result<()> {
             ("source_ip", "Source IP"),
             ("dial_timeout_ms", "Dial timeout (ms)"),
             ("multiplexed", "Multiplexed"),
+            ("work_mode", "Service transport"),
+            ("default_multiplex", "Default multiplex"),
             ("default_compression", "Default compression"),
+            ("codec_capacity", "Codec capacity"),
             ("uptime_seconds", "Uptime (s)"),
             ("online_seconds", "Online (s)"),
             ("active", "Active streams"),
             ("local_reload", "Local reload"),
             ("dynamic_services", "Dynamic services"),
+            ("pool_mode", "Pool mode"),
             ("pool_requested", "Pool requested"),
             ("pool_target", "Pool target"),
+            ("pool_connecting", "Pool connecting"),
             ("pool_reload_ready", "Pool reload"),
             ("pool_limit_revision", "Pool limit version"),
             ("dynamic_plugins", "Dynamic plugins"),
@@ -620,7 +635,7 @@ pub(crate) fn print(report: &mut Value, info: bool, json: bool) -> Result<()> {
         }
     }
     if report["services"].as_array().is_some_and(|rows|rows.is_empty()) && report["access"].as_array().is_some_and(|rows|!rows.is_empty()) {return Ok(());}
-    println!("NAME\tSTATUS\tLOCAL\tPLUGIN\tPORT\tCOMPRESSION\tACTIVE\tFAILED\tERROR\tPOLICY-CLOSED\tTYPE\tLIMIT(B/s)");
+    println!("NAME\tSTATUS\tLOCAL\tPLUGIN\tPORT\tCOMPRESSION\tACTIVE\tFAILED\tERROR\tPOLICY-CLOSED\tTYPE\tLIMIT(B/s)\tMUX\tRESET");
     for row in report["services"]
         .as_array()
         .context("missing native services")?
@@ -638,6 +653,8 @@ pub(crate) fn print(report: &mut Value, info: bool, json: bool) -> Result<()> {
             &row["work"]["policy_closed"],
             &row["type"],
             &row["bandwidth_bytes_per_second"],
+            &row["multiplex"],
+            &row["work"]["reset"],
         ];
         println!("{}", columns.map(text).join("\t"));
     }

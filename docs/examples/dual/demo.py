@@ -1,4 +1,4 @@
-"""Run the native TCP + UDP demo with two binaries built from the same source."""
+"""Run the native TCP and UDP demo with the matching rfrpc and rfrps binaries from a release archive or source build."""
 import argparse
 from contextlib import ExitStack, contextmanager
 from http.client import HTTPConnection
@@ -77,10 +77,13 @@ def demo(folder, binaries):
     def binary(name):
         path = binaries / (name + ".exe" if os.name == "nt" else name)
         if not path.is_file():
-            raise SystemExit(f"Missing {path}. Pass --bin-dir with both current binaries.")
+            raise SystemExit(f"Missing {path}. Point --bin-dir at the directory containing both rfrpc and rfrps.")
         return path
 
     gateway, client = binary("rfrps"), binary("rfrpc")
+    # Print the selected executables' actual versions before starting either service.
+    for program in (gateway, client):
+        subprocess.run([program, "--version"], cwd=folder, check=True, timeout=10)
     # A private management endpoint keeps the demo separate from existing gateways.
     endpoint = (r"\\.\pipe\rfrp-demo-" + secrets.token_hex(8) if os.name == "nt"
                 else str(folder / "admin.sock"))
@@ -155,7 +158,8 @@ def demo(folder, binaries):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bin-dir", type=Path, required=True, help="Directory containing rfrps and rfrpc")
+    parser.add_argument("--bin-dir", type=Path, required=True,
+                        help="Use . in the extracted release directory or target/release in a source checkout")
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory(prefix="rfrp-demo-") as tmp:

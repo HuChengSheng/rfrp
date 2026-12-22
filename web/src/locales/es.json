@@ -1,4 +1,6 @@
 {
+  "autoPool": "Precalentamiento automático",
+  "fixedPool": "Objetivo fijo",
   "balancing": "Balanceo de carga",
   "round_robin": "Turnos rotativos",
   "least_conn": "Menos conexiones",
@@ -236,6 +238,11 @@
   "replySize": "Respuesta demasiado grande",
   "unknownSource": "Origen inactivo",
   "addressMismatch": "Dirección incorrecta",
+  "workMode": "Conexiones de servicio",
+  "muxMixed": "Mixto",
+  "muxDedicated": "Dedicada",
+  "muxShared": "Multiplexada",
+  "muxDefault": "Multiplexación predeterminada",
   "multiplexed": "Multiplexación",
   "sshAuth": "Autenticación SSH",
   "signature": "Algoritmo de firma",

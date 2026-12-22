@@ -12,3 +12,4 @@ packaging/obs/* text eol=lf
 Makefile text eol=lf
 Dockerfile text eol=lf
 server/src/dashboard/assets/* text eol=lf
+/docs export-ignore

@@ -47,9 +47,12 @@ OUT = Path(os.environ.get("RFRP_DIST", "dist"))
 LICENSES = {
     "LICENSE": "LICENSE",
     "vendor/gtmpl-ng/LICENSE": "licenses/gtmpl-ng.LICENSE",
+    "vendor/russh/LICENSE": "licenses/russh.LICENSE",
     "vendor/gtmpl_value_ng/LICENSE": "licenses/gtmpl_value_ng.LICENSE",
     "server/src/dashboard/assets/vue-license.txt": "licenses/vue.LICENSE",
 }
+GUIDES = ("README.md", "README_zh.md", "SECURITY.md", "SECURITY_zh.md")
+PROJECT = "HuChengSheng/rfrp"
 
 
 def run(*cmd, **kwargs):
@@ -59,6 +62,17 @@ def run(*cmd, **kwargs):
 def required(condition, message):
     if not condition:
         raise SystemExit(message)
+
+
+def guide(path, v):
+    """Pin project links to this release and reject relative links in packaged guides."""
+    text = Path(path).read_text(encoding="utf-8")
+    for site in (f"github.com/{PROJECT}/blob", f"github.com/{PROJECT}/tree",
+                 f"raw.githubusercontent.com/{PROJECT}"):
+        text = text.replace(f"https://{site}/main/", f"https://{site}/v{v}/")
+    for url in re.findall(r'(?:\]\(\s*|(?:src|href)=["\']|^\[[^\]]+\]:\s*)([^\s)"\']+)', text, re.M):
+        required(url.startswith(("https://", "http://", "mailto:")), f"Relative link in {path}: {url}")
+    return text.encode("utf-8")
 
 
 def version():
@@ -196,9 +210,8 @@ def package(name):
         for src, dst in LICENSES.items():
             (stage / dst).parent.mkdir(exist_ok=True)
             shutil.copyfile(src, stage / dst)
-        for doc in ["README.md", "README_zh.md", "SECURITY.md", "SECURITY_zh.md"]:
-            shutil.copyfile(doc, stage / doc)
-        shutil.copytree("docs", stage / "docs")
+        for doc in GUIDES:
+            (stage / doc).write_bytes(guide(doc, version()))
         path = OUT / archive_name(name)
         if name.startswith("windows"):
             with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
@@ -227,6 +240,15 @@ def verify_bsd_archive(tar, name):
                  f"Wrong ELF architecture or mode for {name}/{binary}")
 
 
+def verify_contents(name, members, read):
+    prefix = basename(name) + "/"
+    expected = {prefix + f for f in (*binaries(name), *LICENSES.values(), *GUIDES)}
+    required(set(members) == expected and len(members) == len(expected),
+             f"Unexpected or missing archive entries for {name}: {set(members) ^ expected}")
+    for doc in GUIDES:
+        required(read(prefix + doc) == guide(doc, version()), f"Incorrect {doc} in {name}")
+
+
 def verify(bsd_arm64=False):
     platforms = BSD_ARM64 if bsd_arm64 else PLATFORMS
     expected = {archive_name(name) for name in platforms}
@@ -241,9 +263,13 @@ def verify(bsd_arm64=False):
         files = [basename(name) + "/" + f for f in [*binaries(name), *LICENSES.values()]]
         if path.suffix == ".zip":
             with zipfile.ZipFile(path) as z:
+                verify_contents(name, z.namelist(), z.read)
                 required(z.testzip() is None and all(z.getinfo(f).file_size for f in files), path)
         else:
             with tarfile.open(path) as t:
+                dirs = {basename(name), basename(name) + "/licenses"}
+                verify_contents(name, [e.name for e in t if not (e.isdir() and e.name in dirs)],
+                                lambda f: t.extractfile(f).read())
                 required(all(t.getmember(f).isfile() and t.getmember(f).size for f in files), path)
                 if name.startswith(("freebsd_", "openbsd_")):
                     verify_bsd_archive(t, name)

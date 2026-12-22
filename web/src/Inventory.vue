@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { link, type Summary, type Page, type Row, type Resource } from './data'
-import { t, date, bytes, account, type Word } from './i18n'
+import { t, date, bytes, account, workMode, type Word } from './i18n'
 import Icon from './Icon.vue'
 import SessionTable from './SessionTable.vue'
 import DiagnosticsPanel from './DiagnosticsPanel.vue'
@@ -11,7 +11,7 @@ const visible = computed(()=>props.id ? (props.resource==='clients' ? 'mappings'
 const showCompression = computed(()=>props.data.mode==='native' && visible.value==='mappings')
 const selected = computed(()=>props.page.connection ?? props.page.mapping ?? props.page.client)
 const pinned = computed(()=>({instance:props.data.instance_id}))
-const cap = (row:Row,up:boolean) => bytes(up ? row.traffic?.sent_plain ?? row.traffic?.sent_framed : row.traffic?.received_plain ?? row.traffic?.received_framed)
+const cap = (row:Row,up:boolean) => row.shared_http ? '—' : bytes(up ? row.traffic?.sent_plain ?? row.traffic?.sent_framed : row.traffic?.received_plain ?? row.traffic?.received_framed)
 const tls = (enabled?:boolean) => enabled == null ? '—' : t(enabled ? 'yes':'no')
 const facts = computed(()=>{
   const r=selected.value
@@ -19,7 +19,7 @@ const facts = computed(()=>{
   const values:[Word,string|number|undefined][] = [
     ['client', r.client_id], ['session', r.run_id],
     [r.auth_method ? (r.user ? 'namedAccount' : 'tunnelAccess') : 'user',account(r)],
-    ['opened', date(r.since_unix)],
+    ['opened', date(r.since_unix)], ['workMode', workMode(r)],
     ['allowedPorts', r.allow_ports ? (r.allow_ports.join(', ') || t('noPublicPorts')) + (r.allow_ports_truncated?' …':'') : undefined],
   ]
   if (props.page.connection || props.page.mapping) {
@@ -111,7 +111,7 @@ const facts = computed(()=>{
         <td :data-label="t('port')"><a v-if="r.port" :href="link('connections',undefined,{port:r.port})" class="port">{{ r.port }}</a>
           <small v-if="r.port && visible==='mappings'"><a class="inline-link" :href="link('traffic',undefined,{port:r.port,...pinned})">{{ t('traffic') }}</a></small>
           <span v-if="!r.port" class="muted">{{ t('private') }}</span></td>
-        <td><a class="tag" :href="link(visible,undefined,{type:r.type,instance:data.instance_id})">{{ r.type?.toUpperCase() }}</a><small>{{ r.http_version }}</small></td>
+        <td><a class="tag" :href="link(visible,undefined,{type:r.type,instance:data.instance_id})">{{ r.type?.toUpperCase() }}</a><small>{{ r.http_version ?? workMode(r) }}</small></td>
         <td :data-label="t('client')">{{ r.client_id }}<small>{{ account(r) }}</small></td>
         <td v-if="showCompression" :data-label="t('compression')">{{ r.compression ?? '—' }}</td>
         <td v-if="visible==='mappings'" :data-label="t('status')"><span class="pill" :class="r.draining?'warn':'good'"><i/>{{ t(r.draining?'drain':'active') }}</span></td>

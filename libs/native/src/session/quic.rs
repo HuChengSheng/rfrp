@@ -60,6 +60,46 @@ fn server_config(channel: &GatewayChannel) -> Result<quinn::ServerConfig> {
     Ok(config)
 }
 
+// One receive queue serves every connection on this listener. Leave
+// externally supplied sockets and per-dial client sockets untouched.
+#[cfg(target_os = "linux")]
+pub(super) fn tune_listener(socket: &tokio::net::UdpSocket) {
+    let socket = socket2::SockRef::from(socket);
+    let _ = grow_receive_queue(|| socket.recv_buffer_size(), |n| socket.set_recv_buffer_size(n));
+}
+
+#[cfg(target_os = "linux")]
+fn grow_receive_queue(
+    read: impl Fn() -> io::Result<usize>,
+    set: impl FnOnce(usize) -> io::Result<()>,
+) -> io::Result<usize> {
+    const TARGET: usize = 4 * 1024 * 1024;
+    let current = read()?;
+    if current >= TARGET {
+        return Ok(current);
+    }
+    // Linux may cap the request and includes bookkeeping in the reported size.
+    set(TARGET)?;
+    read()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn receive_queue_respects_existing_settings_and_kernel_limits() {
+    use std::cell::Cell;
+    let current = Cell::new(212_992);
+    let size = grow_receive_queue(|| Ok(current.get()), |n| {
+        assert_eq!(n, 4 << 20);
+        current.set(1 << 20);
+        Ok(())
+    }).unwrap();
+    assert_eq!(size, 1 << 20);
+    assert_eq!(grow_receive_queue(|| Ok(8 << 20), |_| unreachable!()).unwrap(), 8 << 20);
+    let denied = || io::Error::from(io::ErrorKind::PermissionDenied);
+    assert!(grow_receive_queue(|| Err(denied()), |_| unreachable!()).is_err());
+    assert!(grow_receive_queue(|| Ok(1024), |_| Err(denied())).is_err());
+}
+
 pub(super) fn endpoint(
     socket: tokio::net::UdpSocket,
     channel: &GatewayChannel,
@@ -95,7 +135,7 @@ pub(super) async fn accept(
         GatewayChannel::Accounts(server) => {
             let proof = binding(&control.tunnel.conn)?;
             let cert = control.peer_certificate();
-            server.prove(&mut control, proof, cert).await?
+            server.prove(&mut control, Some(proof), cert).await?
         }
         GatewayChannel::Mtls(_) => crate::tls::auth::Identity::Device(hex::encode(
             control
@@ -235,6 +275,15 @@ impl Drop for Stream {
 }
 
 impl Channel for Stream {
+    fn abort_stream(&mut self) {
+        if self.io.writer().id().index() != 0 {
+            // Transport failure, never an assertion of a remote TCP reset.
+            let code = quinn::VarInt::from_u32(1);
+            let _ = self.io.writer_mut().reset(code);
+            let _ = self.io.reader_mut().stop(code);
+        }
+    }
+
     fn peer_certificate(&self) -> Option<Certificate> {
         let chain = self
             .tunnel

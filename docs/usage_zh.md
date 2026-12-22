@@ -6,20 +6,33 @@
 
 ## 安装
 
-在**网关安装 `rfrps`**，在**内网主机安装 `rfrpc`**。访问者使用浏览器等普通应用连接网关。内网主机主动建立隧道，默认需要能访问网关的 TCP 7443。网关只需放通预期访问的业务端口。
+在**网关**安装 `rfrps`，在**内网主机**安装 `rfrpc`。默认在网关放通 TCP 7443 供客户端连接，再按需开放对外服务端口。例如，把内网网站映射到 TCP 6000 时，访问者使用浏览器打开 `http://网关地址:6000/`。
 
 | 部署环境 | 选择方式 |
 |---|---|
-| Linux、Windows、macOS、BSD 或 Android | [v0.2.0 压缩包](https://github.com/HuChengSheng/rfrp/releases/tag/v0.2.0) · [所有版本](https://github.com/HuChengSheng/rfrp/releases) |
+| Linux、Windows、macOS、BSD 或 Android | [v0.3.0 压缩包](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.0) · [所有版本](https://github.com/HuChengSheng/rfrp/releases) |
 | Debian 12 或 Rocky Linux 9，x86_64 | [签名 APT、DNF 软件源](#签名软件源)或[独立安装包](#deb-与-rpm) |
 | 容器 | [Docker Hub、GHCR 与 Compose](docker_zh.md) |
 | 自行编译 | [从源码构建](#从源码构建) |
 
-**先确认两端版本。** 以下示例使用 v0.2.0。原生模式与 v0.1.1 不兼容，请[同时升级网关和全部客户端](#升级与回退)。有一端仍使用官方 frp 时，请按 [frp 配置与命令](frp_zh.md)接入。
+安装示例使用 **v0.3.0**。使用原生模式时，请[同步升级两端](#升级与回退)。如需连接官方程序，请使用 [frp 兼容模式](frp_zh.md)。
+
+### 核对安装版本
+
+在各自主机运行对应的命令。两端输出的第一个版本号都应为 **0.3.0**。第二个版本号 **0.72.0** 表示官方 frp 的兼容基准。
+
+```text
+$ rfrps --version
+rfrps 0.3.0 (frp compatibility 0.72.0)
+$ rfrpc --version
+rfrpc 0.3.0 (frp v0.72.0)
+```
+
+下载压缩包后，按下方步骤与 [v0.3.0 的 SHA-256 清单](https://github.com/HuChengSheng/rfrp/releases/download/v0.3.0/rfrp_sha256_checksums.txt)核对。
 
 ### 选择压缩包
 
-以下下载命令固定使用 **v0.2.0**。Unix 系统可运行 `uname -s` 和 `uname -m`。`x86_64` 选择 `amd64`，`aarch64` 和 Apple 芯片选择 `arm64`。Windows 压缩包为 ZIP，其他平台为 tar.gz。每个压缩包都包含两端程序。
+Unix 系统可运行 `uname -s` 和 `uname -m`。`x86_64` 选择 `amd64`，`aarch64` 和 Apple 芯片选择 `arm64`。Windows 压缩包为 ZIP，其他平台为 tar.gz。解压后可直接运行两端程序，随包 README 提供对应版本的在线指南。要试用 [TCP 与 UDP 演示](examples/README_zh.md#运行本机演示)，请从同版本 Git 标签获取示例。
 
 | 系统 | 架构后缀 |
 |---|---|
@@ -36,7 +49,7 @@ Linux 版本依赖 glibc 和 libgcc。ARMv5TE 软浮点选 `arm`，ARMv7 硬浮�
 ```sh
 (
   set -eu
-  version=0.2.0
+  version=0.3.0
   platform=linux_amd64  # e.g. linux_arm64 or darwin_arm64
   base="https://github.com/HuChengSheng/rfrp/releases/download/v$version"
   dir="rfrp_${version}_$platform"
@@ -58,8 +71,8 @@ Linux 版本依赖 glibc 和 libgcc。ARMv5TE 软浮点选 `arm`，ARMv7 硬浮�
 **Windows PowerShell。** 在新目录下执行。ARM 设备选择 `windows_arm64`。解压后使用 `.\rfrps.exe` 或 `.\rfrpc.exe`，也可以将解压目录加入用户 PATH。
 
 ```powershell
-$base = "https://github.com/HuChengSheng/rfrp/releases/download/v0.2.0"
-$dir = "rfrp_0.2.0_windows_amd64"
+$base = "https://github.com/HuChengSheng/rfrp/releases/download/v0.3.0"
+$dir = "rfrp_0.3.0_windows_amd64"
 Invoke-WebRequest "$base/$dir.zip" -OutFile "$dir.zip"
 Invoke-WebRequest "$base/rfrp_sha256_checksums.txt" -OutFile "checksums.txt"
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath "$dir.zip").Hash.ToLowerInvariant()
@@ -71,33 +84,33 @@ Set-Location -LiteralPath $dir
 
 ### DEB 与 RPM
 
-按主机角色选择一个包。下面的文件适用于 **x86_64**。安装前核对 [SHA-256 清单](https://github.com/HuChengSheng/rfrp/releases/download/v0.2.0/rfrp_sha256_checksums.txt)。希望通过软件源验签和升级时，可直接[配置软件源](#签名软件源)。
+按主机角色选择一个包。下面的文件适用于 **x86_64**。安装前核对 [SHA-256 清单](https://github.com/HuChengSheng/rfrp/releases/download/v0.3.0/rfrp_sha256_checksums.txt)。希望通过软件源验签和升级时，可直接[配置软件源](#签名软件源)。
 
 | 系统 | 客户端 | 网关 |
 |---|---|---|
-| Debian 12 | [rfrpc.deb](https://github.com/HuChengSheng/rfrp/releases/download/v0.2.0/rfrpc_0.2.0-1_amd64.deb) | [rfrps.deb](https://github.com/HuChengSheng/rfrp/releases/download/v0.2.0/rfrps_0.2.0-1_amd64.deb) |
-| Rocky Linux 9 | [rfrpc.rpm](https://github.com/HuChengSheng/rfrp/releases/download/v0.2.0/rfrpc-0.2.0-1.el9.x86_64.rpm) | [rfrps.rpm](https://github.com/HuChengSheng/rfrp/releases/download/v0.2.0/rfrps-0.2.0-1.el9.x86_64.rpm) |
+| Debian 12 | [rfrpc.deb](https://github.com/HuChengSheng/rfrp/releases/download/v0.3.0/rfrpc_0.3.0-1_amd64.deb) | [rfrps.deb](https://github.com/HuChengSheng/rfrp/releases/download/v0.3.0/rfrps_0.3.0-1_amd64.deb) |
+| Rocky Linux 9 | [rfrpc.rpm](https://github.com/HuChengSheng/rfrp/releases/download/v0.3.0/rfrpc-0.3.0-1.el9.x86_64.rpm) | [rfrps.rpm](https://github.com/HuChengSheng/rfrp/releases/download/v0.3.0/rfrps-0.3.0-1.el9.x86_64.rpm) |
 
 ```sh
 # Debian 12. Choose the role for this host.
-sudo apt install ./rfrpc_0.2.0-1_amd64.deb
-sudo apt install ./rfrps_0.2.0-1_amd64.deb
+sudo apt install ./rfrpc_0.3.0-1_amd64.deb
+sudo apt install ./rfrps_0.3.0-1_amd64.deb
 
 # Rocky Linux 9. Choose the role for this host.
-sudo dnf install ./rfrpc-0.2.0-1.el9.x86_64.rpm
-sudo dnf install ./rfrps-0.2.0-1.el9.x86_64.rpm
+sudo dnf install ./rfrpc-0.3.0-1.el9.x86_64.rpm
+sudo dnf install ./rfrps-0.3.0-1.el9.x86_64.rpm
 ```
 
 `rfrpc` 和 `rfrps` 可分别安装，也可安装在同一台主机上。安装不会自动启动服务或创建凭据。下一步请看[首次启动](#首次启动)。
 
 ### 从源码构建
 
-使用 `v0.2.0` 标签和仓库中的 `Cargo.lock` 构建[配套示例](examples/README_zh.md)。如需开发版，将 `--branch v0.2.0` 改为 `--branch main`。建议记录 `git rev-parse HEAD` 的输出，确保两端使用同一份源码。
+使用 `v0.3.0` 标签和仓库中的 `Cargo.lock` 构建[配套示例](examples/README_zh.md)。建议记录 `git rev-parse HEAD` 的输出，确保两端使用同一份源码。
 
 准备 Git、Rust 与 Cargo（已验证 1.97.1）、C/C++ 工具链、CMake 和 Perl。Debian 12 可安装 `build-essential cmake perl pkg-config` 等构建工具。常规编译使用仓库内的仪表盘资源。
 
 ```sh
-git clone --branch v0.2.0 --depth 1 https://github.com/HuChengSheng/rfrp.git
+git clone --branch v0.3.0 --depth 1 https://github.com/HuChengSheng/rfrp.git
 cd rfrp
 git rev-parse HEAD
 cargo build --locked --release --bin rfrps --bin rfrpc
@@ -124,8 +137,8 @@ docker build --target binaries --output type=local,dest=./out .
 ### Docker
 
 ```sh
-docker pull huchengsheng/rfrps:0.2.0
-docker pull huchengsheng/rfrpc:0.2.0
+docker pull huchengsheng/rfrps:0.3.0
+docker pull huchengsheng/rfrpc:0.3.0
 ```
 
 [单机 Compose 演示](docker_zh.md#单机演示)包含测试 HTTP 后端和密钥自动生成。[分机部署](docker_zh.md#分机部署)分别说明公网网关与内网客户端的配置。
@@ -191,7 +204,25 @@ mkdir -m 700 client && cd client
 rfrpc -s 192.168.1.3 -m 6000:8080
 ```
 
-首次注册成功后生成 `rfrpc.toml`。下次在原目录直接运行 `rfrpc`。目标为 HTTP 服务时，在允许访问的主机上请求 `http://192.168.1.3:6000/`，将 IP 换成实际网关地址。两端的启动参数 `--workers` 取值 `1`–`64` 或 `auto`，默认 1，放在其他启动参数之前，例如 `rfrpc --workers 2 -c rfrpc.toml`。
+首次注册成功后生成 `rfrpc.toml`。下次在原目录直接运行 `rfrpc`。目标为 HTTP 服务时，在允许访问的主机上请求 `http://192.168.1.3:6000/`，将 IP 换成实际网关地址。
+
+### 工作线程
+
+`--workers` 设置 `rfrpc` 或 `rfrps` 使用的工作线程数。一般无需设置。要手动指定数量，请在启动命令中添加参数，修改后重启对应程序。
+
+```sh
+rfrpc --workers 2 -c rfrpc.toml
+rfrps --workers auto -c rfrps.toml
+```
+
+| 版本 | 默认值 | 可用值 |
+|---|---|---|
+| v0.2.0 发行包 | `1` | `1`–`64`，或 `auto` 按可用 CPU 数选择，最多 64。 |
+| v0.3.0 | `auto` | 默认按可用的逻辑 CPU 数设置。手动填写正整数，超过可用 CPU 数的两倍时会提示并使用上限。无法检测 CPU 数时会警告并使用 `1`。 |
+
+使用单份原生 QUIC 配置、发布至少一条服务且所有服务和访问端都关闭压缩时，建议保留 `auto`。若希望固定线程数，请手动指定数字。重载压缩设置后，重启客户端可重新应用自动选择。
+
+要限制同时进行的压缩和解压任务数，请查看 [`--codec-capacity`](configuration_zh.md#编解码容量)。
 
 ## 映射 TCP 端口
 
@@ -235,7 +266,7 @@ rfrpc st
 
 ### 同时映射 TCP 和 UDP
 
-v0.1.1 用户请使用 [frp 模式](frp_zh.md)。以下示例把网关 TCP 和 UDP 的 6000 端口分别映射到同一台后端的 5000 端口。
+v0.3.0 原生模式允许 TCP 和 UDP 映射使用相同的端口号。以下示例把网关 TCP 和 UDP 的 6000 端口分别映射到同一台后端的 5000 端口。网关需同时放通这两种协议。容器部署请参考 [Docker 端口示例](docker_zh.md#udp-映射)。
 
 ```sh
 rfrpc -s 192.168.1.3 -m 6000:192.168.1.50:5000/tcp -m 6000:192.168.1.50:5000/udp
@@ -265,7 +296,17 @@ rfrps info -j
 rfrps help get connections
 ```
 
-`rfrps conn` 只显示活动连接。查看时短 HTTP 请求可能已经结束。用 `rfrps ev` 查看最近的注册和断开记录。仪表盘默认展示运行概况，自动选择浏览器语言，未匹配时使用英语。沿**客户端 → 端口映射 → 连接**查看活动流量的归属。
+`rfrps conn` 只列出活动连接。短请求可能在查询前就已结束。用 `rfrps ev` 查看最近的注册、撤销和断开事件。
+
+控制台默认跟随浏览器语言，未支持的语言会显示英语。可在右上角切换语言。
+
+| 想查看的内容 | 在控制台中操作 |
+|---|---|
+| 某个端口由谁提供 | 依次打开**客户端 → 端口映射 → 活动连接**。 |
+| 已结束的连接 | 已关闭的连接详情保留 15 分钟，最多保留最近 1,024 条。 |
+| 没有活动连接时的流量 | 打开端口流量页，按协议和端口查询。统计从网关启动时开始，同一端口重新使用后继续累计。直连流量和没有独立入口端口的服务不计入。 |
+| 数据是否已更新 | 仪表盘和运维监控在前台每 5 秒刷新，其他页面请手动刷新。 |
+| 是否有新版 | 点击版本号查看同一主版本的稳定版发布。绿色表示已是最新版，黄色表示有更新，灰色表示暂时无法确认。 |
 
 在内网主机的客户端目录执行 `rfrpc info -j` 或 `rfrpc status`，自定义路径用 `-c FILE` 指定。通过 `rfrpc help map` 查看快捷参数。
 
@@ -280,7 +321,22 @@ rfrpc status --name web --mode=native --config=rfrpc.toml -j
 
 可运行 `rfrpc st -H` 查看[网关路由健康状态](configuration_zh.md#从客户端查看路由健康状态)，或用 `rfrpc st web -H -j` 查询单个服务的 JSON 结果。
 
-运行 `rfrps ts` 查看各客户端的 TLS 和 [TCP 多路复用](configuration_zh.md#tcp-多路复用)状态。`rfrps ts -j` 返回 JSON，`rfrps help ts` 显示筛选参数。
+### 排查连接中断
+
+先执行 `rfrpc st`，再用 `rfrpc info -j` 查看该服务的 `services[].work`。如果只有一条连接中断，请先确认客户端仍在线。
+
+| 计数 | 含义和下一步 |
+|---|---|
+| `completed` | 正常结束。检查 HTTP 请求是否成功时，请看应用的响应码或访问日志。 |
+| `reset` | 访问端或后端重置了连接。检查两端应用是否主动断开。v0.3.0 的 `rfrpc st` 也会显示 `RESET` 列。 |
+| `policy_closed` | 因授权或服务变更而关闭。核对最近的重载操作和端口权限。 |
+| `failed` | 转发失败或超时。若 `backend_errors` 也增加，请先从内网主机检查 `target` 是否可达。 |
+
+启用日志后，按 `flow_id` 查找网关与客户端的对应记录。`reset` 需要两端都使用 v0.3.0，PTCP 还需同步更新访问端和提供端。v0.2.0 不提供该计数。
+
+### 查看连接方式和压缩设置
+
+用 `rfrps ts` 查看每个客户端是否启用 TLS 和 [TCP 多路复用](configuration_zh.md#tcp-多路复用)。v0.3.0 中 `WORK=mixed` 表示同时使用复用和独立连接。运行 `rfrpc info -j` 查看每条服务的 `multiplex`，或用 `rfrps conn -j` 核对当前连接。
 
 当前版本可按映射和活动连接查看[原生压缩策略](configuration_zh.md#压缩)。将 `studio` 换成客户端标识。
 
@@ -290,7 +346,7 @@ rfrps proxy --client studio --comp -j
 rfrps conn --comp -j
 ```
 
-前两条命令按映射显示当前策略，JSON 的 `data.items[].compression` 为 `auto`、`on` 或 `off`。`compression_enabled` 为真表示允许压缩，实际仍可发送原始帧。已有连接在客户端重载后仍沿用建立时的策略，可用 `rfrps conn --comp` 查看。私有连接还可查看 `private_path`、`access_compression` 和 `provider_compression`，直连使用访问端策略，中转时两个客户端各自决定自己到网关一段的策略。
+前两条命令显示各映射当前的 `compression` 值。`compression_enabled` 为真表示允许压缩。重载前建立的连接仍可能使用旧设置，请用 `rfrps conn --comp` 核对。私有连接可根据 `private_path` 查看直连或中转方式，再核对 `access_compression` 和 `provider_compression`。
 
 受限网络下可选用 [WebSocket 与 WSS](configuration_zh.md#websocket-与-wss) 和[自定义 DNS 与环境代理](configuration_zh.md#自定义-dns-与环境代理)。用 `rfrps ts -T wss` 或 `rfrps ts -T websocket` 查询实际会话。客户端 `rfrpc info -j` 显示 `custom_dns`、代理来源 `proxy_source`、代理跳数 `proxy_hops`、配置的源地址 `source_ip` 和拨号超时 `dial_timeout_ms`。源地址为 null 时由系统选择。修改路径后需重启。要恢复 TCP 直连，关闭 `transport.proxy_from_env`，删除代理表和 WebSocket 路径，将两端改为 `protocol = "tcp"` 并重启。
 
@@ -328,8 +384,8 @@ rfrps help get heartbeats
 
 | 命令 | 结果解读 |
 |---|---|
-| `rfrps hb` | 查看各会话的 Ping 和 Pong 次数、最近一次 Pong 及控制消息距今多久、当前读取剩余时间。任何完整控制消息都能结束本次读取，剩余时间不代表网络延迟。 |
-| `rfrps pool -w` | 查看按需申请的工作连接，包括等待中、已分配、后端失败、超时和取消。命中预热连接不会计入等待。运行 `rfrps pool -d` 查看目标数和空闲数。 |
+| `rfrps hb` | 查看心跳次数及上次收到回复的时间。若长时间没有回复，请检查客户端是否在线。剩余超时时间不能用来判断网络延迟。 |
+| `rfrps pool -w` | 查看等待、成功、失败、超时和取消的请求数。若等待或超时持续增加，用 `rfrps pool -d` 检查[预热连接](configuration_zh.md#工作连接)是否够用。 |
 | `rfrps quota` | 查看全网关原生会话数及其上限，以及每个客户端已注册、生效、暂停的映射数和活动连接数。暂停映射仍计入注册数量。SSH 会话不占用原生会话名额。 |
 
 会话计数在重连后重新开始。需要持续采集时，可开启[独立 Prometheus 入口](configuration_zh.md#prometheus-指标)。
@@ -387,7 +443,7 @@ role=rfrps
 sudo useradd --system --user-group --home-dir "/var/lib/$role" --shell /usr/sbin/nologin "$role"
 sudo install -d -o "$role" -g "$role" -m 0700 "/var/lib/$role"
 sudo install -o "$role" -g "$role" -m 0600 "$role.toml" "/var/lib/$role/$role.toml"
-curl -fsSLo rfrp@.service https://raw.githubusercontent.com/HuChengSheng/rfrp/v0.2.0/docs/examples/rfrp@.service
+curl -fsSLo rfrp@.service https://raw.githubusercontent.com/HuChengSheng/rfrp/v0.3.0/docs/examples/rfrp@.service
 # Review the unit and adjust the binary path before installing.
 sudo install -m 0644 rfrp@.service /etc/systemd/system/rfrp@.service
 sudo -u "$role" "/usr/bin/$role" verify -c "/var/lib/$role/$role.toml"
@@ -441,17 +497,22 @@ sudo -u rfrpc /usr/bin/rfrpc status -c /var/lib/rfrpc/rfrpc.toml
 - 保留相对路径结构。另行备份目录外的文件，包括 `--key-file` 保存的绝对路径所指向的密钥、SSH 密钥、外部 Store 和符号链接指向的文件。在新主机上重新配置环境变量和凭据命令。
 - 以运行服务的用户检查文件属主及权限，核对授权范围和已撤销的凭据。把服务指向校验通过的副本，启动后发起一次真实请求。确认成功前请保留原目录。
 
-**已有加密归档。** 请保留当初创建归档的工具和独立备份密钥，升级前先用原工具恢复到新目录。当前构建无法直接读取这类归档。
+**已有加密归档。** v0.2.0 的安装包和镜像已移除独立备份工具。请保留当初创建归档的工具和独立备份密钥，升级前先用原工具恢复到新目录并核对恢复结果。
 
 ## 升级与回退
 
-**从 v0.1.1 升级**　v0.1.1 仍可继续使用 frp 兼容模式（`--mode frp`）。新版原生模式有较大升级，与 v0.1.1 不兼容。请先停止所有 v0.1.1 原生客户端，再在同一维护窗口升级网关和全部客户端。回退时同时恢复两端程序及配套配置。
+**原生模式**　v0.3.0 与 v0.2.0、v0.1.1 的原生协议无法互通。先备份配置、凭据和 Store 数据，排空流量后，在同一维护窗口升级网关、客户端、访问端和嵌入式应用。
 
-**原生压缩配置变更**　请移除网关的 `transport.compression`。如果客户端配置包含 `dynamic_compression` 和 `services.compressible`，请将它们移除。客户端默认策略已改为 `auto`，需要保持不压缩的服务请显式设置 `compression = "off"`。使用旧开发版 Store 时先备份，在受保护的离线副本中移除服务条目的 `compressible` 字段。让客户端配置引用副本并通过校验后再切换。详见[压缩策略与继承规则](configuration_zh.md#压缩)。
+**回退到 v0.2.0**　优先恢复该版本的配置备份。若保留新配置，请先删除 `[[services]]` 里的 `multiplex`、值为 `"auto"` 的 `transport.pool_count` 和启动参数 `--codec-capacity`。需要复用时在客户端的 `[transport]` 中设置 `multiplex = true`。
 
-替换程序前请先[备份配置和凭据](#linux-离线备份)。签发私钥应离线保管。
+**frp 兼容模式**（`--mode frp`）可按端逐一替换，沿用原有 frp 配置格式。使用 OIDC 时请移除 `auth.oidc.insecureSkipVerify = true`，按需[配置信任身份服务的 CA](frp-settings_zh.md#oidc)。支持的版本见[安全维护范围](../SECURITY_zh.md)。
 
-用新程序分别校验配置。先启动网关，再启动客户端。systemd 部署可用 `sudo systemctl restart rfrp@rfrps.service` 或 `sudo systemctl restart rfrp@rfrpc.service`。核对映射注册并发起真实请求。回退原生协议变更时，先停止两端，恢复配套的两端程序和配置，再按同样顺序启动。Docker 部署见[容器维护](docker_zh.md#维护与排查)。
+**从 v0.1.1 迁移原生压缩配置**　请移除网关的 `transport.compression`。如果客户端配置包含 `dynamic_compression` 和 `services.compressible`，请将它们移除。客户端默认策略已改为 `auto`，需要保持不压缩的服务请显式设置 `compression = "off"`。若旧版 Store 包含该字段，先备份，在受保护的离线副本中移除服务条目的 `compressible` 字段。让客户端配置引用副本并通过校验后再切换。详见[压缩策略与继承规则](configuration_zh.md#压缩)。
+
+1. [备份配置和凭据](#linux-离线备份)，包括 Store 文件。离线保管签发私钥。先排空流量，再停止需要更新的程序。
+2. 用新程序执行 `rfrps verify -c rfrps.toml` 和 `rfrpc verify -c rfrpc.toml`。如使用 frp 配置，请指定 `--mode frp` 和实际文件名。
+3. 先启动网关，再启动客户端。使用 systemd 时依次运行 `sudo systemctl restart rfrp@rfrps.service` 和 `sudo systemctl restart rfrp@rfrpc.service`。Docker 部署见[容器维护](docker_zh.md#维护与排查)。
+4. 用 `rfrpc st` 确认映射并发起一次真实请求。若需回退，停止两端，恢复配套的程序和配置，再按相同顺序启动。
 
 ## 常见问题
 

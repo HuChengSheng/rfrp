@@ -1,17 +1,24 @@
 //! Native work frames. Each header is kind:u8, encoded:u32be, plain:u32be.
-//! Each direction ends with its own FIN. Zstd dictionaries end at each block.
+//! FIN closes one direction. RESET terminates a reliable byte stream.
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use portable_atomic::AtomicU64;
 use rfrp_proxy::bandwidth::Limiter;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::Semaphore;
 use zstd::bulk::{Compressor, Decompressor};
 
 pub(crate) mod datagram;
 mod compression;
+mod reset;
+#[cfg(test)]
+mod stream_reset;
+mod tcp;
+pub(crate) use reset::{failure, Failure as RelayFailure, ResetReason, RESET_TIMEOUT};
+pub(crate) use tcp::TcpEndpoint;
+use reset::{Failure, WritePhase};
 pub(crate) use compression::Encoder;
 #[doc(hidden)]
 pub mod budget;
@@ -20,11 +27,61 @@ pub use datagram::DatagramStats;
 const RAW: u8 = 0;
 const ZSTD: u8 = 1;
 const FIN: u8 = 2;
+const RESET: u8 = 3;
 const HEADER_LEN: usize = 9;
 const BLOCK_LIMIT: usize = 64 * 1024;
+const HTTP_READ_BUFFER: usize = 16 * 1024;
 pub(crate) const MIN_COMPRESS: usize = 1024;
-const WORKERS: usize = 4;
-static CODEC_WORKERS: Semaphore = Semaphore::const_new(WORKERS);
+
+// One budget per process, independent of how many mappings or sessions
+// share it. Cache entries are created only when first used.
+struct CodecPool {
+    capacity: usize,
+    permits: Semaphore,
+}
+
+static POOL: OnceLock<CodecPool> = OnceLock::new();
+
+fn worker_count() -> usize {
+    tokio::runtime::Handle::try_current()
+        .map(|handle| handle.metrics().num_workers())
+        .unwrap_or_else(|_| std::thread::available_parallelism().map_or(1, |n| n.get()))
+}
+
+fn capacity_for(workers: usize, requested: Option<i64>) -> usize {
+    match requested {
+        None => workers * 8,
+        Some(value) => value.clamp((workers * 2) as i64, (workers * 16) as i64) as usize,
+    }
+}
+
+impl CodecPool {
+    fn new(capacity: usize) -> Self {
+        Self { capacity, permits: Semaphore::new(capacity) }
+    }
+}
+
+/// Set the process budget once, before launching any standalone sessions.
+pub fn configure(runtime: &tokio::runtime::Runtime, requested: Option<i64>) -> Result<()> {
+    let workers = runtime.metrics().num_workers();
+    let capacity = capacity_for(workers, requested);
+    ensure!(POOL.set(CodecPool::new(capacity)).is_ok(), "the process codec pool is already initialized");
+    if let Some(value) = requested.filter(|&v| v != capacity as i64) {
+        eprintln!("Warning: --codec-capacity requested {value}, using {capacity} (range {}-{} for {workers} Tokio workers). Use --codec-capacity auto to follow the worker count.",
+            workers * 2, workers * 16);
+    }
+    Ok(())
+}
+
+// Embedded hosts and the low-level relay API use their own runtime.
+fn pool() -> &'static CodecPool {
+    POOL.get_or_init(|| CodecPool::new(capacity_for(worker_count(), None)))
+}
+
+/// Effective limit shared by all native sessions in this process.
+pub fn active_capacity() -> usize {
+    pool().capacity
+}
 
 // A slow socket may keep a block in flight, but never a worker, codec or lock.
 // Caches are process-wide and never wait for a block to be returned.
@@ -41,7 +98,7 @@ impl<T> Cache<T> {
 
     fn put(&self, item: T) {
         let mut items = self.0.lock().unwrap();
-        if items.len() < WORKERS {
+        if items.len() < pool().capacity {
             items.push(item);
         }
     }
@@ -87,6 +144,8 @@ pub struct RelayStats {
 /// registry lock in the relay. Individual fields may advance during a query.
 #[derive(Default)]
 pub struct RelayProgress {
+    multiplex: Option<bool>,
+    http_peer: Option<crate::ingress::HttpPeer>,
     compression: Option<Compression>,
     private_direct: AtomicU8,
     sent_plain: AtomicU64,
@@ -105,6 +164,19 @@ impl RelayProgress {
     /// Capture the policy at admission, independently of subsequent reloads.
     pub fn with_compression(compression: Compression) -> Self {
         Self { compression: Some(compression), ..Self::default() }
+    }
+
+    pub(crate) fn with_transport(compression: Compression, multiplex: bool, http_peer: Option<crate::ingress::HttpPeer>) -> Self {
+        Self { multiplex: Some(multiplex), http_peer, ..Self::with_compression(compression) }
+    }
+
+    pub fn multiplex(&self) -> Option<bool> { self.multiplex }
+
+    pub fn shared_http(&self) -> bool { self.http_peer.is_some() }
+
+    /// The current request owns the peer only while it borrows the HTTP work stream.
+    pub fn http_peer(&self) -> Option<std::net::SocketAddr> {
+        *self.http_peer.as_ref()?.lock().unwrap()
     }
 
     pub fn compression(&self) -> Option<Compression> {
@@ -205,7 +277,7 @@ fn decode_block(encoded: &[u8], plain_len: usize) -> Result<Vec<u8>> {
 }
 
 async fn decompress(buf: &mut Vec<u8>, plain_len: usize) -> Result<()> {
-    let permit = CODEC_WORKERS.acquire().await?;
+    let permit = pool().permits.acquire().await?;
     let encoded = std::mem::take(buf);
     *buf = tokio::task::spawn_blocking(move || {
         let _permit = permit;
@@ -216,17 +288,50 @@ async fn decompress(buf: &mut Vec<u8>, plain_len: usize) -> Result<()> {
     Ok(())
 }
 
+// Join only one datagram's header and body. Byte streams pass an empty
+// scratch slice so their futures don't reserve a packet buffer.
+const SMALL_FRAME: usize = HEADER_LEN + 512;
+
+async fn write_frame(
+    wire: &mut (impl AsyncWrite + Unpin),
+    kind: u8,
+    plain: usize,
+    block: &[u8],
+    scratch: &mut [u8],
+) -> std::io::Result<()> {
+    let head = header(kind, block.len(), plain);
+    if let Some(frame) = scratch.get_mut(..HEADER_LEN + block.len()) {
+        frame[..HEADER_LEN].copy_from_slice(&head);
+        frame[HEADER_LEN..].copy_from_slice(block);
+        wire.write_all(frame).await
+    } else {
+        wire.write_all(&head).await?;
+        wire.write_all(block).await
+    }
+}
+
 // A datagram is always a single block, including an empty datagram.
 pub(crate) async fn write_block(
+    wire: &mut (impl AsyncWrite + Unpin),
+    buf: Vec<u8>,
+    n: usize,
+    encoder: &mut Encoder,
+) -> Result<(Vec<u8>, usize)> {
+    write_data(wire, buf, n, encoder, &mut WritePhase::Boundary, &mut []).await
+}
+
+async fn write_data(
     wire: &mut (impl AsyncWrite + Unpin),
     mut buf: Vec<u8>,
     n: usize,
     encoder: &mut Encoder,
+    phase: &mut WritePhase,
+    scratch: &mut [u8],
 ) -> Result<(Vec<u8>, usize)> {
     let mut compressed = None;
     if let Some(attempt) = encoder.next_attempt(n) {
         // Under CPU contention send raw blocks and let the decoder make progress.
-        if let Ok(permit) = CODEC_WORKERS.try_acquire() {
+        if let Ok(permit) = pool().permits.try_acquire() {
             (compressed, buf) = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 Ok::<_, anyhow::Error>((encode_block(&buf[..n])?, buf))
@@ -240,30 +345,36 @@ pub(crate) async fn write_block(
         None => (RAW, &buf[..n]),
     };
     let size = HEADER_LEN + block.len();
-    wire.write_all(&header(kind, block.len(), n)).await?;
-    wire.write_all(block).await?;
+    *phase = WritePhase::Writing;
+    write_frame(wire, kind, n, block, scratch).await?;
     if let Some(output) = compressed {
         recycle(output);
     }
     wire.flush().await?;
+    *phase = WritePhase::Boundary;
     Ok((buf, size))
 }
 
-async fn encode_stream(
+async fn encode_stream<const BUFFER: usize>(
     mut local: impl AsyncRead + Unpin,
     mut wire: impl AsyncWrite + Unpin,
     compression: Compression,
     progress: Option<Direction<'_>>,
     limit: Option<&Limiter>,
+    phase: &mut WritePhase,
 ) -> Result<(u64, u64)> {
-    let mut buf = vec![0; limit.map_or(BLOCK_LIMIT, Limiter::quantum)];
+    // Keep the send buffer fixed for the stream. A rate limit can reduce
+    // its size without changing the maximum frame accepted from the peer.
+    let mut buf = vec![0; limit.map_or(BUFFER, |bucket| BUFFER.min(bucket.quantum()))];
     let mut encoder = Encoder::new(compression);
     let (mut plain, mut framed) = (0, 0);
     loop {
-        let n = local.read(&mut buf).await?;
+        let n = local.read(&mut buf).await.map_err(reset::local)?;
         if n == 0 {
-            wire.write_all(&header(FIN, 0, 0)).await?;
-            wire.flush().await?;
+            *phase = WritePhase::Writing;
+            wire.write_all(&header(FIN, 0, 0)).await.context(Failure::Tunnel)?;
+            wire.flush().await.context(Failure::Tunnel)?;
+            *phase = WritePhase::Finished;
             framed += HEADER_LEN as u64;
             if let Some(p) = progress {
                 p.framed.store(framed, Ordering::Relaxed);
@@ -273,7 +384,7 @@ async fn encode_stream(
 
         if let Some(bucket) = limit { bucket.acquire(n).await; }
         let size;
-        (buf, size) = write_block(&mut wire, buf, n, &mut encoder).await?;
+        (buf, size) = write_data(&mut wire, buf, n, &mut encoder, phase, &mut []).await.context(Failure::Tunnel)?;
         plain += n as u64;
         framed += size as u64;
         if let Some(p) = progress {
@@ -304,21 +415,53 @@ fn frame_lengths(
     Ok(Some((encoded_len, plain_len)))
 }
 
-// Read and validate the frame before deciding whether it needs decoding.
+enum Frame {
+    Data(u8, usize),
+    Fin,
+    Reset(ResetReason),
+}
+
+// Read the whole header in one call on the fast path. EOF between frames
+// and an interrupted header are distinct from an explicit remote reset.
+pub(crate) async fn before_backend(first: u8, wire: &mut (impl AsyncRead + Unpin)) -> Result<u8> {
+    if first != RESET {
+        ensure!(matches!(first, RAW | ZSTD | FIN), Failure::InvalidFrame);
+        return Ok(first);
+    }
+    let mut rest = [0; HEADER_LEN];
+    wire.read_exact(&mut rest).await.context(Failure::Truncated)?;
+    ensure!(rest[..HEADER_LEN-1] == header(RESET, 1, 1)[1..], Failure::InvalidFrame);
+    let reason = ResetReason::try_from(rest[HEADER_LEN-1]).context(Failure::InvalidFrame)?;
+    Err(anyhow::Error::msg(Failure::Remote(reason)))
+}
+
 async fn read_frame(
     wire: &mut (impl AsyncRead + Unpin),
     buf: &mut Vec<u8>,
     compress: bool,
     sizes: std::ops::RangeInclusive<usize>,
-) -> Result<Option<(u8, usize)>> {
+) -> Result<Frame> {
     let mut bytes = [0; HEADER_LEN];
-    wire.read_exact(&mut bytes).await.context("expected work frame or FIN")?;
-    let Some((encoded_len,plain_len)) = frame_lengths(&bytes, compress, sizes)? else {
-        return Ok(None);
+    let n = wire.read(&mut bytes).await.context(Failure::Interrupted)?;
+    if n == 0 {
+        return Err(anyhow::Error::msg(Failure::Interrupted));
+    }
+    if n < HEADER_LEN {
+        wire.read_exact(&mut bytes[n..]).await.context(Failure::Truncated)?;
+    }
+    if bytes[0] == RESET {
+        if bytes != header(RESET, 1, 1) {
+            return Err(anyhow::Error::msg(Failure::InvalidFrame));
+        }
+        let reason = wire.read_u8().await.context(Failure::Truncated)?;
+        return Ok(Frame::Reset(reason.try_into().context(Failure::InvalidFrame)?));
+    }
+    let Some((encoded_len,plain_len)) = frame_lengths(&bytes, compress, sizes).context(Failure::InvalidFrame)? else {
+        return Ok(Frame::Fin);
     };
     buf.resize(encoded_len, 0);
-    wire.read_exact(buf).await?;
-    Ok(Some((bytes[0], plain_len)))
+    wire.read_exact(buf).await.context(Failure::Truncated)?;
+    Ok(Frame::Data(bytes[0], plain_len))
 }
 
 pub(crate) async fn read_block(
@@ -327,8 +470,10 @@ pub(crate) async fn read_block(
     compress: bool,
     sizes: std::ops::RangeInclusive<usize>,
 ) -> Result<Option<usize>> {
-    let Some((kind, plain_len)) = read_frame(wire, buf, compress, sizes).await? else {
-        return Ok(None);
+    let (kind, plain_len) = match read_frame(wire, buf, compress, sizes).await? {
+        Frame::Data(kind, len) => (kind, len),
+        Frame::Fin => return Ok(None),
+        Frame::Reset(_) => bail!("unexpected RESET on packet channel"),
     };
     let encoded_len = buf.len();
     if kind == ZSTD {
@@ -364,17 +509,28 @@ pub(crate) async fn forward_frames(
             (Compression::Auto, Compression::On));
         let mut encoder = Encoder::new(output);
         let mut buf = Vec::new();
+        let mut scratch = if udp { vec![0; SMALL_FRAME] } else { Vec::new() };
         loop {
-            let Some((kind, logical)) = read_frame(&mut from, &mut buf, input.enabled(), sizes.clone()).await? else {
-                to.write_all(&header(FIN, 0, 0)).await?;
-                to.flush().await?;
-                progress.framed.fetch_add(HEADER_LEN as u64, Ordering::Relaxed);
-                return Ok(());
+            let (kind, logical) = match read_frame(&mut from, &mut buf, input.enabled(), sizes.clone()).await? {
+                Frame::Data(kind, len) => (kind, len),
+                Frame::Fin => {
+                    to.write_all(&header(FIN, 0, 0)).await?;
+                    to.flush().await?;
+                    progress.framed.fetch_add(HEADER_LEN as u64, Ordering::Relaxed);
+                    return Ok(());
+                }
+                Frame::Reset(reason) => {
+                    ensure!(!udp, "unexpected RESET on datagram relay");
+                    reason.send(&mut to).await?;
+                    progress.framed.fetch_add(reset::SIZE as u64, Ordering::Relaxed);
+                    return Err(anyhow::Error::msg(Failure::Remote(reason)));
+                }
             };
             let received = HEADER_LEN + buf.len();
             let written;
             if kind == RAW && try_raw {
-                (buf, written) = write_block(&mut to, buf, logical, &mut encoder).await?;
+                (buf, written) = write_data(&mut to, buf, logical, &mut encoder,
+                    &mut WritePhase::Boundary, &mut scratch).await?;
             } else {
                 let mut tag = kind;
                 if kind == ZSTD && !output.enabled() {
@@ -383,8 +539,7 @@ pub(crate) async fn forward_frames(
                 } else if kind == ZSTD && output == Compression::Auto {
                     encoder.reset();
                 }
-                to.write_all(&header(tag, buf.len(), logical)).await?;
-                to.write_all(&buf).await?;
+                write_frame(&mut to, tag, logical, &buf, &mut scratch).await?;
                 to.flush().await?;
                 written = HEADER_LEN + buf.len();
             }
@@ -417,24 +572,39 @@ async fn decode_stream(
     let (mut plain, mut framed) = (0, 0);
     let mut buf = Vec::new();
     loop {
-        let Some(size) = read_block(&mut wire, &mut buf, compress, 1..=BLOCK_LIMIT).await? else {
-            local.shutdown().await?;
-            framed += HEADER_LEN as u64;
-            if let Some(p) = progress {
-                p.framed.store(framed, Ordering::Relaxed);
+        let size = match read_frame(&mut wire, &mut buf, compress, 1..=BLOCK_LIMIT).await? {
+            Frame::Data(kind, len) => {
+                let size = HEADER_LEN + buf.len();
+                if kind == ZSTD {
+                    decompress(&mut buf, len).await.context(Failure::InvalidFrame)?;
+                }
+                size
             }
-            return Ok((plain, framed));
+            Frame::Fin => {
+                local.shutdown().await.map_err(reset::local)?;
+                framed += HEADER_LEN as u64;
+                if let Some(p) = progress {
+                    p.framed.store(framed, Ordering::Relaxed);
+                }
+                return Ok((plain, framed));
+            }
+            Frame::Reset(reason) => {
+                if let Some(p) = progress {
+                    p.framed.store(framed + reset::SIZE as u64, Ordering::Relaxed);
+                }
+                return Err(anyhow::Error::msg(Failure::Remote(reason)));
+            }
         };
         if let Some(bucket) = limit {
             // A compressed or very large block must not bypass the local cap.
             for chunk in buf.chunks(bucket.quantum()) {
                 bucket.acquire(chunk.len()).await;
-                local.write_all(chunk).await?;
+                local.write_all(chunk).await.map_err(reset::local)?;
                 plain += chunk.len() as u64;
                 if let Some(p) = progress { p.plain.store(plain, Ordering::Relaxed); }
             }
         } else {
-            local.write_all(&buf).await?;
+            local.write_all(&buf).await.map_err(reset::local)?;
             plain += buf.len() as u64;
         }
         framed += size as u64;
@@ -486,30 +656,105 @@ pub(crate) async fn raw_provider(
     // and encoded replies as downloads, including FIN in each frame total.
     let (read, write) = tokio::io::split(provider);
     let (input, output) = tokio::io::split(visitor);
+    let mut phase = WritePhase::Boundary;
     tokio::try_join!(
-        encode_stream(read, output, compression, Some(progress.inbound()), None),
+        encode_stream::<BLOCK_LIMIT>(read, output, compression, Some(progress.inbound()), None, &mut phase),
         decode_stream(input, write, compression.enabled(), Some(progress.outbound()), None),
     )?;
     Ok(())
 }
 
-pub(crate) async fn transfer<L, W>(
-    local: L,
-    wire: W,
+pub(crate) async fn transfer(
+    local: impl AsyncRead + AsyncWrite + Unpin,
+    wire: impl AsyncRead + AsyncWrite + Unpin,
     compression: Compression,
     progress: Option<&RelayProgress>,
     limit: Option<&Limiter>,
-) -> Result<RelayStats>
-where
-    L: AsyncRead + AsyncWrite + Unpin,
-    W: AsyncRead + AsyncWrite + Unpin,
-{
+) -> Result<RelayStats> {
+    transfer_stream::<BLOCK_LIMIT>(local, wire, compression, progress, limit, None).await
+}
+
+pub(crate) async fn transfer_http(
+    local: impl AsyncRead + AsyncWrite + Unpin,
+    wire: impl AsyncRead + AsyncWrite + Unpin,
+    compression: Compression,
+    progress: Option<&RelayProgress>,
+    limit: Option<&Limiter>,
+) -> Result<RelayStats> {
+    transfer_stream::<HTTP_READ_BUFFER>(local, wire, compression, progress, limit, None).await
+}
+
+async fn transfer_stream<const BUFFER: usize>(
+    local: impl AsyncRead + AsyncWrite + Unpin,
+    wire: impl AsyncRead + AsyncWrite + Unpin,
+    compression: Compression,
+    progress: Option<&RelayProgress>,
+    limit: Option<&Limiter>,
+    stop: Option<&mut tokio::sync::watch::Receiver<()>>,
+) -> Result<RelayStats> {
     let (local_read, local_write) = tokio::io::split(local);
-    let (wire_read, wire_write) = tokio::io::split(wire);
-    let ((sent_plain, sent_framed), (received_plain, received_framed)) = tokio::try_join!(
-        encode_stream(local_read, wire_write, compression, progress.map(RelayProgress::outbound), limit),
-        decode_stream(wire_read, local_write, compression.enabled(), progress.map(RelayProgress::inbound), limit),
-    )?;
+    let (mut wire_read, mut wire_write) = tokio::io::split(wire);
+    let mut phase = WritePhase::Boundary;
+    let relay = async {
+        let send = encode_stream::<BUFFER>(local_read, &mut wire_write, compression,
+            progress.map(RelayProgress::outbound), limit, &mut phase);
+        let receive = decode_stream(&mut wire_read, local_write, compression.enabled(),
+            progress.map(RelayProgress::inbound), limit);
+        tokio::pin!(send);
+        let received = {
+            tokio::pin!(receive);
+            tokio::select! {
+                sent = &mut send => return Ok::<_, anyhow::Error>((sent?, receive.await?)),
+                received = &mut receive => received?,
+            }
+        };
+        // FIN only ends application data in one direction. A native sender
+        // retains the work transport for the reverse flow. If it disappears
+        // while the local peer is silent, release this flow immediately.
+        let mut extra = [0];
+        let sent = tokio::select! {
+            biased;
+            sent = &mut send => sent?,
+            tail = wire_read.read(&mut extra) => {
+                return Err(anyhow::Error::msg(match tail {
+                    Ok(1..) => Failure::InvalidFrame,
+                    _ => Failure::Interrupted,
+                }));
+            }
+        };
+        Ok((sent, received))
+    };
+    let result = match stop {
+        Some(stop) => tokio::select! {
+            biased;
+            _ = stop.changed() => Err(anyhow::Error::msg(Failure::Local(ResetReason::Cancelled))),
+            result = relay => result,
+        },
+        None => relay.await,
+    };
+    let ((sent_plain, sent_framed), (received_plain, received_framed)) = match result {
+        Ok(totals) => totals,
+        Err(err) => {
+            let Some(Failure::Local(reason)) = failure(&err) else { return Err(err) };
+            if reason == ResetReason::Cancelled {
+                // Revocation must not wait for a write or retry partial data.
+                use futures::FutureExt;
+                if phase == WritePhase::Boundary && matches!(reason.send(&mut wire_write).now_or_never(), Some(Ok(()))) {
+                    if let Some(p) = progress { p.sent_framed.fetch_add(reset::SIZE as u64, Ordering::Relaxed); }
+                    return Err(err);
+                }
+                return Err(anyhow::Error::msg(Failure::PolicyAbort));
+            }
+            if phase != WritePhase::Boundary {
+                return Err(err.context(Failure::ResetSend));
+            }
+            reason.send(&mut wire_write).await?;
+            if let Some(p) = progress {
+                p.sent_framed.fetch_add(reset::SIZE as u64, Ordering::Relaxed);
+            }
+            return Err(err);
+        }
+    };
     Ok(RelayStats {
         sent_plain,
         sent_framed,
@@ -522,6 +767,96 @@ where
 mod tests {
     use super::*;
     use tokio::io::duplex;
+
+    #[derive(Default)]
+    struct FrameWriter {
+        bytes: Vec<u8>,
+        writes: usize,
+        flushes: usize,
+        fail_at: Option<usize>,
+        fail_flush: bool,
+    }
+
+    impl AsyncWrite for FrameWriter {
+        fn poll_write(mut self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>, bytes: &[u8])
+            -> std::task::Poll<std::io::Result<usize>> {
+            let room = self.fail_at.unwrap_or(usize::MAX) - self.bytes.len();
+            if room == 0 {
+                return std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()));
+            }
+            let n = room.min(bytes.len());
+            self.bytes.extend_from_slice(&bytes[..n]);
+            self.writes += 1;
+            std::task::Poll::Ready(Ok(n))
+        }
+
+        fn poll_flush(mut self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>)
+            -> std::task::Poll<std::io::Result<()>> {
+            self.flushes += 1;
+            if self.fail_flush {
+                return std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()));
+            }
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>)
+            -> std::task::Poll<std::io::Result<()>> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn small_packet_write_preserves_header_payload_and_boundary() -> Result<()> {
+        let mut scratch = [0; SMALL_FRAME];
+        for len in [0, 1, 511, 512, 513, 1023, 1024, 1200, datagram::MAX_PAYLOAD] {
+            let mut writer = FrameWriter::default();
+            let mut phase = WritePhase::Boundary;
+            let (buf, size) = write_data(&mut writer, vec![17; len], len,
+                &mut Encoder::new(Compression::Off), &mut phase, &mut scratch).await?;
+            assert_eq!(writer.bytes[..HEADER_LEN], header(RAW, len, len));
+            assert_eq!(writer.bytes[HEADER_LEN..], buf);
+            assert_eq!(size, HEADER_LEN + len);
+            assert_eq!(writer.writes, if len <= 512 { 1 } else { 2 });
+            assert_eq!(writer.flushes, 1);
+            assert!(phase == WritePhase::Boundary);
+        }
+        let mut writer = FrameWriter::default();
+        write_frame(&mut writer, ZSTD, 2048, &[9; 70], &mut scratch).await?;
+        assert_eq!(writer.writes, 1);
+        assert_eq!(writer.bytes[..HEADER_LEN], header(ZSTD, 70, 2048));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_packet_never_restarts_or_completes_a_partial_frame() {
+        for limit in [Some(3), Some(15), None] {
+            let mut writer = FrameWriter { fail_at: limit, fail_flush: limit.is_none(), ..Default::default() };
+            let mut phase = WritePhase::Boundary;
+            assert!(write_data(&mut writer, vec![7; 64], 64, &mut Encoder::new(Compression::Off),
+                &mut phase, &mut [0; SMALL_FRAME]).await.is_err());
+            assert!(phase == WritePhase::Writing);
+            assert_eq!(writer.bytes.len(), limit.unwrap_or(HEADER_LEN + 64));
+            assert_eq!(writer.writes, 1);
+            assert_eq!(writer.flushes, usize::from(limit.is_none()));
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_backpressured_packet_keeps_the_partial_prefix() -> Result<()> {
+        let (mut tx, mut rx) = duplex(4);
+        let mut phase = WritePhase::Boundary;
+        let mut encoder = Encoder::new(Compression::Off);
+        let mut scratch = [0; SMALL_FRAME];
+        let mut prefix = [0; 4];
+        tokio::select! {
+            result = write_data(&mut tx, vec![0; 128], 128, &mut encoder, &mut phase, &mut scratch) =>
+                panic!("packet escaped backpressure: {result:?}"),
+            read = rx.read_exact(&mut prefix) => { read?; }
+        }
+        assert_eq!(prefix, header(RAW, 128, 128)[..4]);
+        assert!(phase == WritePhase::Writing);
+        Ok(())
+    }
 
     #[test]
     fn progress_tracks_admission_policy_and_path_independently() {
@@ -671,6 +1006,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http_reads_stay_at_16_kib_or_below_the_rate_limit() -> Result<()> {
+        let limit = Limiter::new(1024 * 1024).unwrap();
+        let low = Limiter::new(4096).unwrap();
+        for (budget, chunk) in [
+            (None, 16 * 1024),
+            (Some(&limit), limit.quantum()),
+            (Some(&low), low.quantum()),
+        ] {
+            let input = vec![42; 5 * chunk + 1];
+            let mut encoded = Vec::new();
+            let totals = encode_stream::<HTTP_READ_BUFFER>(&input[..], &mut encoded, Compression::Off, None, budget, &mut WritePhase::Boundary).await?;
+            let mut wire = &encoded[..];
+            let mut block = Vec::new();
+            for n in [chunk, chunk, chunk, chunk, chunk, 1] {
+                assert_eq!(read_block(&mut wire, &mut block, false, 1..=chunk).await?, Some(n + HEADER_LEN));
+                assert_eq!(block, vec![42; n]);
+            }
+            assert_eq!(read_block(&mut wire, &mut block, false, 1..=chunk).await?, None);
+            assert!(wire.is_empty());
+            assert_eq!(totals, (input.len() as u64, encoded.len() as u64));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn http_accepts_full_size_frames_from_a_tcp_peer() -> Result<()> {
+        let (mut http, http_local) = duplex(BLOCK_LIMIT * 2);
+        let (mut tcp, tcp_local) = duplex(BLOCK_LIMIT * 2);
+        let (left, right) = duplex(4096);
+        let http_task = tokio::spawn(transfer_http(http_local, left, Compression::Off, None, None));
+        let tcp_task = tokio::spawn(transfer(tcp_local, right, Compression::Off, None, None));
+        let data: Vec<_> = (0..BLOCK_LIMIT).map(|i| (i / 256) as u8).collect();
+        tcp.write_all(&data).await?;
+        tcp.shutdown().await?;
+        let mut received = Vec::new();
+        http.read_to_end(&mut received).await?;
+        assert_eq!(received, data);
+        http.write_all(&data).await?;
+        http.shutdown().await?;
+        received.clear();
+        tcp.read_to_end(&mut received).await?;
+        assert_eq!(received, data);
+        let stats = http_task.await??;
+        let peer = tcp_task.await??;
+        assert_eq!(stats.received_framed, (BLOCK_LIMIT + 2 * HEADER_LEN) as u64);
+        assert_eq!(stats.sent_framed, (BLOCK_LIMIT + 5 * HEADER_LEN) as u64);
+        assert_eq!(stats.sent_framed, peer.received_framed);
+        assert_eq!(stats.received_framed, peer.sent_framed);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn request_half_close_allows_response_and_compression() {
         for compress in [true, false] {
             let (mut client, local_a) = duplex(3 * BLOCK_LIMIT);
@@ -732,12 +1119,26 @@ mod tests {
     }
 
     #[test]
-    fn cache_retains_at_most_one_item_per_worker() {
+    fn codec_capacity_follows_actual_workers_and_clamps_only_manual_values() {
+        for n in [1, 2, 4, 96] {
+            assert_eq!(capacity_for(n, None), n * 8);
+            for value in [i64::MIN, -1, 0, 1, (n * 2) as i64] {
+                assert_eq!(capacity_for(n, Some(value)), n * 2);
+            }
+            assert_eq!(capacity_for(n, Some((n * 3) as i64)), n * 3);
+            assert_eq!(capacity_for(n, Some((n * 16) as i64)), n * 16);
+            assert_eq!(capacity_for(n, Some(i64::MAX)), n * 16);
+        }
+    }
+
+    #[test]
+    fn cache_retains_at_most_the_process_capacity() {
         let cache = Cache::new();
-        for item in 0..WORKERS * 3 {
+        let capacity = pool().capacity;
+        for item in 0..capacity * 3 {
             cache.put(item);
         }
-        assert_eq!(std::iter::from_fn(|| cache.take()).count(), WORKERS);
+        assert_eq!(std::iter::from_fn(|| cache.take()).count(), capacity);
     }
 
     #[test]

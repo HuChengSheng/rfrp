@@ -161,6 +161,8 @@ pub(crate) fn reason(message: &str) -> String {
                 Some("proxies" | "serverAddr" | "bindPort" | "serverPort" | "visitors")
             ) {
                 "use --mode frp -c FILE for an frp configuration"
+            } else if name == Some("codec_capacity") && prefix == "unknown field" {
+                "remove codec_capacity from the file. Use --codec-capacity N at startup or omit it for auto"
             } else if prefix == "duplicate field" {
                 "keep one value per table"
             } else {

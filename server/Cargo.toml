@@ -1,6 +1,6 @@
 [package]
 name = "rfrps"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license.workspace = true
 publish = false
@@ -20,12 +20,12 @@ toml_edit = "0.22"
 gateway-core.workspace = true
 clap = { version = "4", optional = true, default-features = false, features = ["std", "help", "usage", "error-context"] }
 rfrp-management = { workspace = true, optional = true }
-russh = { version = "=0.66.1", default-features = false, features = ["ring", "cipher-aes-gcm", "key-rsa", "key-ecdsa"] }
+russh.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 frp-auth.workspace = true
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 base64 = "0.22"
-chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+jiff.workspace = true
 rfrp-proxy.workspace = true
 sha2 = "0.10"
 subtle = "2"
@@ -34,7 +34,7 @@ hyper = { version = "1", features = ["http1", "http2", "client", "server"] }
 h2 = "0.4.21"
 httpdate = "1"
 hyper-util = { version = "0.1", features = ["tokio"] }
-lru = "0.7.8"
+lru = "0.19.2"
 http-body-util = "0.1"
 httparse = "1"
 rfrp-native.workspace = true

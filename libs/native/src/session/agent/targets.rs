@@ -136,6 +136,7 @@ impl TargetReloader {
         let revision = old.revision;
         let previous_default = old.default_compression;
         let previous_pool = old.pool_count;
+        let prior_auto = old.auto_pool;
         let previous_access = old.access.clone();
         let editing = edit.is_some();
         let (permit, mut targets, changes, mac, registration, removed, details, publication) = tokio::task::spawn_blocking(move || {
@@ -152,18 +153,32 @@ impl TargetReloader {
                 }
                 None => old.store.clone(),
             };
-            let (default_compression, pool_count, next, entries) = inner.config.target_changes(&inner.file, &inner.canonical, &old.routes, store.as_deref())
+            let (default_compression, pool_count, auto_pool, next, entries) = inner.config.target_changes(&inner.file, &inner.canonical, &old.routes, store.as_deref())
                 .map_err(|error| crate::config::reload_error(error, editing))?;
             // Services and access travel separately on reload but must still
             // fit in a single login after a disconnect. Check before staging.
-            let offers: Vec<_> = next.iter().map(|s| super::offer(s, default_compression)).collect();
-            super::check_login_size(&super::login(&inner.config, &offers, default_compression, &entries, pool_count))?;
+            let mux = inner.config.transport.multiplex();
+            let offers: Vec<_> = next.iter().map(|s| super::offer(s, default_compression, mux)).collect();
+            let prior_offers = old.offers(mux);
+            if inner.status.has_tunnel() == Some(false)
+                && (offers.iter().any(|s| s.work_policy().mode.multiplexed()) || (mux && !entries.is_empty()))
+            {
+                anyhow::bail!("services.multiplex requires a new control tunnel. Restart rfrpc to enable multiplexing");
+            }
+            if !offers.is_empty() && !prior_offers.is_empty() && previous_pool > 0 && pool_count > 0
+                && super::Offer::standby_mode(&prior_offers, mux) != super::Offer::standby_mode(&offers, mux) {
+                anyhow::bail!("services.multiplex changes the standby connection type. Restart rfrpc or first set transport.pool_count = 0");
+            }
+            let pool_changed = previous_pool != pool_count || prior_auto != auto_pool;
+            ensure!(!pool_changed || inner.config.dynamic_pool,
+                "transport.pool_count would change. Set an explicit unchanged pool_count or restart rfrpc with dynamic_pool = true");
+            super::check_login_size(&super::login(&inner.config, &offers, default_compression, &entries, pool_count, auto_pool))?;
             let mut publication = None;
             if let (true, Some(before), Some(after)) = (editing, &old.store, &mut store) {
                 let base = old.routes.len() - before.service_count();
                 let access_base = old.access.len() - before.access_count();
                 // Never apply pending main-file edits as a side effect of a Store write.
-                ensure!(default_compression == previous_default && pool_count == previous_pool
+                ensure!(default_compression == previous_default && !pool_changed
                     && base == next.len() - after.service_count()
                     && old.routes[..base].iter().zip(&next).all(|(a,b)| Arc::ptr_eq(a,b))
                     && access_base == entries.len() - after.access_count()
@@ -181,6 +196,7 @@ impl TargetReloader {
             mac.update(&encoded);
             mac.update(&revision.to_be_bytes());
             mac.update(&(pool_count as u64).to_be_bytes());
+            mac.update(&[u8::from(auto_pool)]);
             // Protect even a default masked by overrides or an empty list.
             mac.update(&serde_json::to_vec(&default_compression)?);
             let mut changes = Vec::new();
@@ -188,10 +204,11 @@ impl TargetReloader {
             let mut added = Vec::new();
             let mut plugins = Vec::new();
             let mut compression = Vec::new();
+            let mut modes = Vec::new();
             let mut per_request = Vec::new();
             let removed: Vec<_> = old.routes.iter().filter(|a| !next.iter().any(|b| a.name == b.name))
                 .map(|a| a.name.clone()).collect();
-            let mut registration = old.routes.len() != next.len() || previous_pool != pool_count;
+            let mut registration = old.routes.len() != next.len() || pool_changed;
             for (i, service) in next.iter().enumerate() {
                 let existing = old.routes.iter().find(|a| a.name == service.name);
                 let prior = existing.and_then(|a| a.port);
@@ -214,16 +231,21 @@ impl TargetReloader {
                         ports.push(json!({"name": service.name, "from":prior, "to":service.port}));
                     }
                 }
-                let offer = super::offer(service, default_compression);
+                let offer = &offers[i];
+                if let Some(old) = existing.filter(|a| a.multiplex != service.multiplex) {
+                    modes.push(json!({"name":service.name, "from":old.multiplex.unwrap_or(mux),
+                        "to":service.multiplex.unwrap_or(mux), "inherited":service.multiplex.is_none()}));
+                }
+                mac.update(&[u8::from(service.multiplex.is_some())]);
                 let inherited_change = service.compression.is_none() && previous_default != default_compression;
                 if let Some(a) = existing.filter(|a| inherited_change || !a.same_compression(service)) {
-                    let old_offer = super::offer(a, previous_default);
+                    let old_offer = super::offer(a, previous_default, mux);
                     compression.push(json!({
                         "name":service.name, "from":old_offer.policy(), "to":offer.policy(),
                         "inherited":service.compression.is_none(),
                     }));
                 }
-                let wire = serde_json::to_vec(&offer)?;
+                let wire = serde_json::to_vec(offer)?;
                 // Distinguish an explicit policy from an equal inherited one.
                 mac.update(&[u8::from(service.compression.is_some())]);
                 mac.update(&(wire.len() as u64).to_be_bytes());
@@ -233,7 +255,7 @@ impl TargetReloader {
                 mac.update(&service.bandwidth_bytes().unwrap_or(0).to_be_bytes());
                 mac.update(&(service.target.len() as u64).to_be_bytes());
                 mac.update(service.target.as_bytes());
-                registration |= old.routes.get(i).is_none_or(|a| super::offer(a, previous_default) != offer);
+                registration |= prior_offers.get(i) != Some(offer);
                 if existing.is_some_and(|a| inherited_change || !Arc::ptr_eq(a, service)) {
                     changes.push(service.name.clone());
                 }
@@ -241,17 +263,17 @@ impl TargetReloader {
             for a in old.routes.iter().filter(|a| !a.kind.private() && removed.contains(&a.name)) {
                 ports.push(json!({"name":a.name, "from":a.port, "to":null}));
             }
-            let targets = Targets { store, revision, default_compression, pool_count, routes: Arc::new(next), access };
+            let targets = Targets { store, revision, default_compression, pool_count, auto_pool, routes: Arc::new(next), access };
             Ok::<_, anyhow::Error>((permit, targets, changes, mac, registration, removed,
-                                    (added, ports, plugins, per_request, compression), publication))
+                                    (added, ports, plugins, per_request, compression, modes), publication))
         }).await.context("target reload worker stopped")??;
-        let (added, ports, plugins, per_request, compression) = details;
+        let (added, ports, plugins, per_request, compression, modes) = details;
         let default_changed = previous_default != targets.default_compression;
         let access_changed = !Arc::ptr_eq(&previous_access, &targets.access);
         let mut result = json!({"schema_version":1, "mode":"native", "revision":revision, "added": added,
                                 "dry_run":dry_run, "changed":changes, "removed":removed,
                                 "gateway_update":registration || access_changed, "ports":ports, "plugins":plugins,
-                                "per_request":per_request, "compression_changes":compression});
+                                "per_request":per_request, "multiplex_changes":modes, "compression_changes":compression});
         if access_changed {
             result["access_changes"] = super::access::diff(&previous_access, &targets.access);
         }
@@ -259,6 +281,10 @@ impl TargetReloader {
             result["default_compression_change"] = json!({
                 "from":previous_default, "to":targets.default_compression,
             });
+        }
+        if prior_auto != targets.auto_pool {
+            result["pool_mode_change"] = json!({"from":if prior_auto {"auto"} else {"fixed"},
+                "to":if targets.auto_pool {"auto"} else {"fixed"}});
         }
         if previous_pool != targets.pool_count {
             result["pool_count_change"] = json!({"from":previous_pool, "to":targets.pool_count});

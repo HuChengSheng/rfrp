@@ -1,6 +1,6 @@
 use super::{reply, resources, Reply};
 use crate::admin::{web::{Filters, Page, View}, State};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use hyper::{body::Bytes, header::{self, HeaderValue}, StatusCode, Uri};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::Value;
@@ -28,8 +28,8 @@ fn traffic(row: &Value) -> String {
     }
 }
 fn time(timestamp: &Value) -> String {
-    timestamp.as_i64().and_then(|s| DateTime::<Utc>::from_timestamp(s, 0))
-        .map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_else(|| "—".into())
+    timestamp.as_i64().and_then(|s| Timestamp::from_second(s).ok())
+        .map(|t| t.strftime("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_else(|| "—".into())
 }
 fn client_query(client: &str) -> String {
     format!("client={}", utf8_percent_encode(client, NON_ALPHANUMERIC))

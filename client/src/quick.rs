@@ -124,7 +124,7 @@ pub(super) fn store_mapping(name: &str, raw: &str) -> Result<rfrp_native::config
         name:name.into(),
         protocol:if protocol=="udp" {ServiceKind::Udp} else {ServiceKind::Tcp},
         port:Some(remote.parse().context("expected gateway port 0..65535")?),
-        target:endpoint(ip,port(local)?)?,compression:None,direct:false,
+        target:endpoint(ip,port(local)?)?,compression:None,multiplex:None,direct:false,
     })
 }
 

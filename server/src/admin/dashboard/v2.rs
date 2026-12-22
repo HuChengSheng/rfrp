@@ -1,5 +1,5 @@
 use super::{client_order, text, today, ProxySnapshot, ProxyType, State};
-use chrono::{Days, Local};
+use jiff::{civil::Date, ToSpan, ZonedDateTime};
 use hyper::StatusCode;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -218,9 +218,9 @@ fn proxies(state: &State, q: &Query) -> ApiResult {
     Ok(page.render(total, rows.iter().map(ProxySnapshot::v2_view)))
 }
 
-fn traffic(name: &str, date: chrono::NaiveDate, buckets: [[u64;2];7]) -> Value {
+fn traffic(name: &str, date: Date, buckets: [[u64;2];7]) -> Value {
     let history: Vec<_> = (0..7).rev().map(|age| {
-        let d = date - Days::new(age);
+        let d = date - age.days();
         let [incoming,outgoing] = buckets[age as usize];
         json!({"date":d.to_string(),"trafficIn":incoming,"trafficOut":outgoing})
     }).collect();
@@ -246,8 +246,8 @@ pub(crate) fn read(state: &State, raw: &str, q: &Query, config: &Value) -> ApiRe
             let h = r.dashboard.as_ref().expect("enabled dashboard");
             let p = h.proxies.get(name.as_ref()).ok_or_else(|| (StatusCode::NOT_FOUND,"no proxy info found".into()))?;
             if segments.len() == 3 {
-                let date = Local::now().date_naive();
-                let buckets = p.traffic.window(i64::from(chrono::Datelike::num_days_from_ce(&date)));
+                let date = ZonedDateTime::now().date();
+                let buckets = p.traffic.window(super::day_number(date));
                 drop(r);
                 return Ok(traffic(&name,date,buckets));
             }

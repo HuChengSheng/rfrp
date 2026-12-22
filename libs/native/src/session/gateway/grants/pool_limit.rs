@@ -127,8 +127,9 @@ impl GrantReloader {
                 mac.update(entry.run.as_bytes());
                 mac.update(&serde_json::to_vec(&policy)?);
                 let requested = policy.requested.unwrap_or(0);
-                let prior = requested.min(policy.limit);
-                let target = if entry.pool_allowed { requested.min(next) } else { 0 };
+                let prior = entry.stats.target.load(Ordering::Acquire);
+                mac.update(&(prior as u64).to_be_bytes());
+                let target = if !changed { prior } else if entry.pool_allowed { requested.min(next) } else { 0 };
                 before += prior;
                 after += target;
                 affected += usize::from(prior != target);

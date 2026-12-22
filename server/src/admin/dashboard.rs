@@ -1,7 +1,7 @@
 #[cfg(any(feature = "standalone", test))]
 pub(crate) mod v2;
 use super::{Kind, ProxyType, State};
-use chrono::{Datelike, Local, TimeZone, Utc};
+use jiff::{civil::Date, tz::TimeZone, Timestamp, ZonedDateTime};
 use serde_json::{json, Value};
 use std::{cell::Cell, collections::{BTreeMap, BTreeSet, VecDeque}, net::SocketAddr,
           sync::{Arc, OnceLock}, time::Duration};
@@ -11,7 +11,12 @@ const OFFLINE_LIMIT: usize = 4096;
 const RETENTION: Duration = Duration::from_secs(7 * 24 * 3600);
 const SWEEP_INTERVAL: Duration = Duration::from_secs(12 * 3600);
 
-fn today() -> i64 { i64::from(Local::now().date_naive().num_days_from_ce()) }
+// Compare local calendar dates, independent of DST and the time of day.
+fn day_number(date: Date) -> i64 {
+    date.duration_since(Date::constant(1970, 1, 1)).as_hours() / 24
+}
+
+fn today() -> i64 { day_number(ZonedDateTime::now().date()) }
 
 // Access is serialized by the registry mutex. Reads also advance the window.
 struct Days {
@@ -143,7 +148,9 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str { value[key].as_str().unwrap
 fn client_order(v: &Value) -> (&str, &str, &str) { (text(v,"user"), text(v,"clientID"), text(v,"key")) }
 
 fn stamp(now: i64) -> String {
-    Local.timestamp_opt(now, 0).single().map(|t| t.format("%m-%d %H:%M:%S").to_string()).unwrap_or_default()
+    Timestamp::from_second(now)
+        .map(|t| t.to_zoned_datetime(TimeZone::system()).strftime("%m-%d %H:%M:%S").to_string())
+        .unwrap_or_default()
 }
 
 impl History {
@@ -168,7 +175,7 @@ impl History {
 
     #[expect(clippy::too_many_arguments, reason = "history combines the assigned session identity and observed peer with the client's login fields")]
     pub(super) fn login(&mut self, id: u64, key: String, client: &str, run: &str, login: &Value, wire: &str, peer: SocketAddr) {
-        let now = Utc::now().timestamp();
+        let now = Timestamp::now().as_second();
         let user = text(login, "user");
         let first = self.clients.get(&key).and_then(|bucket| bucket.get(user))
             .and_then(|c| c.view["firstConnectedAt"].as_i64()).unwrap_or(now);
@@ -215,7 +222,7 @@ impl History {
     #[expect(clippy::too_many_arguments, reason = "history pins the authenticated owner and assigned port independently of the proxy request")]
     pub(super) fn mapping(&mut self, id: u64, user: &str, client: &str, name: &str, port: Option<u16>, kind: ProxyType, req: &Value) -> u64 {
         self.observed_types.insert(kind.as_str());
-        let now = Utc::now().timestamp();
+        let now = Timestamp::now().as_second();
         let mut view = json!({"name":name,"status":"online","conf":proxy_conf(name,port,kind,req),
                              "lastStartTime":stamp(now),"lastCloseTime":""});
         if !user.is_empty() { view["user"] = user.into(); }
@@ -255,7 +262,7 @@ impl History {
                 let view = Arc::make_mut(&mut c.view);
                 view["online"] = false.into();
                 view["runID"] = "".into();
-                view["disconnectedAt"] = Utc::now().timestamp().into();
+                view["disconnectedAt"] = Timestamp::now().as_second().into();
                 self.retired_clients.push_back((key.into(),user.into(),id));
                 if self.retired_clients.len() > OFFLINE_LIMIT {
                     let (key, user, old) = self.retired_clients.pop_front().unwrap();
@@ -272,7 +279,7 @@ impl History {
                 view["conf"] = Value::Null;
                 view["status"] = "offline".into();
                 p.offline_since = Some(Instant::now());
-                let now = Utc::now().timestamp();
+                let now = Timestamp::now().as_second();
                 p.last_close = Some(now);
                 view["lastCloseTime"] = stamp(now).into();
                 p.details = ProxyDetails::new(view, "");
@@ -482,6 +489,22 @@ impl TrafficMeter {
 mod stats_lifecycle {
     use super::*;
     use crate::admin::Guard;
+
+    #[test]
+    fn traffic_buckets_advance_by_calendar_day_across_dst() {
+        let zone = TimeZone::get("America/New_York").unwrap();
+        for (month, day, hours) in [(3, 8, 23), (11, 1, 25)] {
+            let date = Date::new(2026, month, day).unwrap();
+            let start = date.at(0, 0, 0, 0).to_zoned_datetime(zone.clone()).unwrap();
+            let next = start.tomorrow().unwrap();
+            assert_eq!(next.timestamp().as_second() - start.timestamp().as_second(), hours * 3600);
+            let mut buckets = Days::new(day_number(start.date()));
+            buckets.add([12, 34], day_number(start.date()));
+            let history = buckets.window(day_number(next.date()));
+            assert_eq!(history[0], [0, 0]);
+            assert_eq!(history[1], [12, 34]);
+        }
+    }
 
     fn mapping(state: &State, client: &str, name: &str) -> (Guard, TrafficMeter) {
         let meter = state.traffic_meter(name,ProxyType::Tcp).unwrap();

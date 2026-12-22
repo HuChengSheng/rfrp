@@ -3,7 +3,7 @@
 mod health;
 mod drain;
 use crate::{
-    codec::{Compression, RelayStats},
+    codec::{Compression, RelayStats, RelayProgress, RelayFailure, ResetReason},
     config::{ClientConfig, Encryption, Service},
     tls::Certificate,
 };
@@ -60,6 +60,7 @@ pub(super) struct Targets {
     pub(super) access: Arc<Vec<Arc<crate::private::Access>>>,
     pub(super) default_compression: Compression,
     pub(super) pool_count: usize,
+    pub(super) auto_pool: bool,
     pub(super) routes: Arc<Vec<Arc<Service>>>,
 }
 
@@ -102,12 +103,13 @@ struct PathStats {
 }
 
 pub(super) struct Session {
+    multiplexed: bool,
     quic: Option<Arc<crate::session::quic::Counters>>,
     run: String,
     since: Instant,
     certificate: Option<Certificate>,
     device_certificate: Option<Certificate>,
-    pool_target: Option<usize>,
+    pub(super) pool_target: Option<usize>,
     pool_limit_revision: Option<u64>,
     ports: Vec<u16>,
     reports: bool,
@@ -125,6 +127,7 @@ struct Counts {
     pending: u64,
     active: u64,
     completed: u64,
+    reset: u64,
     failed: u64,
     policy_closed: u64,
     backend_errors: u64,
@@ -178,7 +181,8 @@ impl AgentStatus {
                     revision: 1,
                     access: Arc::new(config.access.iter().cloned().map(Arc::new).collect()),
                     default_compression: config.transport.compression.unwrap_or_default(),
-                    pool_count: config.transport.client_pool(),
+                    pool_count: config.client_pool(),
+                    auto_pool: config.auto_pool(),
                     routes: Arc::new(config.services.iter().cloned().map(Arc::new).collect()),
                 },
                 attempts: 0,
@@ -272,6 +276,10 @@ impl AgentStatus {
         std::mem::replace(&mut state.targets, targets)
     }
 
+    pub(super) fn has_tunnel(&self) -> Option<bool> {
+        self.0.state.lock().unwrap().live.as_ref().map(|s| s.multiplexed)
+    }
+
     pub(super) fn updater(&self) -> Option<tokio::sync::mpsc::Sender<super::targets::Update>> {
         self.0.state.lock().unwrap().live.as_ref()?.updates.clone()
     }
@@ -285,6 +293,7 @@ impl AgentStatus {
                 .map(|i| prior.services[i].clone()).unwrap_or_default()
         }).collect();
         let live = Arc::new(Session {
+            multiplexed: prior.multiplexed,
             quic: prior.quic.clone(),
             run: prior.run.clone(), since: prior.since, certificate: prior.certificate,
             pool_target: pool_target.or(prior.pool_target),
@@ -303,14 +312,15 @@ impl AgentStatus {
         live
     }
 
-    pub(super) fn replace_pool_limit(&self, target: usize, revision: u64) -> Arc<Session> {
+    pub(super) fn replace_pool_limit(&self, target: usize, revision: Option<u64>) -> Arc<Session> {
         let mut state = self.0.state.lock().unwrap();
         let prior = state.live.as_ref().expect("online session");
         let next = Arc::new(Session {
+            multiplexed: prior.multiplexed,
             quic: prior.quic.clone(),
             run: prior.run.clone(), since: prior.since, certificate: prior.certificate,
             device_certificate: prior.device_certificate,
-            pool_target: Some(target), pool_limit_revision: Some(revision),
+            pool_target: Some(target), pool_limit_revision: revision.or(prior.pool_limit_revision),
             services: prior.services.clone(), ports: prior.ports.clone(), traffic: prior.traffic.clone(),
             reports: prior.reports, updates: prior.updates.clone(),
         });
@@ -348,6 +358,7 @@ impl AgentStatus {
         updates: Option<tokio::sync::mpsc::Sender<super::targets::Update>>,
     ) -> Arc<Session> {
         let live = Arc::new(Session {
+            multiplexed: agent.streams.is_some(),
             quic,
             run: run.to_owned(),
             since: Instant::now(),
@@ -460,6 +471,8 @@ impl AgentStatus {
                 "port": port, "plugin": service.plugin_name().unwrap_or(""),
                 "status": if draining { phase } else if suspended { "suspended" } else if session.is_some() { "running" } else { state.phase },
                 "err": if suspended { "port_not_granted" } else { state.error.or(counts.last_error).unwrap_or("") },
+                "multiplex": service.multiplex.unwrap_or(self.0.multiplex),
+                "multiplex_inherited": service.multiplex.is_none(),
                 "compression": compression,
                 "compression_enabled": session.map(|_| compression.enabled()),
                 "compression_inherited":service.compression.is_none(),
@@ -521,7 +534,7 @@ impl AgentStatus {
             "uptime_seconds": self.0.started.elapsed().as_secs(),
             "run_id": session.map(|s| &s.run), "online_seconds": session.map(|s| s.since.elapsed().as_secs()),
             "encryption": self.0.encryption,
-            "multiplexed": session.map(|_| self.0.multiplex),
+            "multiplexed": session.map(|s| s.multiplexed),
             "auth_method": self.0.auth_method, "user": self.0.user, "client_id": self.0.client_id,
             "gateway_certificate": session.and_then(|s| s.certificate.as_ref()).map(|c| c.snapshot(now)),
             "device_certificate": session.and_then(|s| s.device_certificate.as_ref()).map(|c| c.snapshot(now)),
@@ -534,7 +547,14 @@ impl AgentStatus {
             "savings_percent": { "sent": savings(traffic.sent_plain, traffic.sent_framed),
                                  "received": savings(traffic.received_plain, traffic.received_framed) },
         });
+        snapshot["default_multiplex"] = self.0.multiplex.into();
+        snapshot["pool_mode"] = if state.targets.auto_pool { "auto" } else { "fixed" }.into();
+        snapshot["pool_connecting"] = state.agent.upgrade().map(|a|
+            a.standby_dials.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or_default().into();
+        snapshot["work_mode"] = super::mode_summary(state.targets.routes.iter()
+            .map(|s| s.multiplex.unwrap_or(self.0.multiplex))).into();
         snapshot["transport_protocol"] = json!(self.0.protocol);
+        snapshot["codec_capacity"] = json!(crate::codec::active_capacity());
         if draining {
             snapshot["drain_failed"] = (phase == "drain_failed").into();
             snapshot["drain_streams"] = self.streams().len().into();
@@ -596,6 +616,7 @@ impl Session {
             session: self.clone(),
             index,
             active: false,
+            progress: RelayProgress::default(),
             error: Some("work_handshake"),
         }
     }
@@ -611,6 +632,7 @@ pub(super) struct Work {
     session: Arc<Session>,
     index: usize,
     active: bool,
+    pub(super) progress: RelayProgress,
     error: Option<&'static str>,
 }
 
@@ -620,11 +642,8 @@ impl Work {
         counts.tls2raw.get_or_insert_with(Arc::default).clone()
     }
 
-    pub(super) fn policy_closed(mut self) {
-        let mut counts = self.session.services[self.index].lock().unwrap();
-        if self.active { counts.active -= 1; } else { counts.pending -= 1; }
-        counts.policy_closed = counts.policy_closed.saturating_add(1);
-        self.error = None;
+    pub(super) fn policy_closed(self) {
+        self.finish(Some(RelayFailure::Local(ResetReason::Cancelled)));
     }
 
     pub(super) fn backend_failed(&mut self) {
@@ -640,10 +659,32 @@ impl Work {
         self.error = Some("relay");
     }
 
+    pub(super) fn finish(mut self, failure: Option<RelayFailure>) {
+        let stats = self.progress.snapshot();
+        self.settle(stats, failure);
+    }
+
     pub(super) fn complete(mut self, stats: RelayStats) {
+        self.error = None;
+        self.settle(stats, None);
+    }
+
+    fn settle(&mut self, stats: RelayStats, failure: Option<RelayFailure>) {
+        let error = self.error.take();
         let mut counts = self.session.services[self.index].lock().unwrap();
-        counts.active -= 1;
-        counts.completed = counts.completed.saturating_add(1);
+        if self.active { counts.active -= 1; } else { counts.pending -= 1; }
+        match failure.and_then(RelayFailure::reason) {
+            Some(ResetReason::PeerReset) => counts.reset = counts.reset.saturating_add(1),
+            Some(ResetReason::Cancelled) => counts.policy_closed = counts.policy_closed.saturating_add(1),
+            _ if error.is_none() && failure.is_none() => counts.completed = counts.completed.saturating_add(1),
+            _ => {
+                counts.failed = counts.failed.saturating_add(1);
+                if error == Some("backend_connect") {
+                    counts.backend_errors = counts.backend_errors.saturating_add(1);
+                }
+                counts.last_error = failure.map(|f| f.code(false)).or(error);
+            }
+        }
         counts.sent_plain = counts.sent_plain.saturating_add(stats.sent_plain);
         counts.sent_framed = counts.sent_framed.saturating_add(stats.sent_framed);
         counts.received_plain = counts.received_plain.saturating_add(stats.received_plain);
@@ -653,23 +694,13 @@ impl Work {
         traffic.sent_framed = traffic.sent_framed.saturating_add(stats.sent_framed);
         traffic.received_plain = traffic.received_plain.saturating_add(stats.received_plain);
         traffic.received_framed = traffic.received_framed.saturating_add(stats.received_framed);
-        self.error = None;
     }
 }
 
 impl Drop for Work {
     fn drop(&mut self) {
-        let Some(error) = self.error else { return };
-        let mut counts = self.session.services[self.index].lock().unwrap();
-        if self.active {
-            counts.active -= 1;
-        } else {
-            counts.pending -= 1;
+        if self.error.is_some() {
+            self.settle(self.progress.snapshot(), None);
         }
-        counts.failed = counts.failed.saturating_add(1);
-        if error == "backend_connect" {
-            counts.backend_errors = counts.backend_errors.saturating_add(1);
-        }
-        counts.last_error = Some(error);
     }
 }

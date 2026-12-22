@@ -1,4 +1,6 @@
 {
+  "autoPool": "自動預熱",
+  "fixedPool": "固定目標",
   "balancing": "負載平衡",
   "round_robin": "輪詢",
   "least_conn": "最少連線",
@@ -236,6 +238,11 @@
   "replySize": "回應過大",
   "unknownSource": "來源已失效",
   "addressMismatch": "位址不符",
+  "workMode": "業務連線",
+  "muxMixed": "混合",
+  "muxDedicated": "獨立連線",
+  "muxShared": "多工串流",
+  "muxDefault": "預設多工",
   "multiplexed": "連線多工",
   "sshAuth": "SSH 驗證",
   "signature": "簽章演算法",

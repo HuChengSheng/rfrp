@@ -1,32 +1,32 @@
 # rfrp-client
 
-[简体中文](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/client/README_zh.md) · [Published API](https://docs.rs/rfrp-client) · [Examples](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/client/examples) · [Repository](https://github.com/HuChengSheng/rfrp)
+[简体中文](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/client/README_zh.md) · [Published API](https://docs.rs/rfrp-client/0.3.0/rfrp_client/) · [Examples](https://github.com/HuChengSheng/rfrp/tree/v0.3.0/sdk/rust/client/examples) · [Repository](https://github.com/HuChengSheng/rfrp)
 
 Forward local services through a gateway from your Tokio application. Only the client SDK is needed on this side. Your host supplies the Tokio runtime and handles shutdown. Both modes read trusted, existing configuration files. The SDK disables external credential commands.
 
 | Mode | Entry point | Peer |
 |---|---|---|
-| Native | `NativeClient::start` | An rfrp v0.2.0 gateway in native mode. |
+| Native | `NativeClient::start` | Use a v0.3.0 peer with the published 0.3.0 crate. Pair a local build with the same source revision. |
 | frp | `Client::start_frp` | Official frp v0.72.0 or rfrp in frp mode. |
 
 ## Add the SDK
 
-The examples use Rust 1.97.1, a C/C++ compiler, CMake and Perl. For the [published package](https://crates.io/crates/rfrp-client), add the following to your application’s `Cargo.toml`. Keep the published crate’s default `client` feature enabled for the client engine.
+The examples use Rust 1.97.1, a C/C++ compiler, CMake and Perl. For the [published package](https://crates.io/crates/rfrp-client/0.3.0), add the following to your application’s `Cargo.toml`. Keep the published crate’s default `client` feature enabled for the client engine.
 
 ```toml
 [dependencies]
-rfrp-client = "0.2.0"
+rfrp-client = "0.3.0"
 anyhow = "1"
 tokio = { version = "1", features = ["macros", "rt", "signal", "time", "net"] }
 ```
 
-The v0.2.0 SDK supports both modes directly. The v0.1.1 SDK exposed only the frp API. If you use the native protocol, upgrade the client and gateway together. Native v0.1.1 and v0.2.0 endpoints cannot connect to each other.
+The v0.3.0 SDK supports both modes directly. The v0.1.1 SDK exposed only the frp API. If you use the native protocol, upgrade the client and gateway together. Native v0.3.0 cannot connect to v0.2.0 or v0.1.1.
 
-The examples below run from a [v0.2.0 source checkout](https://github.com/HuChengSheng/rfrp/tree/v0.2.0). For local development you can replace the crate version with `rfrp-client = { path = "/path/to/rfrp/sdk/rust/client" }` and adjust the path.
+The examples below run from a [v0.3.0 source checkout](https://github.com/HuChengSheng/rfrp/tree/v0.3.0). For local development you can replace the crate version with `rfrp-client = { path = "/path/to/rfrp/sdk/rust/client" }` and adjust the path.
 
 ## Run the native demo
 
-The [client example](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/client/examples/native_client.rs) and [server example](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/server/examples/native_server.rs) forward TCP from `127.0.0.1:6000` to `127.0.0.1:8080`. The [gateway configuration](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/server/examples/native_server.toml) allows only port 6000. The [client configuration](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/client/examples/native_client.toml) authenticates as `demo` and uses `demo-laptop` as its instance ID.
+The [client example](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/client/examples/native_client.rs) and [server example](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/server/examples/native_server.rs) forward TCP from `127.0.0.1:6000` to `127.0.0.1:8080`. The [gateway configuration](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/server/examples/native_server.toml) allows only port 6000. The [client configuration](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/client/examples/native_client.toml) authenticates as `demo` and uses `demo-laptop` as its instance ID.
 
 From the repository root, use a POSIX shell with OpenSSL and Python 3. These commands assume Cargo’s default target directory. They create a private directory, print its path and serve just the `www` subdirectory. Skip the Python command if an HTTP service is already listening on port 8080.
 
@@ -55,15 +55,16 @@ Open three more terminals and change to the directory printed by `pwd` in each.
 
 Stop the client, gateway and HTTP service with Ctrl+C. Both examples accept a configuration path as their first argument. Native `token_file` paths are relative to the configuration file. Keep `native.key` private.
 
-This demo uses TLS 1.3 with an in-memory gateway certificate. An HTTP backend does not change the tunnel’s encryption. Both peers can select `tcp`, `websocket`, `wss` or `quic` in `transport.protocol`. QUIC uses UDP and always multiplexes. Plaintext requires TCP, explicit `transport.encryption = "off"` on both peers and separate SCRAM credentials. See [native configuration](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md).
+The example uses TLS 1.3 and automatic certificates. Keep tunnel encryption enabled even for an HTTP backend. To change protocols, set `transport.protocol` to `tcp`, `websocket`, `wss` or `quic` on both ends. Allow the gateway UDP port for QUIC. See [native configuration](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/docs/configuration.md).
 
 ## Native client lifecycle
 
-[`NativeClient::start(path).await?`](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/client/examples/native_client.rs) loads an existing configuration and starts a background worker. Keep its handle alive. The SDK does not generate configuration, install signal handlers or listen for CLI commands. These examples handle Ctrl+C in the host.
+Prepare a configuration file before calling [`NativeClient::start(path).await?`](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/client/examples/native_client.rs). Keep the returned handle and use the methods below to inspect and manage the client. Handle Ctrl+C and shutdown in your application.
 
 | Task | Host API |
 |---|---|
 | Check registration | `client.status()` reads local state. Check `phase == "online"` and the desired service’s `status == "running"`. A suspended mapping can indicate a port outside the account’s allowance. |
+| Diagnose disconnects | Check `services[].work` in `client.status()`. Look at `failed` for forwarding errors and `policy_closed` for policy changes. v0.3.0 also reports `reset` for visitor or backend resets. Earlier SDKs may omit it. |
 | Check routing | `client.health().await` also requests the gateway’s route decisions. Read `services[i].route_health.state` and, if present, `routes_revision`. An unavailable query does not establish backend health. |
 | Reload | Enable `local_reload = true` at startup. Edit the original file, review `client.reload(true, None).await?` and pass the returned `preview_id` string to `client.reload(false, Some(id)).await?`. Recreate the client to change its account or startup credentials. |
 | Save a mapping | Enable `local_reload`, `dynamic_services` and `store_file = "routes.store"` in a writable directory. Read `revision` from `client.store()?`. Preview with `client.edit_store(change, Some(revision), true).await?`. Submit the same edit again with `false` to apply. |
@@ -71,11 +72,11 @@ This demo uses TLS 1.3 with an in-memory gateway certificate. An HTTP backend do
 
 Use `StoreEdit::Add` or `StoreEdit::Set` with a `StoreEntry::Service` or `StoreEntry::Access`, and `StoreEdit::Remove` with a name. Dynamic PTCP and PUDP listener changes appear under `access_changes`. Removing or replacing a listener closes its active connections.
 
-Omitting `transport.compression` selects `auto`. A service with `compression: None` inherits that default. `Some(Compression::Auto)` keeps automatic compression if the default changes. Choose `Some(Compression::Off)` for services mixing secrets with untrusted input. See [compression](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#compression) and [reload settings](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#reload).
+Omitting `transport.compression` selects `auto`. A service with `compression: None` inherits that default. `Some(Compression::Auto)` keeps automatic compression if the default changes. Choose `Some(Compression::Off)` for services mixing secrets with untrusted input. See [compression](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/docs/configuration.md#compression) and [reload settings](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/docs/configuration.md#reload).
 
 ## Run the frp demo
 
-Stop the native pair first to free port 6000. Keep the HTTP service on port 8080 running or start it again. From the repository root, prepare a separate working directory with the [frp loopback credentials](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp.md#try-it-on-one-machine).
+Stop the native pair first to free port 6000. Keep the HTTP service on port 8080 running or start it again. From the repository root, prepare a separate working directory with the [frp loopback credentials](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/docs/frp.md#try-it-on-one-machine).
 
 ```sh
 (
@@ -150,7 +151,7 @@ async fn main() -> anyhow::Result<()> {
 - `wait_applied(1)` confirms local application of the initial routes. Registration is asynchronous. Check `status()` for rejected mappings and `control_session()` for login or reconnect errors.
 - `update(path)` allows changes to `proxies`, `visitors`, `includes` and `start`. `replace_routes(proxies, visitors)` replaces all routes in memory. Pass the returned revision to `wait_applied`.
 - `drain(grace)` withdraws routes and waits for assigned streams. The outcome is `Drained`, `TimedOut` or `Disconnected`. Use `close()` for immediate cancellation and wait for the worker.
-- `start_virtual` requires a matching user and client ID, TCP framing, no proxy and no source IP binding. TLS verification still applies. Disable `rfrpLocalStatus`, `webServer`, `metricsServer`, Store and VirtualNet for embedded frp clients.
+- For `start_virtual`, match the connector's user and client ID. Select TCP, keep TLS verification enabled and omit proxy and source IP settings. Disable `rfrpLocalStatus`, `webServer`, `metricsServer`, Store and VirtualNet for embedded frp clients.
 
 ## License
 

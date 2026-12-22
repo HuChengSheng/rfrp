@@ -1,3 +1,4 @@
+# The demo creates office.key. For manual setup, create it before starting the client.
 server = "127.0.0.1:7443"
 client_id = "workstation-01" # A session label, independent of auth.name.
 
@@ -11,7 +12,7 @@ name = "office"
 token_file = "office.key"
 
 [transport]
-# Carry both services over a single TLS connection to the gateway.
+# Share the encrypted tunnel by default. The TCP service overrides this below.
 multiplex = true
 
 [log]
@@ -23,7 +24,8 @@ name = "web"
 type = "tcp"
 port = 6000
 target = "127.0.0.1:8080"
-# This service inherits the client's default automatic compression.
+# Use dedicated TCP connections while the UDP service uses multiplexing.
+multiplex = false
 
 [[services]]
 name = "echo"

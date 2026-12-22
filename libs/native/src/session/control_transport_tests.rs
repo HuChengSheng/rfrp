@@ -78,7 +78,47 @@ async fn quic_initial_window() -> Result<()> {
     .await?
 }
 
-async fn tcp(protocol: Protocol) -> Result<()> {
+#[tokio::test]
+async fn work_first_frame_is_bound_to_its_physical_connection() -> Result<()> {
+    for protocol in [Protocol::Tcp, Protocol::WebSocket, Protocol::Wss] {
+        timeout(DEADLINE, async {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let (gateway, server, agent, cfg) = channels(listener.local_addr()?, protocol)?;
+            let accept = || async {
+                let (socket, _) = listener.accept().await?;
+                gateway.accept(socket, &server.transport, &Default::default()).await
+            };
+            let ((control, _), (client, _)) = tokio::try_join!(accept(), agent.connect(&cfg,None))?;
+            let key = control.binding(true)?;
+            let auth = work_auth::Client::new(&*client, &cfg, "run")?;
+            let send_work = || async {
+                let (mut wire, _) = agent.connect(&cfg,Some(&auth)).await?;
+                auth.send(&mut wire, &Message::RouteHealth { version: VERSION, run: "run".into() }).await?;
+                Ok::<_,anyhow::Error>(wire)
+            };
+            let ((mut wire, id), _client) = tokio::try_join!(accept(),send_work())?;
+            let crate::tls::auth::Identity::Work(header) = id else { panic!() };
+            assert_eq!(header.instance,"frame-test");
+            assert!(matches!(header.verify(&mut wire,&key,"run").await?, Message::RouteHealth { .. }));
+            let ((mut wire, id), _client) = tokio::try_join!(accept(),send_work())?;
+            let crate::tls::auth::Identity::Work(header) = id else { panic!() };
+            assert!(header.verify(&mut wire,&key,"different").await.is_err());
+            auth.rotate(2,[0;32])?;
+            assert!(auth.rotate(1,[1;32]).is_err());
+            let wrong_pin = async {
+                let (mut wire, _) = agent.connect(&cfg,Some(&auth)).await?;
+                assert!(auth.send(&mut wire, &Message::RouteHealth {version:VERSION,run:"run".into()}).await.is_err());
+                Ok::<_,anyhow::Error>(())
+            };
+            let (rejected, sent) = tokio::join!(accept(),wrong_pin);
+            assert!(rejected.is_err());
+            sent
+        }).await??;
+    }
+    Ok(())
+}
+
+async fn tcp(protocol: Protocol, multiplex: bool) -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let (gateway, server, agent, client) = channels(listener.local_addr()?, protocol)?;
     let accept = async {
@@ -87,8 +127,8 @@ async fn tcp(protocol: Protocol) -> Result<()> {
             .accept(socket, &server.transport, &Default::default())
             .await
     };
-    let ((rx, _), (tx, _)) = tokio::try_join!(accept, agent.connect(&client))?;
-    if protocol.websocket() {
+    let ((rx, _), (tx, _)) = tokio::try_join!(accept, agent.connect(&client, None))?;
+    if !multiplex {
         return exchange(tx, rx).await;
     }
     let sender = async {
@@ -106,15 +146,18 @@ async fn tcp(protocol: Protocol) -> Result<()> {
 
 #[tokio::test]
 async fn websocket() -> Result<()> {
-    timeout(DEADLINE, tcp(Protocol::WebSocket)).await?
+    timeout(DEADLINE, tcp(Protocol::WebSocket, false)).await?
 }
 
 #[tokio::test]
 async fn wss() -> Result<()> {
-    timeout(DEADLINE, tcp(Protocol::Wss)).await?
+    timeout(DEADLINE, tcp(Protocol::Wss, false)).await?
 }
 
 #[tokio::test]
 async fn yamux_control_stream() -> Result<()> {
-    timeout(DEADLINE, tcp(Protocol::Tcp)).await?
+    for protocol in [Protocol::Tcp, Protocol::WebSocket, Protocol::Wss] {
+        timeout(DEADLINE, tcp(protocol, true)).await??;
+    }
+    Ok(())
 }

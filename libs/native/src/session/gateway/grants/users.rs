@@ -349,6 +349,7 @@ mod tests {
         let inner = registry.0.lock().unwrap();
         let account = AccountId::User(name.to_owned());
         Admission {
+            automatic: None,
             grant: inner.grant(name, Some(&account)).unwrap().clone(),
             tls_revision: inner.tls_revision,
             account: Some(account),
@@ -477,6 +478,7 @@ mod tests {
             .access("alpha", Source::Independent(&unchanged), "current")
             .is_err());
         let work = Work::Standby {
+            mode: WorkMode::Independent,
             requested: 1,
             revision: None,
             limit_revision: None,

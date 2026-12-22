@@ -1,4 +1,6 @@
 {
+  "autoPool": "自动预热",
+  "fixedPool": "固定目标",
   "balancing": "负载均衡",
   "round_robin": "轮询",
   "least_conn": "最少连接",
@@ -236,6 +238,11 @@
   "replySize": "回包过大",
   "unknownSource": "来源已失效",
   "addressMismatch": "地址不符",
+  "workMode": "业务连接",
+  "muxMixed": "混合",
+  "muxDedicated": "独立连接",
+  "muxShared": "复用流",
+  "muxDefault": "默认复用",
   "multiplexed": "连接复用",
   "sshAuth": "SSH 认证",
   "signature": "签名算法",

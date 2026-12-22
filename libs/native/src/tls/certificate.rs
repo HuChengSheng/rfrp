@@ -70,6 +70,13 @@ fn skip(reader: BERReader<'_, '_>, tag: Tag) -> ASN1Result<()> {
     reader.read_der().map(drop)
 }
 
+/// A resumed TLS connection reuses the chain authenticated on the full handshake.
+pub(super) fn current(chain: &[CertificateDer<'_>], now: i64) -> bool {
+    !chain.is_empty() && chain.iter().all(|cert| {
+        validity(cert.as_ref()).is_ok_and(|(start, end)| (start..end).contains(&now))
+    })
+}
+
 // Read the X.509 TBSCertificate fields in order. In particular, never search
 // for time-like substrings in a subject name, extension or signature.
 fn validity(der: &[u8]) -> ASN1Result<(i64, i64)> {
@@ -96,6 +103,24 @@ fn validity(der: &[u8]) -> ASN1Result<(i64, i64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resumed_chain_requires_current_leaf_and_intermediates() {
+        let cert = rcgen::generate_simple_self_signed(vec!["edge.test".into()]).unwrap();
+        let leaf = cert.cert.der();
+        let (start, end) = validity(leaf).unwrap();
+        let chain = std::slice::from_ref(leaf);
+        assert!(current(chain, start));
+        assert!(!current(chain, start - 1));
+        assert!(!current(chain, end));
+        assert!(!current(&[], start));
+        let mut intermediate = rcgen::CertificateParams::default();
+        intermediate.not_after = time::OffsetDateTime::from_unix_timestamp(start + 100).unwrap();
+        let issuer = intermediate.self_signed(&rcgen::KeyPair::generate().unwrap()).unwrap();
+        let chain = [leaf.clone(), issuer.der().clone()];
+        assert!(current(&chain, start + 99));
+        assert!(!current(&chain, start + 100));
+    }
 
     #[test]
     fn validity_is_recomputed_with_inclusive_bounds() {

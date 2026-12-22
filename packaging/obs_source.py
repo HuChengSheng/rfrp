@@ -8,7 +8,7 @@ import subprocess
 import tarfile
 import tempfile
 
-from release import LICENSES, OUT, required, run, version
+from release import LICENSES, OUT, guide, required, run, version
 
 ROOT = Path.cwd()
 RULES = ROOT / "packaging/obs"
@@ -28,9 +28,12 @@ def bundle():
         root.mkdir()
         for path in ("client", "server", "libs", "sdk", "vendor", "web"):
             shutil.copytree(path, root / path, ignore=shutil.ignore_patterns(
-                "target", "node_modules", "dist", ".git", ".env*", "*.log", "*.key", "*.pem"))
-        for path in ("Cargo.toml", "Cargo.lock", "LICENSE", "README.md", "README_zh.md"):
+                "docs", "target", "node_modules", "dist", ".git", ".env*", "*.log", "*.key", "*.pem"))
+        for path in ("Cargo.toml", "Cargo.lock", "LICENSE"):
             shutil.copyfile(path, root / path)
+        for folder in (Path("."), Path("sdk/rust/client"), Path("sdk/rust/server")):
+            for doc in ("README.md", "README_zh.md"):
+                (root / folder / doc).write_bytes(guide(folder / doc, v))
         for source, dest in LICENSES.items():
             if source != dest:
                 (root / dest).parent.mkdir(exist_ok=True)

@@ -2,7 +2,7 @@
 //! stream can be cancelled or refused without losing the control session.
 use super::{AgentStatus, State};
 use crate::ingress::HealthCounts;
-use crate::session::{recv, send, Message, VERSION};
+use crate::session::{recv, Message, VERSION};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
@@ -49,10 +49,7 @@ impl AgentStatus {
             return None;
         }
         let agent = state.agent.upgrade()?;
-        let mut wire = agent.dial().await.ok()?;
-        drop(agent);
-        send(
-            &mut wire,
+        let mut wire = agent.request(
             &Message::RouteHealth {
                 version: VERSION,
                 run: session.run.clone(),
@@ -60,6 +57,7 @@ impl AgentStatus {
         )
         .await
         .ok()?;
+        drop(agent);
         let Message::RouteHealthResult {
             routes_revision,
             service_revision,
@@ -135,6 +133,7 @@ mod tests {
         let status = AgentStatus::new(&config);
         let mut before = status.0.state.lock().unwrap().clone();
         let live = super::super::Session {
+            multiplexed: false,
             quic: None,
             run: "a".into(),
             since: std::time::Instant::now(),

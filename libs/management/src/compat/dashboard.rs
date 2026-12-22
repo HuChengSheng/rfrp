@@ -332,10 +332,10 @@ impl Client {
         if row.name != name || row.unit != "bytes" || row.granularity != "day" {
             return Err(Error::InvalidResponse);
         }
-        let mut previous: Option<chrono::NaiveDate> = None;
+        let mut previous: Option<jiff::civil::Date> = None;
         for point in &row.history {
-            let day = point.date.parse::<chrono::NaiveDate>().map_err(|_| Error::InvalidResponse)?;
-            if day.to_string() != point.date || previous.is_some_and(|d| d.succ_opt() != Some(day)) {
+            let day = point.date.parse::<jiff::civil::Date>().map_err(|_| Error::InvalidResponse)?;
+            if day.to_string() != point.date || previous.is_some_and(|d| d.tomorrow().ok() != Some(day)) {
                 return Err(Error::InvalidResponse);
             }
             previous = Some(day);

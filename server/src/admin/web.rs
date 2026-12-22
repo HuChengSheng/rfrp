@@ -40,7 +40,7 @@ pub(crate) struct Filters {
 impl State {
     pub(crate) fn console_counts(&self) -> [u64; 4] {
         let r = self.inner.lock().unwrap();
-        [super::live::now_ms(), r.sessions.len() as u64, r.proxies.len() as u64, r.connections.len() as u64]
+        [super::live::now_ms(), r.sessions.len() as u64, r.proxies.len() as u64, r.connections.values().filter(|r| !r.idle_http()).count() as u64]
     }
 
     pub(crate) fn console_status(&self, info: &Value) -> Value {

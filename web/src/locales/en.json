@@ -1,4 +1,6 @@
 {
+  "autoPool": "Automatic prewarming",
+  "fixedPool": "Fixed target",
   "balancing": "Load balancing",
   "round_robin": "Round robin",
   "least_conn": "Least connections",
@@ -236,6 +238,11 @@
   "replySize": "Reply too large",
   "unknownSource": "Inactive source",
   "addressMismatch": "Address mismatch",
+  "workMode": "Work connections",
+  "muxMixed": "Mixed",
+  "muxDedicated": "Dedicated",
+  "muxShared": "Multiplexed",
+  "muxDefault": "Default multiplexing",
   "multiplexed": "Multiplexing",
   "sshAuth": "SSH authentication",
   "signature": "Signature algorithm",

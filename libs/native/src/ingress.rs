@@ -4,6 +4,7 @@ mod balance;
 mod connect;
 mod health;
 mod http;
+mod http_pool;
 mod reload;
 mod sites;
 use crate::config::{Field, HttpsInput, ServerConfig, ServiceKind};
@@ -427,6 +428,8 @@ pub(crate) fn validate(config: &mut ServerConfig, file: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(crate) type HttpPeer = Arc<std::sync::Mutex<Option<SocketAddr>>>;
+
 pub(crate) enum Stream {
     Tcp(TcpStream),
     TcpProbe {
@@ -437,6 +440,7 @@ pub(crate) enum Stream {
         socket: DuplexStream,
         cancel: tokio_util::sync::CancellationToken,
         probe: bool,
+        current_peer: Option<HttpPeer>,
     },
     Tls(TcpStream, Vec<u8>),
     Connect(connect::Pending),
@@ -446,7 +450,7 @@ impl Stream {
     pub(crate) fn http(socket: DuplexStream, probe: bool) -> (Self, tokio_util::sync::DropGuard) {
         let cancel = tokio_util::sync::CancellationToken::new();
         let guard = cancel.clone().drop_guard();
-        (Self::Http { socket, cancel, probe }, guard)
+        (Self::Http { socket, cancel, probe, current_peer: None }, guard)
     }
 }
 
@@ -457,6 +461,7 @@ pub(crate) use balance::Load;
 struct Entry {
     reserved: bool,
     active: Option<Sender>,
+    http_pool: Option<Arc<http_pool::Pool>>,
     inflight: Arc<AtomicUsize>,
 }
 type Slot = Arc<std::sync::Mutex<Entry>>;
@@ -476,6 +481,22 @@ pub(crate) struct Subscription {
 }
 
 impl Subscription {
+    pub(crate) fn reset_pool(&self, enabled: bool) {
+        let next = enabled.then(|| Arc::new(http_pool::Pool::default()));
+        let prior = std::mem::replace(&mut self.slot.lock().unwrap().http_pool, next);
+        drop(prior);
+    }
+
+    pub(crate) fn evict_idle(&self) -> bool {
+        let pool = self.slot.lock().unwrap().http_pool.clone();
+        pool.is_some_and(|pool| pool.evict())
+    }
+
+    pub(crate) fn expire_idle(&self) {
+        let pool = self.slot.lock().unwrap().http_pool.clone();
+        if let Some(pool) = pool { pool.expire(); }
+    }
+
     pub fn publish(&mut self) {
         self.slot.lock().unwrap().active = self.pending.take();
         if let Some(route) = self.status.route() {
@@ -488,7 +509,8 @@ impl Subscription {
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        *self.slot.lock().unwrap() = Entry::default();
+        let old = std::mem::take(&mut *self.slot.lock().unwrap());
+        drop(old);
     }
 }
 
@@ -496,6 +518,9 @@ impl Drop for Subscription {
 pub(crate) struct Hub {
     current: Arc<std::sync::RwLock<Arc<Generation>>>,
     changed: Arc<tokio::sync::watch::Sender<u64>>,
+    // All shared listeners together may retain at most half a session's
+    // work capacity. A full idle budget never blocks a fresh request.
+    idle_http: Arc<Semaphore>,
     pub(crate) sites: Option<SiteCertificates>,
 }
 
@@ -677,7 +702,7 @@ impl Generation {
             );
         }
         let mut tables = HashMap::new();
-        for r in &rules {
+        for (rule_id, r) in rules.iter().enumerate() {
             let table = tables.entry(r.port).or_insert_with(|| Table {
                 hosts: HashMap::new(),
                 mode: r.mode(),
@@ -724,6 +749,7 @@ impl Generation {
             table.hosts.entry(r.host.clone()).or_default().push((
                 r.path.clone(),
                 Group {
+                    rule_id,
                     members,
                     connect_port: r.connect_port,
                     scheduler: balance::Scheduler::new(r.strategy()),
@@ -771,6 +797,7 @@ impl Hub {
                 1,
             )))),
             changed: Arc::new(changed),
+            idle_http: Arc::new(Semaphore::new(crate::session::MAX_FLOWS / 2)),
             sites,
         })
     }
@@ -865,6 +892,7 @@ struct Member {
 }
 
 struct Group {
+    rule_id: usize,
     members: Vec<Member>,
     connect_port: Option<u16>,
     scheduler: balance::Scheduler,
@@ -943,11 +971,15 @@ impl Router {
                 let stream = timeout(HEAD, self.acceptor().accept(socket)).await??;
                 connect::serve(stream, self, peer, local).await
             }
-            Mode::Plain => http::serve(socket, self, peer, None).await,
+            Mode::Plain => http::serve(socket, self, peer, None, false).await.map(drop),
             Mode::Terminate => {
                 let stream = timeout(HEAD, self.acceptor().accept(socket)).await??;
                 let host = domain(stream.get_ref().1.server_name().context("missing SNI")?)?;
-                http::serve(stream, self, peer, Some(host)).await
+                let http1 = stream.get_ref().1.alpn_protocol() != Some(b"h2");
+                if let Some(visitor) = http::serve(stream, self, peer, Some(host), http1).await? {
+                    crate::tls::finish_https(visitor, false).await?;
+                }
+                Ok(())
             }
             Mode::Passthrough => {
                 let (host, prefix) = timeout(HEAD, client_hello(&mut socket)).await??;

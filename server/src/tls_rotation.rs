@@ -59,7 +59,7 @@ impl Rotation {
         data["config"]["tlsRevision"] = active.revision.into();
         data["config"]["clientCaCount"] = self.clients.into();
         data["config"]["tlsReloadEnabled"] = true.into();
-        data["certificates"]["transport"] = active.identity.certificate.snapshot(chrono::Utc::now().timestamp());
+        data["certificates"]["transport"] = active.identity.certificate.snapshot(jiff::Timestamp::now().as_second());
         data["last_tls_reload"] = active.last.clone();
     }
 
@@ -67,7 +67,7 @@ impl Rotation {
         // A timed-out read holds the permit but can never publish a late result.
         let permit = Arc::new(self.writer.clone().try_acquire_owned()
             .context("another TLS reload is in progress")?);
-        let started = chrono::Utc::now().timestamp_millis();
+        let started = jiff::Timestamp::now().as_millisecond();
         let guarded = expected.is_some();
         let status = |phase: &str, revision: u64, finished: Option<i64>| json!({
             "phase":phase, "revision":revision, "guarded":guarded, "started_at_unix_ms":started,
@@ -97,7 +97,7 @@ impl Rotation {
             ensure!(expected.as_ref().is_none_or(|value| value == &id),
                     "TLS preview changed, run 'rfrps reload tls --dry-run' again");
             let changed = active.identity.chain_hash != next.chain_hash;
-            let now = chrono::Utc::now().timestamp();
+            let now = jiff::Timestamp::now().as_second();
             let mut data = json!({
                 "scope":"frp-transport", "changed":changed, "chainChanged":changed, "reconnect":false,
                 "previousSha256":active.identity.certificate.snapshot(now)["sha256"],
@@ -119,7 +119,7 @@ impl Rotation {
         })();
         if !preview {
             let phase = if result.is_ok() { "applied" } else { "rejected" };
-            active.last = status(phase, active.revision, Some(chrono::Utc::now().timestamp_millis()));
+            active.last = status(phase, active.revision, Some(jiff::Timestamp::now().as_millisecond()));
             let revision = active.revision;
             drop(active);
             match &result {

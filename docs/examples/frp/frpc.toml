@@ -1,4 +1,5 @@
-# Official frpc v0.72.0 or rfrpc --mode frp. Run from the example directory.
+# For frpc v0.72.0 or rfrpc v0.3.0. Run beside frp.token and gateway.crt.
+# Rust client: rfrpc --mode frp -c frpc.toml
 serverAddr = "127.0.0.1"
 serverPort = 7000
 auth.method = "token"

@@ -8,12 +8,13 @@ use anyhow::{bail, Context};
 use futures::{stream::FuturesUnordered, StreamExt};
 use std::future::poll_fn;
 use std::task::Poll;
+use tokio::io::BufWriter;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 use yamux::{Config, Connection, Mode};
 
-type Carrier = Connection<Compat<Wire>>;
+type Carrier = Connection<Compat<BufWriter<Wire>>>;
 type Stream = Compat<yamux::Stream>;
 impl Channel for Stream {}
 
@@ -21,27 +22,44 @@ impl Channel for Stream {}
 // standby replacement, the control stream and streams awaiting cleanup.
 pub(super) const STREAMS: usize = MAX_FLOWS * 2 + crate::config::MAX_POOL_COUNT * 2 + 16;
 const PENDING: usize = MAX_FLOWS * 2 + crate::config::MAX_POOL_COUNT;
+const SEND_CHUNK: usize = 64 * 1024;
 
 fn carrier(wire: Wire, mode: Mode) -> Carrier {
     let mut config = Config::default();
     config.set_max_num_streams(STREAMS);
+    config.set_split_send_size(SEND_CHUNK);
     let credit = STREAMS * yamux::DEFAULT_CREDIT as usize;
     config.set_max_connection_receive_window(Some(credit + 8 * 1024 * 1024));
-    Connection::new(wire.compat(), config, mode)
+    // Coalesce small Yamux writes once per tunnel. Yamux drives flush
+    // even when there is no subsequent application write.
+    let buffered = BufWriter::with_capacity(SEND_CHUNK, wire);
+    Connection::new(buffered.compat(), config, mode)
 }
 
-pub(super) struct Opener(mpsc::Sender<oneshot::Sender<yamux::Stream>>);
+enum Command {
+    Open(oneshot::Sender<yamux::Stream>),
+    Close,
+}
+
+pub(super) struct Opener(mpsc::Sender<Command>);
 
 impl Opener {
     pub(super) async fn open(&self) -> Result<Wire> {
         let (send, receive) = oneshot::channel();
         self.0
-            .send(send)
+            .send(Command::Open(send))
             .await
             .map_err(|_| anyhow::anyhow!("multiplexer stopped"))?;
         Ok(Box::new(
             receive.await.context("stream request cancelled")?.compat(),
         ))
+    }
+
+    pub(super) async fn shutdown(&self, driver: &mut JoinSet<Result<()>>) {
+        // Closing the control stream only enqueues FIN. Keep the session's
+        // driver alive until it has closed the underlying transport too.
+        let _ = self.0.send(Command::Close).await;
+        let _ = driver.join_next().await;
     }
 }
 
@@ -62,10 +80,7 @@ pub(super) async fn client(wire: Wire, tasks: &mut JoinSet<Result<()>>) -> Resul
     Ok((control, Opener(tx)))
 }
 
-async fn drive_client(
-    mut conn: Carrier,
-    mut requests: mpsc::Receiver<oneshot::Sender<yamux::Stream>>,
-) -> Result<()> {
+async fn drive_client(mut conn: Carrier, mut requests: mpsc::Receiver<Command>) -> Result<()> {
     let mut waiting = None;
     poll_fn(|cx| {
         // Progress window updates and queued data even if opening another
@@ -83,8 +98,8 @@ async fn drive_client(
         let request = match waiting.take() {
             Some(request) => request,
             None => match std::task::ready!(requests.poll_recv(cx)) {
-                Some(request) => request,
-                None => return Poll::Ready(Ok(())),
+                Some(Command::Open(request)) => request,
+                Some(Command::Close) | None => return Poll::Ready(Ok(())),
             },
         };
         if !request.is_closed() {
@@ -101,7 +116,9 @@ async fn drive_client(
         cx.waker().wake_by_ref();
         Poll::Pending
     })
-    .await
+    .await?;
+    poll_fn(|cx| conn.poll_close(cx)).await?;
+    Ok(())
 }
 
 async fn inbound(conn: &mut Carrier) -> Result<yamux::Stream> {
@@ -136,15 +153,25 @@ where
         send(&mut first, &Message::Pong {}).await?;
         control(first).await
     };
-    let children = futures::stream::poll_fn(move |cx| {
-        conn.poll_next_inbound(cx).map(|next| next.map(|result| {
-            result.map(|stream| Box::new(stream.compat()) as Wire).map_err(Into::into)
-        }))
+    let children = futures::stream::poll_fn(|cx| {
+        conn.poll_next_inbound(cx).map(|next| {
+            next.map(|result| {
+                result
+                    .map(|stream| Box::new(stream.compat()) as Wire)
+                    .map_err(Into::into)
+            })
+        })
     });
     tokio::select! {
-        result = session => result,
-        result = drive_server(children, dispatch) => result,
+        result = session => result?,
+        result = drive_server(children, dispatch) => return result,
     }
+    // Only a clean control exit can drain. Revocation and transport
+    // errors still tear down the connection immediately.
+    timeout(CLOSE_TIMEOUT, poll_fn(|cx| conn.poll_close(cx)))
+        .await
+        .context("multiplex close deadline")??;
+    Ok(())
 }
 
 pub(super) async fn drive_server(
@@ -185,6 +212,92 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn client_close_drains_queued_data_and_fin_under_backpressure() -> Result<()> {
+        let (left, right) = tokio::io::duplex(509);
+        let mut conn = carrier(Box::new(left), Mode::Client);
+        let mut stream = poll_fn(|cx| conn.poll_new_outbound(cx)).await?.compat();
+        let (tx, rx) = mpsc::channel(1);
+        let mut driver = JoinSet::new();
+        driver.spawn(drive_client(conn, rx));
+        let bytes = vec![0x5a; SEND_CHUNK + 17];
+        let sender = async {
+            assert_eq!(stream.write(&bytes).await?, SEND_CHUNK);
+            stream.write_all(&bytes[SEND_CHUNK..]).await?;
+            stream.shutdown().await?;
+            Opener(tx).shutdown(&mut driver).await;
+            assert!(driver.is_empty());
+            Ok::<_, anyhow::Error>(())
+        };
+        let receiver = async {
+            let mut peer = carrier(Box::new(right), Mode::Server);
+            let mut stream = inbound(&mut peer).await?.compat();
+            // Drive the physical connection through GOAWAY. The stream
+            // must still contain the final short write after the close.
+            assert!(poll_fn(|cx| peer.poll_next_inbound(cx)).await.is_none());
+            let mut received = Vec::new();
+            stream.read_to_end(&mut received).await?;
+            assert_eq!(received, bytes);
+            Ok::<_, anyhow::Error>(())
+        };
+        timeout(Duration::from_secs(2), async {
+            tokio::try_join!(sender, receiver)
+        })
+        .await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn server_close_flushes_last_reply_without_a_followup_write() -> Result<()> {
+        let (left, right) = tokio::io::duplex(127);
+        let reply = [0x23; 513];
+        let gateway = server(
+            Box::new(right),
+            |mut control| async move {
+                control.write_all(&reply).await?;
+                control.shutdown().await?;
+                Ok(())
+            },
+            |_, _| panic!("unexpected child stream"),
+        );
+        let visitor = async {
+            let mut driver = JoinSet::new();
+            let (mut control, _opener) = client(Box::new(left), &mut driver).await?;
+            let mut received = Vec::new();
+            control.read_to_end(&mut received).await?;
+            assert_eq!(received, reply);
+            Ok::<_, anyhow::Error>(())
+        };
+        timeout(Duration::from_secs(2), async {
+            tokio::try_join!(gateway, visitor)
+        })
+        .await??;
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn server_close_is_bounded_when_peer_stops_reading() -> Result<()> {
+        let (left, right) = tokio::io::duplex(256);
+        let mut conn = carrier(Box::new(left), Mode::Client);
+        let mut control = poll_fn(|cx| conn.poll_new_outbound(cx)).await?.compat();
+        send(&mut control, &Message::Ping {}).await?;
+        // Put the handshake on the wire, then stop polling the peer.
+        assert!(futures::poll!(poll_fn(|cx| conn.poll_next_inbound(cx))).is_pending());
+        let start = tokio::time::Instant::now();
+        let result = server(
+            Box::new(right),
+            |mut stream| async move {
+                stream.write_all(&[0; 1024]).await?;
+                Ok(())
+            },
+            |_, _| panic!("unexpected child stream"),
+        )
+        .await;
+        assert!(result.unwrap_err().is::<tokio::time::error::Elapsed>());
+        assert_eq!(start.elapsed(), CLOSE_TIMEOUT);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn incomplete_control_cannot_authorize_child_streams() {
         let (left, right) = tokio::io::duplex(1024);
         let mut conn = carrier(Box::new(left), Mode::Client);
@@ -218,12 +331,14 @@ mod tests {
     async fn incomplete_maximum_frames_release_all_opening_slots() {
         let (tx, rx) = mpsc::channel(PENDING + 1);
         let (accepted, mut seen) = mpsc::channel(1);
-        let driver = tokio::spawn(drive_server(tokio_stream::wrappers::ReceiverStream::new(rx),
+        let driver = tokio::spawn(drive_server(
+            tokio_stream::wrappers::ReceiverStream::new(rx),
             move |_, msg| {
                 assert!(matches!(msg, Message::Ping {}));
                 accepted.try_send(()).unwrap();
                 Ok(())
-            }));
+            },
+        ));
         let mut peers = Vec::new();
         for _ in 0..=PENDING {
             let (mut peer, wire) = tokio::io::duplex(8192);
@@ -277,7 +392,10 @@ mod tests {
             send(&mut rejected, &Message::Pong {}).await.unwrap();
             assert_eq!(rejected.read(&mut [0]).await.unwrap(), 0);
             send(&mut control, &Message::Ping {}).await.unwrap();
-            assert!(matches!(recv(&mut control).await.unwrap(), Message::Pong {}));
+            assert!(matches!(
+                recv(&mut control).await.unwrap(),
+                Message::Pong {}
+            ));
             let mut valid = streams.open().await.unwrap();
             send(&mut valid, &Message::Ping {}).await.unwrap();
             let mut peer = rx.recv().await.unwrap();

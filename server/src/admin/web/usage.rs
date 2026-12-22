@@ -95,11 +95,15 @@ impl Usage {
         if let Some(local) = row.local_name() {
             snapshot["local_name"] = local.into();
         }
-        snapshot["traffic"] = if kind == ProxyType::Sudp {
-            json!({"sent_framed":up, "received_framed":down})
+        if matches!(&row.activity, Activity::Traffic(progress, _) if progress.shared_http()) {
+            snapshot["shared_http"] = true.into();
         } else {
-            json!({"sent_plain":up, "received_plain":down})
-        };
+            snapshot["traffic"] = if kind == ProxyType::Sudp {
+                json!({"sent_framed":up, "received_framed":down})
+            } else {
+                json!({"sent_plain":up, "received_plain":down})
+            };
+        }
         if self.recent.len() >= RECENT {
             self.recent.pop_front();
         }
@@ -158,7 +162,9 @@ impl State {
         }
         for row in registry.connections.values() {
             if let Some(k) = key(row).filter(|k| include(k.0)) {
-                totals.entry(k).or_default().add(bytes(row), true);
+                let entry = totals.entry(k).or_default();
+                entry.add(bytes(row), true);
+                if row.idle_http() { entry.active -= 1; }
             }
         }
         drop(registry);

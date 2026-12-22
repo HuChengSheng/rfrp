@@ -1,4 +1,6 @@
 {
+  "autoPool": "자동 예열",
+  "fixedPool": "고정 목표",
   "balancing": "부하 분산",
   "round_robin": "라운드 로빈",
   "least_conn": "최소 연결",
@@ -236,6 +238,11 @@
   "replySize": "응답 크기 초과",
   "unknownSource": "비활성 소스",
   "addressMismatch": "주소 불일치",
+  "workMode": "작업 연결",
+  "muxMixed": "혼합",
+  "muxDedicated": "전용 연결",
+  "muxShared": "다중화 스트림",
+  "muxDefault": "기본 다중화",
   "multiplexed": "다중화",
   "sshAuth": "SSH 인증",
   "signature": "서명 알고리즘",

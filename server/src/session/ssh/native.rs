@@ -1,5 +1,5 @@
 //! OpenSSH -N -R. No shell or exec session is required or accepted.
-//! One task owns the SSH driver, listeners, and all active forwarded channels.
+//! The SSH driver supervises one forwarding task per authenticated session.
 use super::{keys, transport};
 use crate::admin;
 use anyhow::{ensure, Context, Result};
@@ -449,8 +449,21 @@ async fn connection(
         client,
         _session: session,
     };
+    // Keep polling the protocol while one busy forwarding loop handles all
+    // channels. Dropping the parent must also cancel its listeners and flows.
+    let mut forwarding = JoinSet::new();
+    forwarding.spawn(async move { owner.serve(handle, requests, flows).await });
     tokio::select! {
-        result=&mut driver=>result,
-        result=owner.serve(handle,requests,flows)=>result,
+        result = &mut driver => {
+            forwarding.abort_all();
+            let child = forwarding.join_next().await;
+            result?;
+            match child {
+                Some(Err(err)) if err.is_cancelled() => Ok(()),
+                Some(done) => done?,
+                None => Ok(()),
+            }
+        }
+        done = forwarding.join_next() => done.expect("one forwarding task")?,
     }
 }

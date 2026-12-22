@@ -1,6 +1,6 @@
 //! Run an rfrp gateway on the host application's Tokio runtime.
 //!
-//! See the [gateway guide](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/server)
+//! See the [v0.3.0 gateway guide](https://github.com/HuChengSheng/rfrp/tree/v0.3.0/sdk/rust/server)
 //! for a runnable example and a loopback configuration.
 //!
 //! Use [`NativeGateway::load`] with a native configuration and the dashboard disabled. TLS 1.3 is the default.
@@ -21,7 +21,7 @@
 //! use rfrp_server::Gateway;
 //!
 //! # async fn run(stop: impl std::future::Future<Output = ()>) -> anyhow::Result<()> {
-//! let gateway = Gateway::load_frp("gateway.toml").await?;
+//! let gateway = Gateway::load_frp("frps.toml").await?;
 //! let observer = gateway.observer();
 //! tokio::select! {
 //!     result = gateway.serve_network() => result,

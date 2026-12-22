@@ -1,4 +1,6 @@
 {
+  "autoPool": "自動予熱",
+  "fixedPool": "固定数",
   "balancing": "負荷分散",
   "round_robin": "ラウンドロビン",
   "least_conn": "最少接続",
@@ -236,6 +238,11 @@
   "replySize": "応答が大きすぎます",
   "unknownSource": "無効な送信元",
   "addressMismatch": "アドレス不一致",
+  "workMode": "業務接続",
+  "muxMixed": "混在",
+  "muxDedicated": "専用接続",
+  "muxShared": "多重化ストリーム",
+  "muxDefault": "既定の多重化",
   "multiplexed": "多重化",
   "sshAuth": "SSH 認証",
   "signature": "署名アルゴリズム",

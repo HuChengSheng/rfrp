@@ -5,9 +5,11 @@ import re
 import shutil
 import tomllib
 
-from release import required
+from release import guide, required
 
 PACKAGES = ("rfrp-client", "rfrp-server")
+SSH = "vendor/russh"
+SSH_ALIASES = {"rand": "ssh_rand", "sha2": "ssh_sha2"}
 SHARED = ("vendor/gtmpl_value_ng", "vendor/gtmpl-ng", "libs/json", "libs/config",
           "libs/auth", "libs/proxy", "libs/http", "libs/wire", "libs/gateway", "libs/native")
 CLI_MODULES = {"client": {"direct", "quick", "directory", "native_admin", "reload"},
@@ -20,14 +22,16 @@ def read(path):
 
 def merge(target, name, spec):
     spec = {"version": spec} if isinstance(spec, str) else dict(spec)
-    required(set(spec) <= {"version", "features", "default-features"} and spec.get("version"),
+    required(set(spec) <= {"version", "features", "default-features", "package"} and spec.get("version"),
              f"Review external dependency {name}")
     old = target.setdefault(name, spec)
     if old["version"] != spec["version"]:
         # The native library and the two engines specify different patch minima.
         versions = {old["version"], spec["version"]}
         required((name == "windows-sys" and versions == {"0.61", "0.61.2"})
-                 or (name == "zeroize" and versions == {"1", "1.9.2"}),
+                 or (name == "zeroize" and versions <= {"1", "1.7", "1.9.2"})
+                 or (name == "tokio" and versions == {"1", "1.17.0"})
+                 or (name == "subtle" and versions == {"2", "2.4"}),
                  f"Incompatible requirements for {name}: {versions}")
         old["version"] = max(versions, key=len)
     if old.get("default-features", True) or spec.get("default-features", True):
@@ -43,12 +47,28 @@ def dependencies(root, paths, role, v):
     internal = {read(root / path)["package"]["name"] for path in paths}
     for path in paths:
         manifest = read(root / path)
+        if path == SSH:
+            # Cargo cannot publish private path dependencies. Resolve only
+            # the SSH features enabled by the gateway in this workspace.
+            deps = manifest["dependencies"]
+            for feature in workspace["russh"]["features"]:
+                for entry in manifest["features"][feature]:
+                    if entry.startswith("dep:"):
+                        deps[entry[4:]].pop("optional", None)
+                    else:
+                        name, flag = entry.split("/")
+                        deps[name].setdefault("features", []).append(flag)
+            for name, alias in SSH_ALIASES.items():
+                deps[alias] = dict(deps.pop(name), package=name)
         groups = {"dependencies": manifest["dependencies"]}
         for cfg, group in manifest.get("target", {}).items():
             groups[f"target.'{cfg}'.dependencies"] = group["dependencies"]
         for section, deps in groups.items():
             table = tables.setdefault(section, {})
             for name, spec in deps.items():
+                if role == "server" and name == "thiserror" and path.startswith("vendor/gtmpl"):
+                    # Derive macros resolve thiserror by its canonical name.
+                    spec = read(root / SSH)["dependencies"]["thiserror"]
                 if isinstance(spec, dict) and spec.get("optional"):
                     continue
                 if name in internal:
@@ -95,7 +115,11 @@ def dependencies(root, paths, role, v):
 def bundle_module(src, dest, path, module, names, role):
     """Relocate workspace crate paths only in the staged copy, including serde paths."""
     excluded = CLI_MODULES.get(path, set())
-    paths = re.compile(r"\b(crate|" + "|".join(names) + r")(?=::)")
+    aliases = () if path == SSH else names
+    paths = re.compile(r"\b(" + "|".join(["crate", *aliases]) + r")(?=::)")
+    if path == SSH:
+        enabled = read(src.parents[2])["workspace"]["dependencies"]["russh"]["features"]
+        ssh_version = read(src.parent)["package"]["version"]
     for file in sorted(src.rglob("*")):
         rel = file.relative_to(src)
         if (not file.is_file() or rel == Path("main.rs") or rel.parts[0].split(".")[0] in excluded
@@ -109,6 +133,15 @@ def bundle_module(src, dest, path, module, names, role):
             shutil.copyfile(file, out)
             continue
         source = file.read_text(encoding="utf-8")
+        if path == SSH:
+            # Keep these features private so consumers cannot change the
+            # gateway algorithm set through Cargo feature unification.
+            source = re.sub(r'\bfeature\s*=\s*"([^"]+)"',
+                            lambda m: "all()" if m[1] in enabled else "any()", source)
+            source = re.sub(r"\b(rand|sha2)(?=::)", lambda m: SSH_ALIASES[m[1]], source)
+            source = source.replace("#![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)]", "")
+            source = source.replace('env!("CARGO_PKG_NAME")', '"russh"').replace(
+                'env!("CARGO_PKG_VERSION")', json.dumps(ssh_version))
         if path.startswith("vendor/"):
             # The upstream doctests use the original, separately published library names.
             source = re.sub(r"(?m)^([ \t]*)//[/!]", r"\1//", source)
@@ -134,14 +167,14 @@ def stage(root, folder, v):
         dest = folder / name
         src = dest / "src"
         src.mkdir(parents=True)
-        paths = (*SHARED, "libs/client-state", role) if role == "client" else (*SHARED, role)
+        paths = (*SHARED, "libs/client-state", role) if role == "client" else (*SHARED, SSH, role)
         modules = {p: read(root / p)["package"]["name"].replace("-", "_") for p in paths}
         package = read(sdk)["package"]
         required(package["name"] == name and package["version"] == v, f"Unexpected SDK identity {name}")
         manifest = f'''[package]
 name = "{name}"
 version = "{v}"
-edition = "2021"
+edition = "{'2024' if role == 'server' else '2021'}"
 description = "{package["description"]}"
 repository = "{package["repository"]}"
 documentation = "{package["documentation"]}"
@@ -158,7 +191,7 @@ unexpected_cfgs = {{ level = "warn", check-cfg = ['cfg(feature, values("standalo
 '''
         (dest / "Cargo.toml").write_text(manifest + dependencies(root, paths, role, v) + "\n", encoding="utf-8")
         for file in ("README.md", "README_zh.md"):
-            shutil.copyfile(sdk / file, dest / file)
+            (dest / file).write_bytes(guide(sdk / file, v))
         shutil.copyfile(root / "LICENSE", dest / "LICENSE")
         (dest / "licenses").mkdir()
         (dest / "examples").mkdir()

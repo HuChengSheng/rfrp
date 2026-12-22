@@ -1,0 +1,10 @@
+[[services]]
+name = "site"
+type = "http"
+port = 18080
+# rfrpc connects to this origin. The gateway route stays the same.
+target = "http://127.0.0.1:8080"
+
+# Keep this table even when empty. It enables the HTTP bridge so independent
+# visitors can reuse idle HTTP/1.1 connections to this service's origin.
+[services.http]

@@ -1,6 +1,6 @@
 # Security policy
 
-[简体中文](SECURITY_zh.md) · [Project overview](README.md)
+[简体中文](https://github.com/HuChengSheng/rfrp/blob/main/SECURITY_zh.md) · [Project overview](https://github.com/HuChengSheng/rfrp/blob/main/README.md)
 
 **[Report a vulnerability privately on GitHub](https://github.com/HuChengSheng/rfrp/security/advisories/new)**. Please keep security details out of public issues, discussions and pull requests.
 
@@ -8,8 +8,9 @@
 
 | Version | Security support |
 |---|---|
+| `0.3.x` | Supported. Use the latest patch release in this series. |
 | `0.2.x` | Supported. Use the latest patch release in this series. |
-| `0.1.x` | No longer maintained. Follow the [upgrade guide](docs/usage.md#upgrade-and-rollback). |
+| `0.1.x` | No longer maintained. Follow the [upgrade guide](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#upgrade-and-rollback). |
 | `main` | Reports are welcome for development builds. Include the commit ID. |
 
 ## What to report

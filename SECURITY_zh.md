@@ -1,6 +1,6 @@
 # 安全政策
 
-[English](SECURITY.md) · [项目介绍](README_zh.md)
+[English](https://github.com/HuChengSheng/rfrp/blob/main/SECURITY.md) · [项目介绍](https://github.com/HuChengSheng/rfrp/blob/main/README_zh.md)
 
 **[通过 GitHub 私下报告安全漏洞](https://github.com/HuChengSheng/rfrp/security/advisories/new)**。请勿在公开的 Issue、讨论或拉取请求中披露漏洞细节。
 
@@ -8,8 +8,9 @@
 
 | 版本 | 安全支持 |
 |---|---|
+| `0.3.x` | 提供安全支持，建议使用该系列最新补丁版本。 |
 | `0.2.x` | 提供安全支持，建议使用该系列最新补丁版本。 |
-| `0.1.x` | 已停止维护，请参阅[升级指南](docs/usage_zh.md#升级与回退)。 |
+| `0.1.x` | 已停止维护，请参阅[升级指南](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage_zh.md#升级与回退)。 |
 | `main` | 接受开发版本的漏洞报告，请注明提交 ID。 |
 
 ## 报告范围

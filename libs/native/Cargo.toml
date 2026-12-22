@@ -65,7 +65,7 @@ rustix = { version = "1", features = ["fs", "process"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 [target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
-pprof = { version = "0.15", default-features = false, features = ["prost-codec", "framehop-unwinder"] }
+rpprof = { version = "0.18.5", default-features = false, features = ["prost-codec", "framehop-unwinder"] }
 backtrace = "0.3"
 flate2 = "1"
 url = "2"

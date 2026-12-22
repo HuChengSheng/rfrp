@@ -138,6 +138,7 @@ export function groups(page:Page, d:Diagnostics, selected:Row): Group[] {
     add('sessionHealth',[
       ['expiring',timestamp(s.certificate_expires_unix),!!s.certificate_expires_unix && s.certificate_expires_unix*1000<Date.now()],
       ['multiplexed',client.multiplexed==null?undefined:bool(client.multiplexed)],
+      ['muxDefault',client.default_multiplex==null?undefined:bool(client.default_multiplex)],
       ['sshAuth',client.ssh_auth],['signature',s.ssh_signature],
       ['quota',s.proxies_used!=null?usage(s.proxies_used,s.proxy_limit):undefined],
       ['portQuota',s.ports_used!=null?usage(s.ports_used,s.port_limit):undefined],
@@ -167,6 +168,7 @@ export function groups(page:Page, d:Diagnostics, selected:Row): Group[] {
     }
     if (primary && pool) {
       add('poolTitle',[
+        ['autoPool',client.auth_method ? bool(!!pool.automatic) : undefined],
         ['requested',number(pool.requested)],['limit',pool.limit],['pool',pair(client.idle_work_connections??0,client.pool_count??0)],
         ['hits',client.prewarmed_connections],['demand',client.on_demand_connections],
         ['dynamic',pool.pending?t('pending'):bool(pool.dynamic)],['revision',pool.revision],['limitRevision',pool.limit_revision],

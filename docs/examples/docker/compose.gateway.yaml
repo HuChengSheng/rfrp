@@ -2,7 +2,7 @@
 services:
   gateway:
     # Set RFRPS_IMAGE to use a local build. Match the client on the other host.
-    image: ${RFRPS_IMAGE:-huchengsheng/rfrps:0.2.0}
+    image: ${RFRPS_IMAGE:-huchengsheng/rfrps:0.3.0}
     command: ["-c", "/etc/rfrp/rfrps.toml"]
     restart: unless-stopped
     volumes:

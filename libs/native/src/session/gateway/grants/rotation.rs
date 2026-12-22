@@ -31,7 +31,7 @@ pub(super) fn read_identity(config: &ServerConfig) -> Result<ServerIdentity> {
         if issuer.is_none() && files.ca_file.as_os_str().is_empty() {
             return Err(reload::restart("gateway_ca_file"));
         }
-        ServerIdentity::load_accounts(files, issuer, true)
+        ServerIdentity::load_accounts(files, issuer, true, config.transport.protocol)
     } else {
         ServerIdentity::load(files, issuer, true)
     }
@@ -195,8 +195,8 @@ mod tests {
         assert!(registry.claim("edge", &old, "stale", &[], tx.clone()).is_err());
         let current = registry.grant("edge");
         let _lease = registry.claim("edge", &current, "fresh", &[], tx).unwrap();
-        let spare = || Work::Standby { requested: 1, revision: None, limit_revision:None, wire: Box::new(tokio::io::duplex(64).0) };
-        let work = Work::OnDemand { service:"app".into(), ticket:"ticket".into(), ready:true, backend:None,
+        let spare = || Work::Standby { mode: WorkMode::Independent, requested: 1, revision: None, limit_revision:None, wire: Box::new(tokio::io::duplex(64).0) };
+        let work = Work::OnDemand { mode: WorkMode::Independent, service:"app".into(), ticket:"ticket".into(), ready:true, backend:None,
                                     wire:Box::new(tokio::io::duplex(64).0) };
         assert!(registry.dispatch("edge", Source::Independent(&old), "fresh", spare()).is_err());
         assert!(registry.dispatch("edge", Source::Independent(&old), "fresh", work).is_err());

@@ -1,7 +1,7 @@
 //! Read each file once. The acceptor, public diagnostics and preview digest
 //! must all describe the same bytes even when deployment replaces a file.
 use super::*;
-use crate::config::{Field, Hint};
+use crate::config::{Field, Hint, Protocol};
 use rustls::pki_types::UnixTime;
 use std::collections::BTreeSet;
 use x509_parser::{extensions::GeneralName, parse_x509_certificate};
@@ -141,14 +141,15 @@ impl GatewayIssuer {
 
 impl ServerIdentity {
     pub(crate) fn load(files: &TlsFiles, issuer: Option<&Path>, reload: bool) -> Result<Self> {
-        Self::build(files, issuer, reload, false)
+        Self::build(files, issuer, reload, None)
     }
 
-    pub(crate) fn load_accounts(files: &TlsFiles, issuer: Option<&Path>, reload: bool) -> Result<Self> {
-        Self::build(files, issuer, reload, true)
+    pub(crate) fn load_accounts(files: &TlsFiles, issuer: Option<&Path>, reload: bool, protocol: Protocol) -> Result<Self> {
+        Self::build(files, issuer, reload, Some(protocol))
     }
 
-    fn build(files: &TlsFiles, issuer: Option<&Path>, reload: bool, accounts: bool) -> Result<Self> {
+    fn build(files: &TlsFiles, issuer: Option<&Path>, reload: bool, account_protocol: Option<Protocol>) -> Result<Self> {
+        let accounts = account_protocol.is_some();
         let strict = accounts || reload;
         let (anchors, client_roots) = if accounts && files.ca_file.as_os_str().is_empty() {
             ensure!(!reload || issuer.is_some(),
@@ -198,11 +199,9 @@ impl ServerIdentity {
             .context(Field("tls.key_file".into()))?;
         let key_error = || crate::config::invalid("tls.key_file",
             "cannot load the gateway key pair. Check the key format and that it matches tls.cert_file");
-        let accept = |mut cfg: rustls::ServerConfig| {
-            cfg.alpn_protocols = vec![if accounts { auth::FILE } else { ALPN }.to_vec()];
-            cfg.send_tls13_tickets = 0;
-            TlsAcceptor::from(Arc::new(cfg))
-        };
+        // A configured client CA also permits switching to mTLS on user reload.
+        let resume_work = account_protocol == Some(Protocol::Tcp) && client_roots.is_empty();
+        let accept = |cfg| gateway_acceptor(cfg, if accounts { auth::FILE } else { ALPN }, resume_work);
         // Construct both account policies from a single validated snapshot.
         // Changing users can switch the policy without reading TLS files.
         let (acceptor, required) = if client_roots.is_empty() {

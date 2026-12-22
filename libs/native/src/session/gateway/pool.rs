@@ -1,5 +1,6 @@
 //! Spare sockets belong to one authenticated control run. Never wait for a
 //! standby write or read in the control loop, including during keepalive.
+mod elastic;
 use super::*;
 use futures::FutureExt;
 use std::collections::VecDeque;
@@ -16,6 +17,11 @@ pub(super) struct Pool {
     pub(super) limit_revision: Option<u64>,
     idle: VecDeque<Wire>,
     handshakes: JoinSet<Result<Option<Wire>>>,
+    probing: JoinSet<Result<Wire>>,
+    retiring: JoinSet<()>,
+    auto: bool,
+    scale: elastic::Elastic,
+    replenished: bool,
 }
 
 impl Pool {
@@ -29,17 +35,109 @@ impl Pool {
             limit_revision: None,
             idle: VecDeque::new(),
             handshakes: JoinSet::new(),
+            probing: JoinSet::new(),
+            retiring: JoinSet::new(),
+            auto: false,
+            scale: elastic::Elastic::new(Instant::now()),
+            replenished: false,
         }
     }
 
-    fn publish(&self) {
+    fn publish(&mut self) {
+        let idle = self.idle.len() + self.probing.len();
+        self.scale.observe(idle, Instant::now());
+        self.stats.target.store(self.scale.target, Ordering::Release);
         self.stats.idle.store(self.idle.len(), Ordering::Release);
+    }
+
+    pub(super) fn configure(&mut self, auto: bool, requested: usize) {
+        self.auto = auto;
+        {
+            let mut policy = self.stats.policy.lock().unwrap();
+            policy.automatic = auto;
+            policy.requested = Some(requested);
+        }
+        self.requested = Some(requested);
+        self.scale.reset(requested.min(self.limit), Instant::now());
+        self.replenished = false;
+        self.publish();
+    }
+
+    pub(super) fn restart_window(&mut self) {
+        self.scale.reset(self.scale.target, Instant::now());
+        self.publish();
+    }
+
+    pub(super) fn restore_target(&mut self) {
+        if let Some(requested) = self.requested { self.configure(self.auto, requested); }
+    }
+
+    pub(super) fn target(&self) -> usize { self.scale.target }
+
+    fn adjust(&mut self, target: usize) -> Message {
+        let growing = target > self.scale.target;
+        self.scale.epoch += 1;
+        self.scale.reset(target, Instant::now());
+        self.replenished = !growing;
+        while self.idle.len() > target {
+            let wire = self.idle.pop_back().unwrap();
+            self.retire(wire);
+        }
+        self.publish();
+        Message::PoolTarget { epoch: self.scale.epoch, target }
+    }
+
+    fn retire(&mut self, mut wire: Wire) {
+        let epoch = self.scale.epoch;
+        let target = self.scale.target;
+        if self.retiring.len() < crate::config::MAX_POOL_COUNT {
+            self.retiring.spawn(async move {
+                let _ = timeout(CLOSE_TIMEOUT, async {
+                    send(&mut wire, &Message::Retire { epoch, target }).await?;
+                    wire.shutdown().await?;
+                    Ok::<_, anyhow::Error>(())
+                }).await;
+            });
+        }
+    }
+
+    pub(super) fn missed(&mut self) -> Option<Message> {
+        if !self.auto || !self.probing.is_empty() { return None; }
+        if !self.replenished {
+            self.restart_window();
+            return None;
+        }
+        let next = self.scale.miss(self.limit, Instant::now())?;
+        Some(self.adjust(next))
+    }
+
+    pub(super) fn shrink(&mut self) -> Option<Message> {
+        if !self.auto || !self.replenished { return None; }
+        let target = self.scale.shrink(Instant::now())?;
+        Some(self.adjust(target))
     }
 
     pub(super) async fn shutdown(&mut self) {
         self.idle.clear();
+        self.scale.reset(0, Instant::now());
         self.publish();
+        self.probing.shutdown().await;
+        self.retiring.shutdown().await;
         self.handshakes.shutdown().await;
+    }
+
+    pub(super) fn clear_idle(&mut self) {
+        self.scale.reset(0, Instant::now());
+        self.replenished = false;
+        self.probing = JoinSet::new();
+        self.retiring = JoinSet::new();
+        self.idle.clear();
+        self.handshakes = JoinSet::new();
+        self.publish();
+    }
+
+    pub(super) fn empty_or_disabled(&self) -> bool {
+        self.idle.is_empty() && self.probing.is_empty() && self.handshakes.is_empty() && self.requested.unwrap_or(0) == 0
     }
 
     pub(super) fn dynamic(&self) -> bool {
@@ -47,22 +145,23 @@ impl Pool {
     }
 
     pub(super) fn set_limit(&mut self, limit: usize, revision: u64) {
-        self.idle.clear();
-        self.handshakes = JoinSet::new();
+        self.clear_idle();
         self.limit = limit;
+        self.restore_target();
         self.limit_revision = Some(revision);
         let mut policy = self.stats.policy.lock().unwrap();
         policy.limit = limit;
         policy.limit_revision = Some(revision);
         policy.pending = true;
+        drop(policy);
         self.publish();
     }
 
     // After a batch commits, no idle socket or pending heartbeat from the
     // old pool may return. Active relays are owned by the control session.
     pub(super) fn resize(&mut self, revision: u64, requested: usize) -> usize {
-        self.idle.clear();
-        self.handshakes = JoinSet::new();
+        self.clear_idle();
+        self.configure(self.auto,requested);
         self.requested = Some(requested);
         self.revision = Some(revision);
         let target = requested.min(self.limit);
@@ -70,10 +169,12 @@ impl Pool {
         // assignments and refills only touch the atomic counters.
         let mut policy = self.stats.policy.lock().unwrap();
         *policy = PoolPolicy {
+            automatic: self.auto,
             requested: Some(requested), limit: self.limit, dynamic: true,
             revision: Some(revision), pending: revision != 0,
             limit_revision: self.limit_revision,
         };
+        drop(policy);
         self.publish();
         target
     }
@@ -96,12 +197,14 @@ impl Pool {
         {
             return;
         }
-        let target = requested.min(self.limit);
+        let target = if self.auto { self.scale.target } else { requested.min(self.limit) };
         // At most one reply can be pending when the gateway disables pooling.
-        if self.idle.len() + self.handshakes.len() >= target.max(1) {
+        if self.idle.len() + self.handshakes.len() + self.probing.len() >= target.max(1) {
+            if self.auto { self.retire(wire); }
             return;
         }
         if self.requested.is_none() {
+            if !self.auto { self.scale.reset(target, Instant::now()); }
             self.requested = Some(requested);
             self.stats.policy.lock().unwrap().requested = Some(requested);
         }
@@ -129,13 +232,13 @@ impl Pool {
         // Ping and Open cannot overlap on a socket. While waiting for the
         // reply, an arriving visitor can still use the on-demand path.
         for mut wire in self.idle.drain(..) {
-            self.handshakes.spawn(async move {
+            self.probing.spawn(async move {
                 timeout(DEADLINE, async {
                     send(&mut wire, &Message::Ping {}).await?;
                     ensure!(matches!(recv(&mut wire).await?, Message::Pong {}), "invalid standby reply");
                     Ok::<_, anyhow::Error>(())
                 }).await??;
-                Ok(Some(wire))
+                Ok(wire)
             });
         }
         self.publish();
@@ -143,9 +246,14 @@ impl Pool {
 
     pub(super) async fn maintain(&mut self) {
         tokio::select! {
+            Some(result) = self.probing.join_next(), if !self.probing.is_empty() => {
+                if let Ok(Ok(wire)) = result { self.return_idle(wire); }
+            }
+            Some(_) = self.retiring.join_next(), if !self.retiring.is_empty() => {}
             Some(result) = self.handshakes.join_next(), if !self.handshakes.is_empty() => {
                 if let Ok(Ok(Some(wire))) = result {
-                    self.idle.push_back(wire);
+                    self.replenished = true;
+                    self.return_idle(wire);
                 }
             }
             index = poll_fn(|cx| {
@@ -162,6 +270,14 @@ impl Pool {
         }
         self.publish();
     }
+
+    fn return_idle(&mut self, wire: Wire) {
+        if self.idle.len() < self.scale.target {
+            self.idle.push_back(wire);
+        } else {
+            self.retire(wire);
+        }
+    }
 }
 
 pub(super) async fn assign(
@@ -172,7 +288,7 @@ pub(super) async fn assign(
     expires: Instant,
 ) -> Result<(Option<Wire>, Option<Outcome>)> {
     let message = timeout_at(expires, async {
-        send(&mut wire, &Message::Open { ticket: ticket.clone(), service: service.into() }).await?;
+        send(&mut wire, &Message::Open { ticket: ticket.clone(), service: service.into(), stream: None }).await?;
         recv(&mut wire).await
     }).await.context("standby assignment deadline exceeded")??;
     match message {
@@ -196,6 +312,53 @@ mod tests {
         assert!(matches!(recv(&mut peer).await.unwrap(), Message::StandingBy { pool_count }
             if pool_count == count.min(pool.limit)));
         peer
+    }
+
+    #[tokio::test]
+    async fn manual_limit_change_invalidates_old_automatic_slots() {
+        let mut pool = Pool::new(16, Arc::default());
+        pool.configure(true, 1);
+        pool.resize(0, 1);
+        let mut peer = admitted(&mut pool, 1).await;
+        assert!(pool.missed().is_none());
+        assert!(pool.missed().is_some());
+        pool.set_limit(0, 1);
+        assert_eq!(pool.target(), 0);
+        assert!(pool.take().is_none());
+        assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
+        pool.confirm_limit(1);
+        pool.set_limit(8, 2);
+        pool.confirm_limit(2);
+        assert_eq!(pool.target(),1);
+        let _spare = admitted(&mut pool, 1).await;
+        pool.heartbeat();
+        assert!(pool.missed().is_none());
+        assert!(pool.missed().is_none());
+        assert_eq!(pool.target(),1);
+    }
+
+    #[tokio::test]
+    async fn automatic_retirement_keeps_surviving_spares_and_hits() {
+        let mut pool = Pool::new(16, Arc::default());
+        pool.configure(true,1);
+        let mut first = admitted(&mut pool,1).await;
+        assert!(pool.missed().is_none());
+        assert!(matches!(pool.missed(),Some(Message::PoolTarget {target:4,..})));
+        let mut extras = Vec::new();
+        for _ in 0..3 {
+            let (socket,mut peer) = tokio::io::duplex(512);
+            pool.admit(1,None,Box::new(socket));
+            pool.maintain().await;
+            assert!(matches!(recv(&mut peer).await.unwrap(),Message::StandingBy{pool_count:4}));
+            extras.push(peer);
+        }
+        assert!(matches!(pool.adjust(1), Message::PoolTarget{epoch:2,target:1}));
+        for mut peer in extras {
+            assert!(matches!(recv(&mut peer).await.unwrap(),Message::Retire{epoch:2,target:1}));
+        }
+        let mut wire = pool.take().unwrap();
+        wire.write_all(b"ok").await.unwrap();
+        assert_eq!(first.read_u16().await.unwrap(),u16::from_be_bytes(*b"ok"));
     }
 
     #[tokio::test]
@@ -290,7 +453,7 @@ mod tests {
         assert_eq!(stats.snapshot()["prewarmed_connections"], 1);
         let assign = assign(wire, "run", "ticket".into(), "docs", Instant::now() + DEADLINE);
         let reply = async {
-            let Message::Open { ticket, service } = recv(&mut peer).await.unwrap() else { panic!() };
+            let Message::Open { ticket, service, stream: None } = recv(&mut peer).await.unwrap() else { panic!() };
             send(&mut peer, &Message::Work {
                 version: VERSION, run: "run".into(), ticket, service, backend_ready: true, backend: None,
             }).await.unwrap();

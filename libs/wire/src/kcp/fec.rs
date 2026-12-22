@@ -1,5 +1,5 @@
 //! xtaci/kcp-go's systematic 10+3 Reed-Solomon framing for frp streams.
-use reed_solomon_erasure::galois_8::ReedSolomon;
+use sia_reed_solomon::ReedSolomon;
 use std::collections::VecDeque;
 
 const DATA: usize = 10;
@@ -147,6 +147,27 @@ fn payload(shard: &[u8]) -> Option<&[u8]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parity_matches_kcp_go_for_unequal_payloads() {
+        // Reference: klauspost/reedsolomon v1.12.0, New(10, 3), Encode.
+        // Each data shard starts with its little-endian size including the prefix.
+        let mut codec = Codec::default();
+        let mut frames = Vec::new();
+        for i in 0..DATA {
+            let payload: Vec<_> = (2..i + 3).map(|j| (i * 19 + j) as u8).collect();
+            frames.extend(codec.encode(&payload));
+        }
+        let parity = [
+            [142, 0, 62, 239, 62, 175, 67, 237, 9, 255, 140, 113],
+            [61, 0, 230, 184, 203, 105, 18, 72, 217, 225, 155, 199],
+            [249, 0, 226, 32, 90, 31, 198, 114, 162, 32, 254, 226],
+        ];
+        assert_eq!(frames.len(), TOTAL);
+        for (frame, expected) in frames[DATA..].iter().zip(parity) {
+            assert_eq!(&frame[6..], expected);
+        }
+    }
 
     #[test]
     fn three_erasures_reordering_and_sequence_rollover() {

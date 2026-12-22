@@ -48,6 +48,14 @@ pub(super) struct Selection {
 }
 
 impl Selection {
+    pub(super) fn into_parts(self) -> (Sender, Load) {
+        (self.tx, self.load)
+    }
+
+    pub(super) fn owner(&self) -> &Sender {
+        &self.tx
+    }
+
     // The registration outlives a rule or strategy change. A later least_conn
     // decision needs the work admitted under the previous policy as well.
     fn new(tx: Sender, inflight: Arc<AtomicUsize>) -> Self {
@@ -194,6 +202,7 @@ mod tests {
         let (a, first) = member("a");
         let (b, second) = member("b");
         let group = Group {
+            rule_id: 0,
             members: vec![a, b],
             scheduler: Scheduler::new(Strategy::LeastConn),
             connect_port: None,

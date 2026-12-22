@@ -56,6 +56,12 @@ export const lang = computed<Language>({
 })
 watchEffect(() => { document.documentElement.lang = lang.value })
 export const t = (id:Word) => words[lang.value][id]
+export function workMode(row:{work_mode?:string,multiplex?:boolean}) {
+  if (row.work_mode === 'mixed') return t('muxMixed')
+  if (row.work_mode === 'independent' || row.multiplex === false) return t('muxDedicated')
+  if (row.work_mode === 'multiplexed' || row.multiplex === true) return t('muxShared')
+  return undefined
+}
 export function account(row:{user?:string|null,auth_method?:string}) {
   if (!row.auth_method) return row.user || undefined
   const method = row.auth_method==='mtls' ? 'mTLS' : row.auth_method==='oidc' ? 'OIDC' : 'Token'

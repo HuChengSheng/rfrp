@@ -1,32 +1,32 @@
 # rfrp-server
 
-[English](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/server/README.md) · [已发布 API](https://docs.rs/rfrp-server) · [示例](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/server/examples) · [项目主页](https://github.com/HuChengSheng/rfrp)
+[English](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/server/README.md) · [已发布 API](https://docs.rs/rfrp-server/0.3.0/rfrp_server/) · [示例](https://github.com/HuChengSheng/rfrp/tree/v0.3.0/sdk/rust/server/examples) · [项目主页](https://github.com/HuChengSheng/rfrp)
 
 在 Tokio 应用中接收隧道连接并监听映射端口。网络网关应用只需依赖网关 SDK。宿主提供 Tokio 运行时并管理退出。两种模式都读取已有的可信配置文件，嵌入式宿主不能通过 SDK 执行外部凭据命令。
 
 | 模式 | 入口 | 对端 |
 |---|---|---|
-| 原生 | `NativeGateway::load` | 运行原生模式的 rfrp v0.2.0 客户端。 |
+| 原生 | `NativeGateway::load` | 已发布的 0.3.0 包与 v0.3.0 端点配对。本地源码构建请使用同一修订的对端。 |
 | frp | `Gateway::load_frp` | 官方 frp v0.72.0 或运行兼容模式的 rfrp。 |
 
 ## 添加依赖
 
-示例使用 Rust 1.97.1、C/C++ 编译器、CMake 和 Perl。从 [crates.io](https://crates.io/crates/rfrp-server) 安装时，在宿主的 `Cargo.toml` 中添加以下依赖。已发布的网关包依赖同版本客户端包以共享虚拟通道类型，默认不启用客户端引擎。
+示例使用 Rust 1.97.1、C/C++ 编译器、CMake 和 Perl。从 [crates.io](https://crates.io/crates/rfrp-server/0.3.0) 安装时，在宿主的 `Cargo.toml` 中添加以下依赖。已发布的网关包依赖同版本客户端包以共享虚拟通道类型，默认不启用客户端引擎。
 
 ```toml
 [dependencies]
-rfrp-server = "0.2.0"
+rfrp-server = "0.3.0"
 anyhow = "1"
 tokio = { version = "1", features = ["macros", "rt", "signal", "time", "net"] }
 ```
 
-v0.2.0 SDK 可直接使用两种模式。v0.1.1 SDK 仅提供 frp 兼容接口。原生模式下，v0.1.1 与 v0.2.0 的端点无法互通，请同时升级客户端和网关。
+v0.3.0 SDK 可直接使用两种模式。v0.1.1 SDK 仅提供 frp 兼容接口。原生模式下，v0.3.0 与 v0.2.0、v0.1.1 的端点无法互通，请同时升级客户端和网关。
 
-以下示例使用 [v0.2.0 源码](https://github.com/HuChengSheng/rfrp/tree/v0.2.0)。本地开发时，也可以将依赖改为 `rfrp-server = { path = "/path/to/rfrp/sdk/rust/server" }` 并替换为实际路径。
+以下示例使用 [v0.3.0 源码](https://github.com/HuChengSheng/rfrp/tree/v0.3.0)。本地开发时，也可以将依赖改为 `rfrp-server = { path = "/path/to/rfrp/sdk/rust/server" }` 并替换为实际路径。
 
 ## 运行原生示例
 
-[客户端示例](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/client/examples/native_client.rs)和[网关示例](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/server/examples/native_server.rs)将 TCP 连接从 `127.0.0.1:6000` 转发到 `127.0.0.1:8080`。[网关配置](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/server/examples/native_server.toml)只允许映射 6000 端口。[客户端配置](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/client/examples/native_client.toml)使用 `demo` 账户认证，`demo-laptop` 是实例标识。
+[客户端示例](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/client/examples/native_client.rs)和[网关示例](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/server/examples/native_server.rs)将 TCP 连接从 `127.0.0.1:6000` 转发到 `127.0.0.1:8080`。[网关配置](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/server/examples/native_server.toml)只允许映射 6000 端口。[客户端配置](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/client/examples/native_client.toml)使用 `demo` 账户认证，`demo-laptop` 是实例标识。
 
 在仓库根目录使用类 Unix 终端，准备 OpenSSL、Python 3，并使用 Cargo 默认构建目录。以下命令创建私有目录并打印路径。HTTP 服务只公开 `www` 子目录。如果已有服务监听 8080 端口，可跳过最后一条命令。
 
@@ -55,17 +55,19 @@ python3 -m http.server 8080 --bind 127.0.0.1 --directory www
 
 按 Ctrl+C 依次停止客户端、网关和 HTTP 服务。两端都可通过第一个参数指定配置文件路径。原生模式的 `token_file` 相对于配置文件所在目录解析。请妥善保管 `native.key`。
 
-示例使用 TLS 1.3 和网关内存证书。转发 HTTP 不会改变隧道加密设置。两端的 `transport.protocol` 可选 `tcp`、`websocket`、`wss` 和 `quic`。QUIC 使用 UDP，始终启用复用。明文传输仅适用于 TCP，要求两端显式设置 `transport.encryption = "off"` 并配置独立 SCRAM 凭据。详见[原生配置](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration_zh.md)。
+示例默认使用 TLS 1.3 和自动证书。即使后端使用 HTTP，也无需修改隧道加密选项。更换协议时，在两端的 `transport.protocol` 中设置相同的值，可选 `tcp`、`websocket`、`wss` 或 `quic`。使用 QUIC 时请放通网关 UDP 端口。见[原生配置](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/docs/configuration_zh.md)。
 
 ## 原生网关生命周期
 
-[`NativeGateway::load(path).await?`](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/server/examples/native_server.rs) 读取已有配置。宿主管理服务任务和退出信号。`serve_network()` 会取得网关所有权，请在调用前获取所需句柄。运行该 Future 才开始监听，丢弃它会停止服务。
+1. 调用 [`NativeGateway::load(path).await?`](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/server/examples/native_server.rs) 加载已有的网关配置。
+2. 从下表选择需要的查询或重载句柄，在调用 `serve_network()` 前保存它们。
+3. 在宿主程序中运行 `serve_network()` 返回的 Future 来启动监听。宿主程序负责处理退出信号。丢弃该 Future 即可停止网关。
 
-省略 `[web]` 和 `[metrics]`，或将两处 `enabled` 均设为 `false`。SDK 不启动仪表盘、指标监听或 CLI。可选的 [SSH 监听](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration_zh.md#ssh-反向转发)仅接受公钥认证，省略 `[ssh]` 即可关闭。
+省略 `[web]` 和 `[metrics]`，或将两处 `enabled` 均设为 `false`。SDK 不启动仪表盘、指标监听或 CLI。可选的 [SSH 监听](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/docs/configuration_zh.md#ssh-反向转发)仅接受公钥认证，省略 `[ssh]` 即可关闭。
 
 | 句柄 | 用途 |
 |---|---|
-| `gateway.observer()` | 只读查询状态、会话、映射、连接和事件。用 `query("status", 0)` 查看总数。调用 `live("clients", None)` 获取首页，随后原样传回 `next_cursor`。游标失效后从头查询。 |
+| `gateway.observer()` | 用 `query("status", 0)` 查看总数，用 `native_traffic` 查看原生流量。用 `live("clients", None)` 查询第一页，后续原样传回 `next_cursor`。游标失效时重新查询第一页。 |
 | `gateway.users()` | 使用账户配置时返回 `Some(Users)`。`summary()` 返回修订号、启用和禁用数量，`list()` 列出认证方式及有效端口。独立设备授权没有此句柄。 |
 | `gateway.private_policy()` | 重载 `[[private_services]]`，撤销受影响的访问。 |
 | `gateway.shared_routes()` | 更新已有监听端口的 `[[routes]]`。持久 HTTP 连接上的新请求也会使用新规则。 |
@@ -73,11 +75,11 @@ python3 -m http.server 8080 --bind 127.0.0.1 --directory www
 
 只将重载句柄交给受信任的宿主。修改原文件，调用相应句柄的 `preview().await?` 并核对结果，再将返回的 `previewId` 以 `&str` 传给 `apply(id).await?`。预览编号失效时重新预览。比如将 `[auth.users.demo]` 表的内容替换为 `enabled = false`，应用账户变更后会断开该账户的所有会话。
 
-[压缩策略](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration_zh.md#压缩)由客户端选择。网关配置中请省略 `transport.compression`。私有中转的每一段各自采用对应客户端的策略，PTCP 直连的两个方向均使用访问端策略。
+[压缩策略](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/docs/configuration_zh.md#压缩)由客户端选择。网关配置中请省略 `transport.compression`。私有中转的每一段各自采用对应客户端的策略，PTCP 直连的两个方向均使用访问端策略。
 
 ## 运行 frp 兼容示例
 
-先停止原生客户端和网关，释放 6000 端口。保留或重新启动 8080 端口的 HTTP 服务。回到仓库根目录，另建私有工作目录并生成 [frp 本机联调凭据](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp_zh.md#在一台机器上试通)。
+先停止原生客户端和网关，释放 6000 端口。保留或重新启动 8080 端口的 HTTP 服务。回到仓库根目录，另建私有工作目录并生成 [frp 本机联调凭据](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/docs/frp_zh.md#在一台机器上试通)。
 
 ```sh
 (

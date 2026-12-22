@@ -254,25 +254,43 @@ impl Link {
         }
     }
 
-    // Keep QUIC alive until both participants have received the codec FIN.
+    pub async fn transfer_tcp(
+        self, socket: tokio::net::TcpStream, limit: Option<&rfrp_proxy::bandwidth::Limiter>,
+        progress: Option<&crate::codec::RelayProgress>,
+    ) -> Result<RelayStats> {
+        let mut endpoint = crate::codec::TcpEndpoint::new(socket);
+        let result = self.transfer(&mut endpoint, limit, progress).await;
+        endpoint.finish(result)
+    }
+
+    // Keep QUIC alive until both participants have retired their data stream.
     // Lease cancellation wins even on an otherwise idle direct stream.
     pub async fn transfer<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         mut self,
         socket: S,
         limit: Option<&rfrp_proxy::bandwidth::Limiter>,
+        progress: Option<&crate::codec::RelayProgress>,
     ) -> Result<RelayStats> {
         let stats = tokio::select! {
             biased;
             _ = self.lease.read_u8() => bail!("private direct lease ended"),
-            result = crate::codec::transfer(socket, &mut self.stream, self.compression, None, limit) => result?,
+            result = crate::codec::transfer(socket, &mut self.stream, self.compression, progress, limit) => result,
         };
-        timeout(DEADLINE, async {
+        // Reuse the lease barrier for an explicit RESET so dropping the
+        // direct endpoint does not discard it before the peer can read it.
+        let budget = match &stats {
+            Ok(_) => DEADLINE,
+            Err(err) if crate::codec::failure(err).and_then(|f| f.reason()).is_some() =>
+                crate::codec::RESET_TIMEOUT,
+            Err(_) => return stats,
+        };
+        timeout(budget, async {
             self.lease.write_u8(1).await?;
             self.lease.flush().await?;
             finished(&mut self.lease).await
         })
         .await??;
-        Ok(stats)
+        stats
     }
 }
 

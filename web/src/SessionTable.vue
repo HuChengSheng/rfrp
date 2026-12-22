@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { link, type Row, type Summary } from './data'
-import { t, number, duration, date, lang, since, account } from './i18n'
+import { t, number, duration, date, lang, since, account, workMode } from './i18n'
 import Icon from './Icon.vue'
 defineProps<{ data:Summary; rows:Row[]; monitor?:boolean; compact?:boolean }>()
 const short = (s:string) => s.length > 14 ? s.slice(0,8)+'…'+s.slice(-4) : s
@@ -30,10 +30,11 @@ const short = (s:string) => s.length > 14 ? s.slice(0,8)+'…'+s.slice(-4) : s
             <span class="truncate">{{ row.client_id }}<small :title="row.run_id">{{ account(row) || short(row.run_id) }}</small></span>
           </a></td>
           <td><span class="pill good"><i/>{{ t('online') }}</span></td>
-          <td v-if="!compact" :data-label="t('protocol')">{{ row.transport_protocol?.toUpperCase() ?? 'TCP' }} {{ row.wire_protocol }}</td>
+          <td v-if="!compact" :data-label="t('protocol')">{{ row.transport_protocol?.toUpperCase() ?? 'TCP' }} {{ row.wire_protocol }}<small v-if="workMode(row)">{{ workMode(row) }}</small></td>
           <td :data-label="t('pool')">{{ row.pool_policy ? number(row.idle_work_connections)+' / '+number(row.pool_count) : '—' }}
             <small class="warn" v-if="row.pool_policy?.pending">{{ t('pending') }}</small>
             <small v-else-if="(row.pool_policy?.requested ?? 0) > (row.pool_count ?? 0)">{{ t('limited') }}</small>
+            <small v-else-if="data.mode==='native' && row.pool_policy">{{ t(row.pool_policy.automatic ? 'autoPool' : 'fixedPool') }}</small>
           </td>
           <template v-if="monitor && data.mode==='frp'">
             <td :data-label="t('heartbeat')" :class="{warn:(row.monitor?.heartbeat_remaining_ms ?? Infinity)<5000}">{{ row.monitor?.heartbeat_age_ms != null ? since(row.monitor.heartbeat_age_ms/1000) : '—' }}</td>

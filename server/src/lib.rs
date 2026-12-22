@@ -413,6 +413,7 @@ async fn command(input: Vec<String>) -> Result<()> {
                 None => None,
             };
             let prepared = rfrp_native::session::PreparedServer::new(cfg)?;
+            info["codecCapacity"] = json!(rfrp_native::codec::active_capacity());
             let events = prepared.logger();
             let mut log = rfrp_config::logging::Log::default();
             if !events.enabled() { log.start()?; }
@@ -515,7 +516,8 @@ async fn command(input: Vec<String>) -> Result<()> {
 #[doc(hidden)]
 pub fn run_cli() -> Result<()> {
     let mut args = std::env::args().skip(1).collect();
-    let runtime = rfrp_config::runtime::standalone(&mut args)?;
+    let (runtime, capacity) = rfrp_config::runtime::standalone(&mut args)?;
+    rfrp_native::codec::configure(&runtime, capacity)?;
     let result = runtime.block_on(command(args));
     drop(runtime);
     rfrp_config::logging::drain();

@@ -3,7 +3,7 @@
 # To use a matching source build, set RFRPS_IMAGE and RFRPC_IMAGE together.
 services:
   keygen:
-    image: ${RFRPS_IMAGE:-huchengsheng/rfrps:0.2.0}
+    image: ${RFRPS_IMAGE:-huchengsheng/rfrps:0.3.0}
     # The image runs as UID 65532. A fresh volume inherits /etc/rfrp permissions.
     volumes:
       - keys:/etc/rfrp
@@ -23,7 +23,7 @@ services:
         target: /etc/rfrp/rfrps.toml
 
   gateway:
-    image: ${RFRPS_IMAGE:-huchengsheng/rfrps:0.2.0}
+    image: ${RFRPS_IMAGE:-huchengsheng/rfrps:0.3.0}
     command: ["-c", "/etc/rfrp/rfrps.toml"]
     depends_on:
       keygen:
@@ -46,7 +46,7 @@ services:
     networks: [tunnel]
 
   client:
-    image: ${RFRPC_IMAGE:-huchengsheng/rfrpc:0.2.0}
+    image: ${RFRPC_IMAGE:-huchengsheng/rfrpc:0.3.0}
     command: ["-c", "/etc/rfrp/rfrpc.toml"]
     depends_on:
       gateway:

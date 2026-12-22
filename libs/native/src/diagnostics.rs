@@ -69,6 +69,10 @@ pub struct Fields<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_target: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pool_target: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<&'static str>,
 }
 

@@ -12,7 +12,7 @@ import tomllib
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from release import required, version
+from release import guide, required, version
 from sdk_bundle import PACKAGES, stage
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,7 +28,7 @@ def check_consumers(folder):
         required(not blocked, f"{' '.join([name, *features])} contains {sorted(blocked)}")
 
     cli = {"clap", "rfrp-management", "rfrpc", "rfrps"}
-    client_only = {"s2n-quic", "ntlmclient"}
+    client_only = {"s2n-quic", "negotiate-auth"}
     server_only = {"rfrp-server", "russh"}
     check_tree("rfrp-client", cli | server_only)
     check_tree("rfrp-server", cli | client_only)
@@ -55,6 +55,7 @@ def audit(folder, v, output):
         if not archive.exists():
             archive = assets / f"{prefix}.crate"
         with tarfile.open(archive) as tar:
+            required(all("docs" not in Path(e.name).parts for e in tar), f"Unexpected docs in {name}")
             def read(filename):
                 return tar.extractfile(f"{prefix}/{filename}").read()
             info = tomllib.loads(read("Cargo.toml").decode())
@@ -73,10 +74,18 @@ def audit(folder, v, output):
             required(info["package"]["documentation"] == f"https://docs.rs/{name}", name)
             for lib in ("gtmpl_ng", "gtmpl_value_ng"):
                 required(read(f"licenses/{lib}.LICENSE"), "Missing template library license")
+            if role == "server":
+                required("russh" not in info["dependencies"] and read("licenses/russh.LICENSE"),
+                         "Expected a bundled SSH transport with its license")
+                for file in ("session.rs", "encrypted.rs"):
+                    path = "src/russh/server/" + file
+                    required(read(path) == (folder / name / path).read_bytes(), f"Stale SDK module {path}")
             for sample in (f"native_{role}.rs", f"native_{role}.toml"):
                 required(read("examples/" + sample) == (ROOT / "sdk/rust" / role / "examples" / sample).read_bytes(),
                          f"Stale {name}/{sample}")
             for filename in ("README.md", "README_zh.md"):
+                required(read(filename) == guide(ROOT / "sdk/rust" / role / filename, v),
+                         f"Incorrect guide in {name}/{filename}")
                 for sample in (f"{role}.rs", f"frp{role[0]}.toml"):
                     required(read("examples/" + sample).strip() in read(filename), f"Stale {name}/{filename}")
         if output:

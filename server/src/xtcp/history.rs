@@ -2,7 +2,7 @@
 use super::{Attempt, Candidates};
 use lru::LruCache;
 use serde_json::{json, Value};
-use std::{net::Ipv4Addr, time::Duration};
+use std::{net::Ipv4Addr, num::NonZeroUsize, time::Duration};
 use tokio::{sync::watch, time::Instant};
 
 const MAX_PATHS: usize = 4096;
@@ -264,8 +264,8 @@ impl History {
         Self {
             retention,
             generation: 0,
-            paths: LruCache::new(MAX_PATHS),
-            reports: LruCache::new(MAX_REPORTS),
+            paths: LruCache::new(NonZeroUsize::new(MAX_PATHS).unwrap()),
+            reports: LruCache::new(NonZeroUsize::new(MAX_REPORTS).unwrap()),
         }
     }
 

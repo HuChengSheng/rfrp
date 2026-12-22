@@ -2,55 +2,67 @@
 //! for a single Open. Only the resulting assignment consumes a relay task.
 use super::*;
 use futures::stream::FuturesUnordered;
-use futures::Stream;
+use futures::future::BoxFuture;
 
-type Assignment = (String, String, Wire);
+type Assignment = (String, String, Wire, Option<TcpStart>);
 
 #[derive(Clone, Copy)]
 pub(super) struct Request {
+    pub mode: WorkMode,
+    pub has_services: bool,
     pub count: usize,
     pub revision: Option<u64>,
     pub limit_revision: Option<u64>,
+    pub automatic: bool,
 }
 
-pub(super) fn assignments<'a>(
+enum Slot {
+    Idle(Wire),
+    Assigned(Assignment),
+    Retired { epoch: u64, target: usize },
+}
+
+pub(super) struct Slots<'a> {
     agent: &'a Agent,
     run: &'a str,
     requested: Request,
-    confirmed: Option<usize>,
-) -> impl Stream<Item = Assignment> + 'a {
-    // The stream owns the in-flight handshakes and partially read frames.
-    // Dropping the session also drops every idle socket and retry timer.
-    stream::unfold(None, move |existing| async move {
-        let (target, mut slots) = if let Some(existing) = existing {
-            existing
-        } else {
-            if requested.count == 0 || confirmed == Some(0)
-                || (agent.config.services.is_empty() && !agent.config.dynamic_services) {
-                return None;
-            }
-            let (wire, target) = match confirmed {
-                Some(n) => (None, n),
-                None => {
-                    // Probe once with a legacy gateway. Dynamic peers already
-                    // confirmed the limit and can retry even their first slot.
-                    let mut backoff = Backoff::new();
-                    let (wire, target) = reserve(agent, run, requested, None, &mut backoff).await?;
-                    (Some(wire), target)
+    epoch: u64,
+    target: usize,
+    slots: FuturesUnordered<BoxFuture<'a, Slot>>,
+    dialing: Arc<tokio::sync::Semaphore>,
+}
+
+impl<'a> Slots<'a> {
+    pub fn new(agent: &'a Agent, run: &'a str, requested: Request, target: usize) -> Self {
+        Self { agent, run, requested, epoch: 0, target, slots: FuturesUnordered::new(),
+            dialing: Arc::new(tokio::sync::Semaphore::new(if requested.automatic {2} else {crate::config::MAX_POOL_COUNT})) }
+    }
+
+    pub fn adjust(&mut self, epoch: u64, target: usize) -> bool {
+        if epoch < self.epoch || (epoch == self.epoch && target != self.target) { return false; }
+        self.epoch = epoch;
+        self.target = target;
+        true
+    }
+
+    pub async fn next(&mut self) -> Assignment {
+        loop {
+            if self.requested.has_services && !self.agent.status.as_ref().is_some_and(AgentStatus::is_draining) {
+                while self.slots.len() < self.target {
+                    self.slots.push(slot(self.agent, self.run, self.requested, self.dialing.clone()).boxed());
                 }
-            };
-            let slots = FuturesUnordered::new();
-            slots.push(slot(agent, run, requested, target, wire));
-            for _ in 1..target {
-                slots.push(slot(agent, run, requested, target, None));
             }
-            (target, slots)
-        };
-        let assignment = slots.next().await??;
-        slots.push(slot(agent, run, requested, target, None));
-        Some((assignment, Some((target, slots))))
-    })
-    .fuse()
+            match self.slots.next().await {
+                Some(Slot::Idle(_)) => unreachable!("slot returned before assignment"),
+                Some(Slot::Assigned(work)) => return work,
+                Some(Slot::Retired {epoch, target}) => {
+                    // A retirement can beat the target update on the control socket.
+                    if self.requested.automatic && target > 0 && target <= self.target { self.adjust(epoch,target); }
+                }
+                None => return std::future::pending().await,
+            }
+        }
+    }
 }
 
 struct Backoff(Duration);
@@ -67,86 +79,64 @@ impl Backoff {
     }
 }
 
-async fn negotiate(mut wire: Wire, run: &str, requested: Request) -> Result<Option<(Wire, usize)>> {
-    send(&mut wire, &Message::Standby {
+async fn register(agent: Option<&Agent>, mut wire: Wire, run: &str, requested: Request) -> Result<Slot> {
+    let message = Message::Standby {
         version: VERSION, run: run.to_owned(), pool_count: requested.count, pool_revision: requested.revision,
         limit_revision: requested.limit_revision,
-    }).await?;
-    match timeout(DEADLINE, recv(&mut wire)).await?? {
-        Message::StandingBy { pool_count: 0 } if requested.revision.is_none() => Ok(None),
-        Message::StandingBy { pool_count }
-            if pool_count > 0 && pool_count <= requested.count.min(crate::config::MAX_POOL_COUNT) =>
-        {
-            Ok(Some((wire, pool_count)))
-        }
+    };
+    match agent {
+        Some(agent) => agent.submit(&mut wire, requested.mode, &message).await?,
+        None => send(&mut wire, &message).await?,
+    }
+    let target = match timeout(DEADLINE, recv(&mut wire)).await?? {
+        Message::StandingBy { pool_count } => pool_count,
+        Message::Retire { epoch, target } if requested.automatic => return Ok(Slot::Retired { epoch, target }),
         _ => bail!("unexpected native standby response"),
-    }
+    };
+    ensure!(target > 0 && target <= crate::config::MAX_POOL_COUNT
+        && (requested.automatic || target <= requested.count), "invalid standby target");
+    Ok(Slot::Idle(wire))
 }
 
-async fn reserve(
-    agent: &Agent,
-    run: &str,
-    requested: Request,
-    target: Option<usize>,
-    backoff: &mut Backoff,
-) -> Option<(Wire, usize)> {
-    loop {
-        if agent.status.as_ref().is_some_and(AgentStatus::is_draining) {
-            // Other slots may still carry an Open already sent by the gateway.
-            // Ending this slot with None would drop the whole assignment stream.
-            return std::future::pending().await;
-        }
-        match agent.dial().await {
-            Err(err) => agent.config.logger.diagnostic("standby_dial_failed", format_args!("native standby dial failed: {err}")),
-            Ok(wire) => match negotiate(wire, run, requested).await {
-                Ok(None) => return None,
-                Ok(Some(pair)) if target.is_none_or(|n| n == pair.1) => return Some(pair),
-                Ok(Some(_)) => agent.config.logger.diagnostic("standby_count_changed", format_args!("native standby count changed during a session")),
-                Err(err) if target.is_none() => {
-                    agent.config.logger.diagnostic("standby_unavailable", format_args!("native standby unavailable, continuing on demand: {err}"));
-                    return None;
-                }
-                Err(err) => agent.config.logger.diagnostic("standby_registration_failed", format_args!("native standby registration failed: {err}")),
-            },
-        }
-        backoff.retry().await;
-    }
-}
-
-async fn wait_for_open(mut wire: Wire) -> Result<Assignment> {
+async fn wait_for_open(mut wire: Wire) -> Result<Slot> {
     loop {
         match timeout(INACTIVITY, recv(&mut wire)).await?? {
             Message::Ping {} => send(&mut wire, &Message::Pong {}).await?,
-            Message::Open { ticket, service } => return Ok((ticket, service, wire)),
+            Message::Open { ticket, service, stream } => return Ok(Slot::Assigned((ticket,service,wire,stream))),
+            Message::Retire { epoch, target } => return Ok(Slot::Retired { epoch, target }),
             _ => bail!("unexpected native standby frame"),
         }
     }
 }
 
-async fn slot(
-    agent: &Agent,
-    run: &str,
-    requested: Request,
-    target: usize,
-    mut first: Option<Wire>,
-) -> Option<Assignment> {
+struct Dialing<'a>(&'a std::sync::atomic::AtomicUsize);
+impl Drop for Dialing<'_> {
+    fn drop(&mut self) { self.0.fetch_sub(1, Ordering::Relaxed); }
+}
+
+async fn slot(agent: &Agent, run: &str, requested: Request, dialing: Arc<tokio::sync::Semaphore>) -> Slot {
     let mut backoff = Backoff::new();
     loop {
-        let wire = match first.take() {
-            Some(wire) => wire,
-            None => reserve(agent, run, requested, Some(target), &mut backoff).await?.0,
-        };
+        if agent.status.as_ref().is_some_and(AgentStatus::is_draining) {
+            return std::future::pending().await;
+        }
         let started = tokio::time::Instant::now();
-        match wait_for_open(wire).await {
-            Ok(assignment) => return Some(assignment),
-            Err(_) if agent.status.as_ref().is_some_and(AgentStatus::is_draining) => {
-                return std::future::pending().await;
-            }
-            Err(err) => agent.config.logger.diagnostic("standby_closed", format_args!("native standby closed: {err}")),
+        let open = async {
+            let _permit = dialing.acquire().await?;
+            agent.standby_dials.fetch_add(1, Ordering::Relaxed);
+            let _dial = Dialing(&agent.standby_dials);
+            let wire = agent.dial_work(requested.mode).await?;
+            register(Some(agent),wire,run,requested).await
+        };
+        let result = match open.await {
+            Ok(Slot::Idle(wire)) => wait_for_open(wire).await,
+            other => other,
+        };
+        match result {
+            Ok(assignment) => return assignment,
+            Err(err) => agent.config.logger.diagnostic("standby_closed", format_args!("native standby failed: {err}")),
         }
-        if started.elapsed() >= INACTIVITY {
-            backoff = Backoff::new();
-        }
+        if started.elapsed() >= INACTIVITY { backoff = Backoff::new(); }
         backoff.retry().await;
     }
 }
@@ -164,14 +154,13 @@ mod tests {
             send(&mut peer, &Message::StandingBy { pool_count: 2 }).await.unwrap();
             send(&mut peer, &Message::Ping {}).await.unwrap();
             assert!(matches!(recv(&mut peer).await.unwrap(), Message::Pong {}));
-            send(&mut peer, &Message::Open { ticket: "one".into(), service: "docs".into() })
+            send(&mut peer, &Message::Open { ticket: "one".into(), service: "docs".into(), stream: None })
                 .await.unwrap();
             peer.write_all(b"tail").await.unwrap();
         };
         let agent = async {
-            let (wire, count) = negotiate(Box::new(wire), "live", Request {count:5, revision:None, limit_revision:None}).await.unwrap().unwrap();
-            assert_eq!(count, 2);
-            let (ticket, service, mut wire) = wait_for_open(wire).await.unwrap();
+            let Slot::Idle(wire) = register(None, Box::new(wire), "live", Request {mode: WorkMode::Independent, has_services: true, count:5, revision:None, limit_revision:None,automatic:false}).await.unwrap() else {panic!()};
+            let Slot::Assigned((ticket, service, mut wire, _)) = wait_for_open(wire).await.unwrap() else {panic!()};
             assert_eq!((ticket.as_str(), service.as_str()), ("one", "docs"));
             let mut buf = [0; 4];
             wire.read_exact(&mut buf).await.unwrap();
@@ -188,11 +177,8 @@ mod tests {
                 send(&mut peer, &Message::StandingBy { pool_count }).await.unwrap();
             }
             peer.shutdown().await.unwrap();
-            let outcome = negotiate(Box::new(wire), "live", Request {count:2, revision:None, limit_revision:None}).await;
-            match response {
-                Some(0) => assert!(matches!(outcome, Ok(None))),
-                _ => assert!(outcome.is_err()),
-            }
+            let outcome = register(None, Box::new(wire), "live", Request {mode: WorkMode::Independent, has_services: true, count:2, revision:None, limit_revision:None,automatic:false}).await;
+            assert!(outcome.is_err());
         }
     }
 }

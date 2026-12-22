@@ -77,7 +77,7 @@ pub(super) enum Visitor {
 pub(super) struct PreparedRoute {
     name: String,
     listener: Listener,
-    compression: Compression,
+    policy: WorkPolicy,
     report: bool,
     request_source: bool,
 }
@@ -87,7 +87,7 @@ impl PreparedRoute {
         Self {
             name: offer.name.clone(),
             listener,
-            compression: offer.policy(),
+            policy: offer.work_policy(),
             report: offer.report_backend,
             request_source: offer.request_source,
         }
@@ -99,7 +99,7 @@ struct Route {
     request_source: bool,
     limiter: Option<rfrp_proxy::bandwidth::Limiter>,
     backend: Option<Arc<BackendMapping>>,
-    compression: Compression,
+    policy: WorkPolicy,
     _guard: Box<dyn Send>,
     stop: watch::Sender<()>,
 }
@@ -113,7 +113,7 @@ pub(super) struct Accepted {
     pub destination: Option<SocketAddr>,
     pub peer: SocketAddr,
     pub port: u16,
-    pub compression: Compression,
+    pub policy: WorkPolicy,
     pub limiter: Option<rfrp_proxy::bandwidth::Limiter>,
     pub backend: Option<Arc<BackendMapping>>,
     pub stop: watch::Receiver<()>,
@@ -183,7 +183,7 @@ impl Stream for Route {
                 socket,
                 peer,
                 port: self.listener.port(),
-                compression: self.compression,
+                policy: self.policy,
                 destination,
                 load,
                 limiter: self.limiter.clone(),
@@ -221,11 +221,12 @@ impl Bindings {
         let PreparedRoute {
             name,
             mut listener,
-            compression,
+            policy,
             report,
             request_source,
         } = prepared;
         let port = listener.port();
+        let compression = policy.compression;
         let compressed = compression.enabled();
         let backend = (report && gateway.cfg.accept_backend_reports)
             .then(|| Arc::new(BackendMapping::default()));
@@ -248,6 +249,7 @@ impl Bindings {
                     web.status.clone(),
                     backend.clone(),
                 );
+                web.reset_pool(policy.http_epoch.is_some());
                 web.publish();
                 guard
             }
@@ -265,13 +267,14 @@ impl Bindings {
             (_, None) => gateway.events.proxy(run, &name, port, compressed),
         };
         gateway.events.proxy_compression_policy(run, &name, compression);
+        gateway.events.proxy_multiplex(run, &name, policy.mode.multiplexed());
         let previous = self.routes.insert(
             name,
             Route {
                 request_source,
                 limiter: gateway.cfg.port_buckets.get(&port).cloned(),
                 listener,
-                compression,
+                policy,
                 backend,
                 _guard: guard,
                 stop: watch::channel(()).0,
@@ -304,19 +307,35 @@ impl Bindings {
         (streams, mappings)
     }
 
-    pub(super) fn update_compression(
+    pub(super) fn update_policy(
         &mut self,
         events: &dyn Events,
         run: &str,
         name: &str,
-        mode: Compression,
+        policy: WorkPolicy,
     ) {
         // A suspended service picks up its new policy on reactivation.
         if let Some((_, route)) = self.routes.iter_mut().find(|(key, _)| key == name) {
-            if route.compression != mode {
-                route.compression = mode;
-                events.proxy_compression_policy(run, name, mode);
+            if route.policy != policy {
+                if let Listener::Web(web) = &route.listener {
+                    web.reset_pool(policy.http_epoch.is_some());
+                }
+                route.policy = policy;
+                events.proxy_compression_policy(run, name, policy.compression);
+                events.proxy_multiplex(run, name, policy.mode.multiplexed());
             }
+        }
+    }
+
+    pub(super) fn evict_idle(&self) {
+        for route in self.routes.values() {
+            if matches!(&route.listener, Listener::Web(web) if web.evict_idle()) { break; }
+        }
+    }
+
+    pub(super) fn expire_idle(&self) {
+        for (_, route) in self.routes.iter() {
+            if let Listener::Web(web) = &route.listener { web.expire_idle(); }
         }
     }
 
@@ -351,7 +370,7 @@ impl Gateway {
         previous: &[Offer],
         next: &mut [Offer],
         dynamic: bool,
-    ) -> Result<(Vec<PreparedRoute>, Vec<(String, Compression)>)> {
+    ) -> Result<(Vec<PreparedRoute>, Vec<(String, WorkPolicy)>)> {
         use std::collections::HashSet;
         ensure!(next.len() <= MAX_SERVICES, "too many services");
         let mut additions = Vec::new();
@@ -366,6 +385,10 @@ impl Gateway {
                 "invalid service name"
             );
             ensure!(names.insert(&offer.name), "duplicate service name");
+            if let Some(epoch) = offer.http_epoch {
+                ensure!(epoch > 0 && matches!(offer.kind, ServiceKind::Http | ServiceKind::Https),
+                    "invalid HTTP service revision");
+            }
             ensure!(!offer.kind.is_tcp() || !self.cfg.ssh.as_ref().is_some_and(|ssh|ssh.reserves(offer.port)),
                 "TCP port reserved for SSH");
             ensure!(!offer.direct || offer.kind.supports_direct(), "direct requires ptcp or vnet");
@@ -396,7 +419,7 @@ impl Gateway {
                 continue;
             }
             if previous.iter().any(|old| old.same_registration(offer)) {
-                policies.push((offer.name.clone(), offer.policy()));
+                policies.push((offer.name.clone(), offer.work_policy()));
                 continue;
             }
             // Never redirect a live listener's queued visitors to a new owner.
@@ -488,12 +511,15 @@ mod tests {
 
     fn offer(name: &str, port: u16) -> Offer {
         Offer {
+            stream_start: false,
             direct: false,
             name: name.into(),
             port,
             assigned: None,
             kind: ServiceKind::Tcp,
             https_input: None,
+            http_epoch: None,
+            multiplex: None,
             compression: Some(Compression::Auto),
             report_backend: true,
             request_source: false,
@@ -567,7 +593,7 @@ mod tests {
         let _client = TcpStream::connect(addr).await.unwrap();
         let (key, first) = timeout(DEADLINE, bindings.next()).await.unwrap().unwrap();
         let first = first.unwrap();
-        assert_eq!(first.compression, Compression::Auto);
+        assert_eq!(first.policy.compression, Compression::Auto);
         assert_eq!(first.port, addr.port());
         let stop = bindings.withdraw(&key).unwrap();
         assert!(bindings.is_empty());
@@ -584,7 +610,7 @@ mod tests {
         let _client2 = TcpStream::connect(addr).await.unwrap();
         let (_, second) = timeout(DEADLINE, bindings.next()).await.unwrap().unwrap();
         let second = second.unwrap();
-        assert_eq!(second.compression, Compression::Off);
+        assert_eq!(second.policy.compression, Compression::Off);
         assert!(!Arc::ptr_eq(
             first.backend.as_ref().unwrap(),
             second.backend.as_ref().unwrap()

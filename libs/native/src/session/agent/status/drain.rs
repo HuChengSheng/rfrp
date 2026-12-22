@@ -194,6 +194,8 @@ mod tests {
         send(
             &mut wire,
             &Message::Ready {
+                work_format: crate::session::WORK_FORMAT,
+                pool_limit: 4,
                 version: VERSION,
                 multiplex: false,
                 run: "drain-test".into(),

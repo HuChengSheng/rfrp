@@ -273,6 +273,7 @@ mod tests {
         let cancel = tokio_util::sync::CancellationToken::new();
         let (reply, mut answer) = tokio::sync::oneshot::channel();
         let http = Inbound::Http {
+            current_peer: None,
             socket: tokio::io::duplex(64).0,
             cancel: cancel.clone(),
             probe: true,

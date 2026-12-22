@@ -89,8 +89,10 @@ Options:
       --config-dir <DIR> Run one client per configuration file, recursively (alias: --config_dir)
       --mode <MODE>      Select native or frp (raw upstream configuration)
       --local            Query read-only IPC by path without parsing files (--mode frp)
-      --workers <N|auto> Tokio workers for this process (1-64, default 1)
-                         Place before a direct proxy or visitor command
+      --workers <N|auto> Default auto uses available CPUs. Positive N is capped at twice that count
+      --codec-capacity <N|auto>  Native codec jobs and idle cache entries per process
+                         Default 8 per worker. Manual range 2 to 16 per worker
+                         Place startup options before a direct proxy or visitor command
       --api-timeout <D>  Management request timeout for status, info, cfg, hb, ka, path, reload and stop (default 30s)
       --allow-unsafe=TokenSourceExec   Allow a local credential helper (native or frp)
       --strict_config[=true|false]     Reject unknown frp config fields (default true)
@@ -99,6 +101,7 @@ Options:
 
 Examples:
   rfrpc -c ./rfrp-client.toml
+  rfrpc --workers 2 --codec-capacity 16 --config-dir ./clients
   rfrpc --mode frp -c ./frpc.toml
   rfrpc st --mode frp -c ./frpc.toml
   rfrpc info --mode frp -c ./frpc.toml
@@ -122,13 +125,23 @@ Examples:
 #[doc(hidden)]
 pub fn run_cli() -> Result<()> {
     let mut args = std::env::args().skip(1).collect();
-    let runtime = rfrp_config::runtime::standalone(&mut args)?;
-    let outcome = runtime.block_on(async {
-        let shutdown = TaskTracker::new();
-        let result = command(args, shutdown.clone()).await;
-        finish_transports(&shutdown).await;
-        result
-    });
+    let (mut runtime, capacity, auto) = rfrp_config::runtime::standalone_with_policy(&mut args)?;
+    rfrp_native::codec::configure(&runtime, capacity)?;
+    let shutdown = TaskTracker::new();
+    let mut quic = None;
+    let schedule = (auto && runtime.metrics().num_workers() > 1).then_some(&mut quic);
+    let mut outcome = runtime.block_on(command(args, shutdown.clone(), schedule));
+    if let Some((path, cfg)) = quic.filter(|_| outcome.is_ok()) {
+        // One native QUIC login owns all its streams. Drive the endpoint,
+        // connection and transfers together, without a second worker pool.
+        // Keep the original process codec budget across service reloads.
+        runtime.shutdown_timeout(Duration::from_secs(1));
+        runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        outcome = runtime.block_on(managed(|signal| {
+            run_native(path, cfg, None, shutdown.clone(), signal)
+        }));
+    }
+    runtime.block_on(finish_transports(&shutdown));
     // A cancelled directory worker may still be in an OS read (e.g. a
     // named-pipe credential source). Runtime drop would wait for it forever.
     runtime.shutdown_timeout(Duration::from_secs(1));
@@ -180,13 +193,16 @@ async fn subcommand_options_take_precedence_over_quick_mapping() {
         ("-c agent.json nathole -l :0 discover --mode native", "NAT discovery requires frp mode"),
     ] {
         let args = line.split_whitespace().map(str::to_owned).collect();
-        let error = command(args, TaskTracker::new()).await.unwrap_err();
+        let error = command(args, TaskTracker::new(), None).await.unwrap_err();
         assert_eq!(error.to_string(), expected);
     }
 }
 
 #[cfg(feature = "standalone")]
-async fn command(args: Vec<String>, shutdown: TaskTracker) -> Result<()> {
+type QuicStartup<'a> = Option<&'a mut Option<(PathBuf, Box<rfrp_native::config::ClientConfig>)>>;
+
+#[cfg(feature = "standalone")]
+async fn command(args: Vec<String>, shutdown: TaskTracker, quic: QuicStartup<'_>) -> Result<()> {
     if rfrp_native::identity::handle("rfrpc", &args)? { return Ok(()); }
     if direct::selected(&args) {
         return interruptible(direct::run(args, shutdown)).await;
@@ -246,7 +262,7 @@ async fn command(args: Vec<String>, shutdown: TaskTracker) -> Result<()> {
     match args.peek().map(String::as_str) {
         None => {
             if let Some(file) = rfrp_config::discovery::find("rfrpc")? {
-                return managed(|signal| run_client(file, None, options, None, shutdown, signal)).await;
+                return managed(|signal| run_client(file, None, options, None, shutdown, signal, quic)).await;
             }
             println!("{HELP}");
             return Ok(());
@@ -294,7 +310,7 @@ async fn command(args: Vec<String>, shutdown: TaskTracker) -> Result<()> {
         return managed(|signal| directory::run(dir, mode, options, shutdown, signal)).await;
     }
     let path = path.context("missing -c <config> or --config-dir <DIR>")?;
-    managed(|signal| run_client(path, mode, options, None, shutdown, signal)).await
+    managed(|signal| run_client(path, mode, options, None, shutdown, signal, quic)).await
 }
 
 // A directory shares a single signal deadline. A second signal forces exit,
@@ -354,7 +370,8 @@ fn check_store_write(path: &std::path::Path, setting: persistence::StoreMode) {
 
 #[cfg(feature = "standalone")]
 async fn run_client(path: PathBuf, mode: Option<String>, options: ConfigOptions,
-                    startup: Option<tokio::sync::OwnedSemaphorePermit>, shutdown: TaskTracker, signal: CancellationToken) -> Result<()> {
+                    startup: Option<tokio::sync::OwnedSemaphorePermit>, shutdown: TaskTracker, signal: CancellationToken,
+                    quic: QuicStartup<'_>) -> Result<()> {
     let source = path.clone();
     let prepared = tokio::task::spawn_blocking(move || -> Result<Prepared> {
         match rfrp_config::select(mode.as_deref(), &source)? {
@@ -375,15 +392,12 @@ async fn run_client(path: PathBuf, mode: Option<String>, options: ConfigOptions,
     }).await.context("client configuration loader stopped")??;
     if signal.is_cancelled() { return Ok(()); }
     let (config, connector, original) = match prepared {
-        Prepared::Native(mut cfg) => {
-            if let Some(auth) = &mut cfg.auth {
-                let loaded = auth.load_startup_token_until(signal.cancelled()).await;
-                if signal.is_cancelled() { return Ok(()); }
-                loaded?;
+        Prepared::Native(cfg) => {
+            if let Some(single) = quic.filter(|_| cfg.prefer_local_quic()) {
+                *single = Some((path, cfg));
+                return Ok(());
             }
-            cfg.transport_tasks = shutdown;
-            drop(startup);
-            return native_admin::run_ready(&path, *cfg, None, signal).await;
+            return run_native(path, cfg, startup, shutdown, signal).await;
         }
         Prepared::Frp(mut config, connector, original) => {
             config.kcp_shutdown = shutdown;
@@ -399,6 +413,20 @@ async fn run_client(path: PathBuf, mode: Option<String>, options: ConfigOptions,
         _ = signal.cancelled() => Ok(()),
         result = run_frp(config, connector, &source, Some((original, options))) => result,
     }
+}
+
+#[cfg(feature = "standalone")]
+async fn run_native(path: PathBuf, mut cfg: Box<rfrp_native::config::ClientConfig>,
+                    startup: Option<tokio::sync::OwnedSemaphorePermit>, shutdown: TaskTracker,
+                    signal: CancellationToken) -> Result<()> {
+    if let Some(auth) = &mut cfg.auth {
+        let loaded = auth.load_startup_token_until(signal.cancelled()).await;
+        if signal.is_cancelled() { return Ok(()); }
+        loaded?;
+    }
+    cfg.transport_tasks = shutdown;
+    drop(startup);
+    native_admin::run_ready(&path, *cfg, None, signal).await
 }
 
 #[cfg(feature = "standalone")]

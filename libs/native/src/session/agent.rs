@@ -2,10 +2,12 @@ mod standby;
 mod access;
 mod status;
 mod targets;
+#[cfg(test)]
+mod https_close;
 pub use status::AgentStatus;
 pub use targets::TargetReloader;
 
-use super::channel::{AgentChannel, Wire};
+use super::channel::{AgentChannel, Wire, WorkWire};
 use super::*;
 use crate::codec;
 use crate::config::ClientConfig;
@@ -23,6 +25,8 @@ struct Agent {
     gateway: Option<SocketAddr>,
     config: Arc<ClientConfig>,
     channel: AgentChannel,
+    work_auth: Option<work_auth::Client>,
+    standby_dials: std::sync::atomic::AtomicUsize,
     status: Option<AgentStatus>,
     streams: Option<Streams>,
 }
@@ -30,6 +34,12 @@ struct Agent {
 enum Streams {
     Yamux(mux::Opener),
     Quic(quic::Tunnel),
+}
+
+async fn connect_backend_tcp(address: &str) -> std::io::Result<TcpStream> {
+    let socket = TcpStream::connect(address).await?;
+    socket.set_nodelay(true)?;
+    Ok(socket)
 }
 
 struct PendingChange {
@@ -41,14 +51,29 @@ struct PendingChange {
 
 struct Connected<'a>(&'a Logger, &'a str);
 
+#[derive(Debug)]
+struct BackendDial;
+impl std::fmt::Display for BackendDial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("backend connection failed")
+    }
+}
+
 impl Drop for Connected<'_> {
     fn drop(&mut self) {
         self.0.info("disconnected", Fields::session(self.1));
     }
 }
 
-fn offer(s: &crate::config::Service, default_compression: Compression) -> Offer {
+fn can_start_stream(s: &crate::config::Service) -> bool {
+    s.kind.is_tcp() && s.handler.is_none() && s.bridge.is_none() && s.visitor.is_none() && !s.report_backend
+}
+
+fn offer(s: &crate::config::Service, default_compression: Compression, mux: bool) -> Offer {
     Offer {
+        stream_start: can_start_stream(s),
+        http_epoch: s.http_epoch,
+        multiplex: Some(s.multiplex.unwrap_or(mux)),
         direct: s.direct,
         name: s.name.clone(), port: s.port.unwrap_or(0), kind: s.kind, assigned: None,
         https_input: s.https_input,
@@ -59,18 +84,20 @@ fn offer(s: &crate::config::Service, default_compression: Compression) -> Offer 
 }
 
 impl status::Targets {
-    fn offers(&self) -> Vec<Offer> {
-        self.routes.iter().map(|s| offer(s, self.default_compression)).collect()
+    fn offers(&self, mux: bool) -> Vec<Offer> {
+        self.routes.iter().map(|s| offer(s, self.default_compression, mux)).collect()
     }
 }
 
 fn login(cfg: &ClientConfig, services: &[Offer], compression: Compression,
-         entries: &[impl std::borrow::Borrow<crate::private::Access>], requested: usize) -> Message {
+         entries: &[impl std::borrow::Borrow<crate::private::Access>], requested: usize, auto_pool: bool) -> Message {
     Message::Login {
+        auto_pool,
+        work_format: WORK_FORMAT,
         version: VERSION,
         multiplex: cfg.transport.multiplex(),
         compression,
-        services: Offer::for_wire(services, compression),
+        services: Offer::for_wire(services, compression, cfg.transport.multiplex()),
         access: entries.iter().map(|a| a.borrow().target()).collect(),
         dynamic_ports: cfg.dynamic_ports,
         dynamic_services: cfg.dynamic_services,
@@ -92,8 +119,8 @@ fn check_login_size(login: &Message) -> Result<()> {
 
 pub(crate) fn validate_initial_login(cfg: &ClientConfig) -> Result<()> {
     let default = cfg.transport.compression.unwrap_or_default();
-    let offers: Vec<_> = cfg.services.iter().map(|s| offer(s, default)).collect();
-    check_login_size(&login(cfg, &offers, default, &cfg.access, cfg.transport.client_pool()))
+    let offers: Vec<_> = cfg.services.iter().map(|s| offer(s, default, cfg.transport.multiplex())).collect();
+    check_login_size(&login(cfg, &offers, default, &cfg.access, cfg.client_pool(), cfg.auto_pool()))
 }
 
 // Resolve only explicit automatic requests. A missing assignment must
@@ -156,6 +183,31 @@ fn accepts_ticket(ticket: &str, generation: u64) -> bool {
 }
 
 impl Agent {
+    async fn submit(&self, wire: &mut Wire, mode: WorkMode, message: &Message) -> Result<()> {
+        if mode == WorkMode::Independent {
+            if let Some(auth) = &self.work_auth {
+                return auth.send(wire, message).await;
+            }
+        }
+        send(wire, message).await
+    }
+
+    async fn request(&self, message: &Message) -> Result<Wire> {
+        let mut wire = self.dial().await?;
+        self.submit(&mut wire, WorkMode::from_mux(self.streams.is_some()), message).await?;
+        Ok(wire)
+    }
+
+    async fn dial_work(&self, mode: WorkMode) -> Result<Wire> {
+        match mode {
+            WorkMode::Independent => Ok(self.connect_gateway().await?.0),
+            WorkMode::Multiplexed => {
+                ensure!(self.streams.is_some(), "service requires a multiplexed tunnel");
+                self.dial().await
+            }
+        }
+    }
+
     async fn dial(&self) -> Result<Wire> {
         let Some(streams) = &self.streams else { return Ok(self.connect_gateway().await?.0); };
         timeout(DEADLINE, async {
@@ -171,7 +223,7 @@ impl Agent {
             if self.config.transport.protocol == crate::config::Protocol::Quic {
                 quic::connect(&self.channel, &self.config).await
             } else {
-                self.channel.connect(&self.config).await
+                self.channel.connect(&self.config, self.work_auth.as_ref()).await
             }
         }).await.map_err(|_| if self.config.dial.proxied() {
             Failure::new("proxy_timeout", "proxy dial deadline exceeded. Check the selected proxy route, gateway and transport.dial_timeout_ms")
@@ -188,7 +240,7 @@ impl Agent {
         *stage = Stage::Registering;
         if let Some(status) = &self.status { status.registering(); }
         let cfg = self.config.clone();
-        let multiplex = cfg.transport.multiplex();
+        let default_mux = cfg.transport.multiplex();
         let oidc = match &self.channel {
             AgentChannel::Accounts(client) => client.oidc.clone(),
             _ => None,
@@ -198,26 +250,28 @@ impl Agent {
                 .await.map_err(|_| Failure::new("oidc_timeout", "OIDC login timed out. Check issuer discovery and JWKS reachability from the gateway"))?
                 .map_err(|_| Failure::new("oidc_login", "OIDC login failed. Check auth.name, token type, issuer, audience, expiry and account subject"))?
         } else { 0 };
-        let (mut services, default, requested, mut entries): (Vec<_>, _, _, _) = match &self.status {
+        let (mut services, default, requested, mut automatic, mut entries): (Vec<_>, _, _, _, _) = match &self.status {
             Some(status) => {
                 let targets = status.targets();
-                (targets.offers(), targets.default_compression, targets.pool_count, targets.access)
+                (targets.offers(default_mux), targets.default_compression, targets.pool_count, targets.auto_pool, targets.access)
             }
             None => {
                 let default = cfg.transport.compression.unwrap_or_default();
-                (cfg.services.iter().map(|s| offer(s, default)).collect(), default,
-                 cfg.transport.client_pool(), Arc::new(cfg.access.iter().cloned().map(Arc::new).collect()))
+                (cfg.services.iter().map(|s| offer(s, default, cfg.transport.multiplex())).collect(), default,
+                 cfg.client_pool(), cfg.auto_pool(), Arc::new(cfg.access.iter().cloned().map(Arc::new).collect()))
             }
         };
+        let multiplex = Offer::needs_mux(&services, default_mux, !entries.is_empty());
         let negotiated_pool = cfg.dynamic_pool || cfg.dynamic_pool_limit;
         ensure!(services.len() <= MAX_SERVICES, "a native session allows at most 64 services");
         let login_error = |err: anyhow::Error| Failure::login(&err, self.channel.certificate().is_some(),
             cfg.transport.protocol == crate::config::Protocol::Quic, multiplex);
-        send(&mut wire, &login(&cfg, &services, default, &entries, requested)).await.map_err(login_error)?;
+        send(&mut wire, &login(&cfg, &services, default, &entries, requested, automatic)).await.map_err(login_error)?;
         let response = timeout(DEADLINE, recv(&mut wire)).await
             .map_err(|err| login_error(err.into()))?.map_err(login_error)?;
-        let (run, active_ports, assigned, mut reports, pool_target, limit_revision) = match response {
+        let (run, active_ports, assigned, mut reports, pool_target, limit_revision, mut pool_limit) = match response {
             Message::Ready {
+                work_format: WORK_FORMAT,
                 version: VERSION,
                 multiplex: accepted,
                 run,
@@ -227,10 +281,12 @@ impl Agent {
                 dynamic_services,
                 pool_count,
                 pool_limit_revision,
+                pool_limit,
             } if dynamic_services == cfg.dynamic_services => {
                 ensure!(accepted == multiplex, Failure::new("multiplex_mismatch",
                     "Gateway did not confirm requested multiplex mode. Check transport.multiplex on both peers"));
-                (run, active_ports, assigned, backend_reports, pool_count, pool_limit_revision)
+                ensure!(pool_limit <= crate::config::MAX_POOL_COUNT && pool_count.is_none_or(|n| n <= pool_limit), "invalid gateway pool cap");
+                (run, active_ports, assigned, backend_reports, pool_count, pool_limit_revision, pool_limit)
             }
             Message::DeviceRenewal { certificate } if cfg.auto_renew_device => {
                 *stage = Stage::Renewal;
@@ -250,7 +306,7 @@ impl Agent {
                 return Err(anyhow::Error::new(Failure::registration(&reason)).context("registration rejected"));
             }
             _ => bail!(Failure::new("login_protocol",
-                "Unexpected gateway login response. Check native mode and compatible versions on both peers")),
+                "Unexpected gateway login response. Upgrade both native endpoints to matching work protocol builds")),
         };
         ensure!(cfg.dynamic_ports == active_ports.is_some(), Failure::new("dynamic_ports_mismatch",
             "Dynamic port negotiation mismatch. Check dynamic_ports and use compatible native builds"));
@@ -258,13 +314,17 @@ impl Agent {
                 && cfg.dynamic_pool_limit == limit_revision.is_some() && limit_revision != Some(0),
                 Failure::new("dynamic_pool_mismatch",
                     "Dynamic pool negotiation mismatch. Check dynamic_pool, dynamic_pool_limit and native versions"));
-        let mut pool_request = standby::Request { count: requested, revision: negotiated_pool.then_some(0), limit_revision };
+        let pool_target = if services.is_empty() { 0 } else { pool_target.unwrap_or(requested.min(pool_limit)) };
+        let mut pool_request = standby::Request { mode: Offer::standby_mode(&services, default_mux), has_services: !services.is_empty(), count: requested, revision: negotiated_pool.then_some(0), limit_revision, automatic };
         let mut offered = resolve_ports(&mut services, assigned, &[])?;
         let mut active = match &active_ports {
             Some(ports) => active_mask(&offered, ports)?,
             None => u64::MAX.checked_shr((MAX_SERVICES - offered.len()) as u32).unwrap_or(0),
         };
         let gateway_certificate = wire.peer_certificate();
+        if cfg.auth.as_ref().is_some_and(|a| a.method() == "token") && wire.quic().is_none() {
+            self.work_auth = Some(work_auth::Client::new(&*wire, &cfg, &run)?);
+        }
         let mut driver = JoinSet::new();
         if let Some(tunnel) = wire.quic().cloned() {
             self.streams = Some(Streams::Quic(tunnel.clone()));
@@ -321,7 +381,7 @@ impl Agent {
         let mut preparing = Fuse::terminated();
         let mut live = session.status.as_ref().map(|status| {
             if oidc.is_some() { status.oidc_deadline(expires, None); }
-            status.online(&session, &run, session.network.as_ref().map(|n| n.stats.clone()), wire.quic().map(|q| q.stats.clone()), gateway_certificate, session.channel.certificate(), pool_target, limit_revision,
+            status.online(&session, &run, session.network.as_ref().map(|n| n.stats.clone()), wire.quic().map(|q| q.stats.clone()), gateway_certificate, session.channel.certificate(), Some(pool_target), limit_revision,
                           offered.clone(), active, reports, (cfg.dynamic_services || cfg.dynamic_pool).then_some(publish))
         });
         let (reader, mut writer) = tokio::io::split(wire);
@@ -332,7 +392,7 @@ impl Agent {
             Ok::<_, anyhow::Error>(Some((msg, r)))
         });
         tokio::pin!(messages);
-        let mut pool = Box::pin(standby::assignments(&session, &run, pool_request, pool_target));
+        let mut pool = standby::Slots::new(&session, &run, pool_request, pool_target);
         let mut tasks = JoinSet::new();
         let mut checks = JoinSet::new();
         let request_drain = async {
@@ -367,9 +427,14 @@ impl Agent {
                 _ = async {
                     if let Some(status) = &session.status { status.streams().wait().await; }
                 }, if drain == Drain::GatewayDone => {
-                    // Flush the local close alert while the transport driver
-                    // is still alive. A peer cannot prolong process shutdown.
-                    let _ = timeout(Duration::from_millis(250), writer.shutdown()).await;
+                    // The peer has acknowledged drain. Bound the entire best-effort
+                    // close, including the carrier underneath the control stream.
+                    let _ = timeout(CLOSE_TIMEOUT, async {
+                        let _ = writer.shutdown().await;
+                        if let Some(Streams::Yamux(opener)) = &session.streams {
+                            opener.shutdown(&mut driver).await;
+                        }
+                    }).await;
                     return Ok(());
                 }
                 result = &mut renewal, if !renewal.is_terminated() => {
@@ -419,12 +484,14 @@ impl Agent {
                         let _ = update.result.send(Ok(synced));
                         continue;
                     }
-                    let next = update.targets.offers();
-                    let pool_count = (update.targets.pool_count != pool_request.count).then_some(update.targets.pool_count);
+                    let next = update.targets.offers(default_mux);
+                    let pool_count = (update.targets.pool_count != pool_request.count || update.targets.auto_pool != automatic)
+                        .then_some(update.targets.pool_count);
                     let compression = update.targets.default_compression;
                     let request = Message::Services {
+                        auto_pool: update.targets.auto_pool,
                         revision: update.targets.revision, compression,
-                        services: Offer::for_wire(&next, compression), pool_count,
+                        services: Offer::for_wire(&next, compression, default_mux), pool_count,
                     };
                     let frame = match encode_control(&request) {
                         Ok(frame) => frame,
@@ -451,7 +518,7 @@ impl Agent {
                             // The gateway has settled all assignments, including
                             // those sent on independent standby connections.
                             drain = Drain::GatewayDone;
-                            pool.set(standby::assignments(&session, &run, pool_request, Some(0)));
+                            pool = standby::Slots::new(&session, &run, pool_request, 0);
                             session.status.as_ref().expect("drain requested").streams().close();
                             continue;
                         }
@@ -463,11 +530,16 @@ impl Agent {
                             renewal = oidc.as_ref().context("unexpected OIDC expiry")?.refresh(expires).boxed().fuse();
                             continue;
                         }
+                        Message::GatewayLeaf { revision, fingerprint } => {
+                            session.work_auth.as_ref().context("unexpected gateway certificate update")?
+                                .rotate(revision, fingerprint)?;
+                            continue;
+                        }
                         Message::Ping {} => {
                             send(&mut writer, &Message::Pong {}).await?;
                             continue;
                         }
-                        Message::Open { ticket, service } if drain != Drain::GatewayDone => (ticket, service, None),
+                        Message::Open { ticket, service, stream: None } if drain != Drain::GatewayDone => (ticket, service, None),
                         Message::CheckTcp { id, service, timeout_ms } => {
                             let index = plans.get(&service).copied()
                                 .filter(|i| services[*i].kind.is_tcp() && active & (1 << *i) != 0);
@@ -489,15 +561,23 @@ impl Agent {
                             });
                             continue;
                         }
+                        Message::PoolTarget { epoch, target } if automatic => {
+                            ensure!(target <= pool_limit && target != 0 && pool_request.count == 1 && pool_request.mode == WorkMode::Independent, "invalid automatic pool target");
+                            if drain == Drain::Serving && pool.adjust(epoch, target) {
+                                if let Some(status) = &session.status { live = Some(status.replace_pool_limit(target, None)); }
+                            }
+                            continue;
+                        }
                         Message::PoolLimit { revision, limit } if cfg.dynamic_pool_limit => {
                             ensure!(limit <= crate::config::MAX_POOL_COUNT
                                     && pool_request.limit_revision.is_some_and(|old| revision > old),
                                     "invalid gateway pool limit");
                             pool_request.limit_revision = Some(revision);
-                            let target = if drain == Drain::Serving { pool_request.count.min(limit) } else { 0 };
-                            pool.set(standby::assignments(&session, &run, pool_request, Some(target)));
+                            pool_limit = limit;
+                            let target = if drain == Drain::Serving && pool_request.has_services { pool_request.count.min(limit) } else { 0 };
+                            pool = standby::Slots::new(&session, &run, pool_request, target);
                             if let Some(status) = &session.status {
-                                live = Some(status.replace_pool_limit(target, revision));
+                                live = Some(status.replace_pool_limit(target, Some(revision)));
                             }
                             send(&mut writer, &Message::PoolLimitAck { revision }).await?;
                             cfg.logger.info("pool_limit_applied", Fields {
@@ -520,7 +600,7 @@ impl Agent {
                             offered = resolve_ports(&mut next, assigned, &services)?;
                             active = active_mask(&offered, &active_ports)?;
                             ensure!(cfg.dynamic_ports || active.count_ones() as usize == offered.len(), "partial service update");
-                            let resizing = update.targets.pool_count != pool_request.count;
+                            let resizing = update.targets.pool_count != pool_request.count || update.targets.auto_pool != automatic;
                             ensure!(resizing == pool_count.is_some() && pool_count.is_none_or(|n|
                                 cfg.dynamic_pool && n <= update.targets.pool_count), "invalid gateway pool confirmation");
                             // The gateway has switched its bindings but is waiting for
@@ -534,12 +614,19 @@ impl Agent {
                                         "Store commit failed after registration. Check store_file directory permissions and free space"));
                                 }
                             };
-                            if resizing {
-                                pool_request = standby::Request {
-                                    count: update.targets.pool_count, revision: Some(next_revision),
-                                    limit_revision: pool_request.limit_revision,
-                                };
-                                pool.set(standby::assignments(&session, &run, pool_request, pool_count));
+                            let mut applied_pool = pool_count;
+                            if resizing || services.is_empty() != next.is_empty() {
+                                pool_request.has_services = !next.is_empty();
+                                pool_request.mode = Offer::standby_mode(&next, default_mux);
+                                if resizing {
+                                    automatic = update.targets.auto_pool;
+                                    pool_request.automatic = automatic;
+                                    pool_request.count = update.targets.pool_count;
+                                    pool_request.revision = Some(next_revision);
+                                }
+                                let confirmed = if next.is_empty() { 0 } else { pool_count.unwrap_or(pool_request.count.min(pool_limit)) };
+                                applied_pool = Some(confirmed);
+                                pool = standby::Slots::new(&session, &run, pool_request, confirmed);
                             }
                             let next_stops = next.iter().map(|s| {
                                 services.iter().position(|old| old.same_registration(s)).map(|i| stops[i].clone())
@@ -561,7 +648,7 @@ impl Agent {
                                 listeners.install(&entries, staged);
                             }
                             live = Some(session.status.as_ref().context("missing managed session")?
-                                .replace_services(update.targets, offered.clone(), active, reports, pool_count));
+                                .replace_services(update.targets, offered.clone(), active, reports, applied_pool));
                             send(&mut writer, &Message::ServicesAck { revision: next_revision }).await?;
                             cfg.logger.info("services_applied", Fields {
                                 revision: Some(next_revision), ..Fields::session(&run)
@@ -586,7 +673,7 @@ impl Agent {
                         _ => bail!("unexpected control frame"),
                     }
                 }
-                Some((ticket, service, wire)) = pool.next() => (ticket, service, Some(wire)),
+                (ticket, service, wire, start) = pool.next() => (ticket, service, Some((wire,start))),
                 Some(done) = tasks.join_next(), if !tasks.is_empty() => {
                     report_work(&cfg.logger, done);
                     continue;
@@ -601,7 +688,8 @@ impl Agent {
             };
             // A delayed standby Open travels independently of control. Refuse
             // any stale epoch before opening the backend or processing bytes.
-            let compression = services[index].policy();
+            let policy = services[index].work_policy();
+            if ready.is_some() && pool_request.mode != policy.mode { continue; }
             if cfg.dynamic_services && !accepts_ticket(&ticket, generations[index]) {
                 if ready.is_some() { continue; }
                 bail!("service assignment revision mismatch");
@@ -645,7 +733,7 @@ impl Agent {
                     };
                     if !probe { log.event(Level::Debug, "work_assigned", fields()); }
                     let result = {
-                        let forward = agent.forward(&session_id, ticket, index, public_port, compression, ready, &mut work, reports, target);
+                        let forward = agent.forward(&session_id, ticket, index, public_port, policy, ready, &mut work, reports, target);
                         tokio::select! {
                             biased;
                             _ = async {
@@ -653,8 +741,7 @@ impl Agent {
                                 let _ = retired.as_mut().unwrap().wait_for(|removed| *removed).await;
                             }, if retired.is_some() => None,
                             _ = async { stop.as_mut().unwrap().changed().await }, if stop.is_some() => {
-                                log.event(Level::Debug, "work_cancelled", fields());
-                                return Ok(());
+                                None
                             }
                             result = forward => Some(result),
                         }
@@ -670,7 +757,19 @@ impl Agent {
                     if let Some(result) = result {
                         match &result {
                             Ok(()) => log.event(Level::Debug, "work_completed", fields()),
-                            Err(_) => log.warn("work_failed", fields()),
+                            Err(err) => {
+                                let failure = codec::failure(err);
+                                if let Some(mut counter) = work {
+                                    if err.is::<BackendDial>() { counter.backend_failed(); }
+                                    counter.finish(failure);
+                                }
+                                let details = Fields { code: failure.map(|f| f.code(false)), ..fields() };
+                                if let Some(event) = failure.and_then(codec::RelayFailure::event) {
+                                    log.event(Level::Debug, event, details);
+                                    return Ok(());
+                                }
+                                log.warn("work_failed", details);
+                            }
                         }
                         result
                     } else {
@@ -692,12 +791,13 @@ impl Agent {
         ticket: String,
         index: usize,
         public_port: u16,
-        compression: Compression,
-        ready: Option<Wire>,
+        policy: WorkPolicy,
+        ready: Option<(Wire, Option<TcpStart>)>,
         work: &mut Option<status::Work>,
         reports: bool,
         target: Option<Arc<crate::config::Service>>,
     ) -> Result<()> {
+        let compression = policy.compression;
         let service = target.as_deref().unwrap_or_else(|| &self.config.services[index]);
         let (address, bridge) = (&service.target, &service.bridge);
         enum Backend {
@@ -723,16 +823,25 @@ impl Agent {
                         .map(|(net,peer)|Backend::Vnet(net,peer))
                         .ok_or_else(||std::io::Error::other("missing vnet device or peer")),
                     ServiceKind::Tcp | ServiceKind::Http | ServiceKind::Https | ServiceKind::Tcpmux | ServiceKind::Ptcp =>
-                        TcpStream::connect(address).await.map(Backend::Tcp),
+                        connect_backend_tcp(address).await.map(Backend::Tcp),
                     ServiceKind::Udp | ServiceKind::Pudp => codec::datagram::connect(address).await.map(Backend::Udp),
                 }
             }).await.context("backend connection deadline")??;
             Ok::<_,anyhow::Error>(socket)
         };
+        let ready = match ready {
+            Some((wire, Some(start))) => {
+                ensure!(can_start_stream(service), "invalid direct TCP assignment");
+                return stream_tcp(service, public_port, start, wire, work, compression).await;
+            }
+            Some((wire, None)) => Some(wire),
+            None => None,
+        };
+        let prewarmed = ready.is_some();
         let connect_wire = async {
             match ready {
                 Some(wire) => Ok(wire),
-                None => self.dial().await,
+                None => self.dial_work(policy.mode).await,
             }
         };
         let (wire, backend) = tokio::join!(connect_wire, connect_backend);
@@ -757,18 +866,16 @@ impl Agent {
                 Err(error) => Some(Outcome::failed(error)),
             }
         } else { None };
-        send(
-            &mut wire,
-            &Message::Work {
+        let message = Message::Work {
                 version: VERSION,
                 run: run.to_owned(),
                 ticket,
                 service: service.name.clone(),
                 backend_ready: backend.is_ok(),
                 backend: report,
-            },
-        )
-        .await?;
+            };
+        if prewarmed { send(&mut wire, &message).await?; }
+        else { self.submit(&mut wire, policy.mode, &message).await?; }
         let mut backend = backend?;
         let response = timeout(DEADLINE, recv(&mut wire)).await??;
         let mut prefix = match (service.proxy_protocol, response) {
@@ -780,9 +887,9 @@ impl Agent {
                         let limit = service.limiter.as_ref();
                         let stats = match backend {
                             Backend::Vnet(net,peer) => link.network(&net,peer,limit).await?,
-                            Backend::Tcp(socket) => link.transfer(socket, limit).await?,
+                            Backend::Tcp(socket) => link.transfer_tcp(socket, limit, work.as_ref().map(|w| &w.progress)).await?,
                             #[cfg(unix)]
-                            Backend::Unix(socket) => link.transfer(socket, limit).await?,
+                            Backend::Unix(socket) => link.transfer(socket, limit, work.as_ref().map(|w| &w.progress)).await?,
                             _ => bail!("unsupported direct backend"),
                         };
                         if let Some(counter) = work.take() { counter.complete(stats); }
@@ -810,14 +917,26 @@ impl Agent {
         }
         if let Some(counter) = work.as_mut() { counter.begin(); }
         let limiter = service.limiter.clone();
+        let progress = work.as_ref().map(|w| &w.progress);
+        let http = service.kind == ServiceKind::Http
+            || service.https_input == Some(crate::config::HttpsInput::Http);
         let stats = match backend {
             Backend::Vnet(net,peer) => net.link(wire,peer,compression,limiter.as_ref()).await?,
-            Backend::Tcp(socket) => codec::transfer(socket, wire, compression, None, limiter.as_ref()).await?,
+            Backend::Tcp(socket) if http => codec::transfer_http(socket, wire, compression, progress, limiter.as_ref()).await?,
+            Backend::Tcp(socket) => WorkWire::tcp(wire, codec::TcpEndpoint::new(socket), compression, progress, limiter.as_ref(), None).await?,
             Backend::Udp(socket) => codec::datagram::relay_backend(socket, wire, compression, limiter.as_ref(),prefix.take(), packets).await?,
             #[cfg(unix)]
-            Backend::Unix(socket) => codec::transfer(socket, wire, compression, None, limiter.as_ref()).await?,
+            Backend::Unix(socket) => codec::transfer(socket, wire, compression, progress, limiter.as_ref()).await?,
             Backend::Plugin => {
                 let (framed, http) = tokio::io::duplex(64 * 1024);
+                let plain_http = bridge.is_some() && service.visitor.is_none();
+                let relay = async move {
+                    if plain_http {
+                        codec::transfer_http(framed, wire, compression, progress, limiter.as_ref()).await
+                    } else {
+                        codec::transfer(framed, wire, compression, progress, limiter.as_ref()).await
+                    }
+                };
                 let name = service.name.clone();
                 let logger = self.config.logger.clone();
                 let report = move |err: &anyhow::Error| logger.diagnostic("bridge_request_failed",
@@ -827,9 +946,9 @@ impl Agent {
                     // Retain only the selector and TLS snapshot, so the old
                     // backend pool can be released after the last active RPC.
                     drop(target);
-                    let serve = rfrp_http::Bridge::serve_routed(http, tls.as_ref(), None, report,
+                    let serve = serve_bridge(http, tls.as_ref(), report,
                         move || status.request_bridge(&route));
-                    let stats = tokio::try_join!(codec::transfer(framed, wire, compression, None, limiter.as_ref()), serve)?.0;
+                    let stats = tokio::try_join!(relay, serve)?.0;
                     if let Some(counter) = work.take() { counter.complete(stats); }
                     return Ok(());
                 }
@@ -850,30 +969,85 @@ impl Agent {
                         let tls = timeout(DEADLINE, identity.acceptor().accept(http)).await;
                         if let Some(stats) = &stats { stats.handshake(&tls); }
                         let mut visitor = tls.context("visitor TLS handshake deadline")??;
-                        let dial = timeout(DEADLINE, TcpStream::connect(address)).await;
+                        let dial = timeout(DEADLINE, connect_backend_tcp(address)).await;
                         if let Some(stats) = &stats { stats.dial(&dial); }
-                        if !matches!(dial, Ok(Ok(_))) {
-                            if let Some(counter) = work.as_mut() { counter.backend_failed(); }
-                        }
-                        let mut local = dial.context("backend connection deadline")??;
+                        let socket = dial.context("backend connection deadline").context(BackendDial)?.context(BackendDial)?;
+                        let mut local = codec::TcpEndpoint::new(socket);
                         if let Some(header)=prefix {timeout(DEADLINE,local.write_all(&header)).await??;}
                         tokio::io::copy_bidirectional(&mut visitor, &mut local).await?;
-                        return Ok(());
+                        return local.finish(Ok(()));
                     }
                     let bridge = bridge.as_ref().context("missing HTTP backend")?;
                     if let Some(identity) = &service.visitor {
-                        // The native work frame carries no gateway-authenticated visitor IP.
-                        bridge.clone().serve_tls(http, &identity.acceptor(), None, report).await
+                        let bridge = bridge.clone();
+                        serve_bridge(http, Some(&identity.acceptor()), report, move || Some(bridge.clone())).await
                     } else {
                         bridge.serve(http, report).await
                     }
                 };
-                tokio::try_join!(codec::transfer(framed, wire, compression, None, limiter.as_ref()), serve)?.0
+                tokio::try_join!(relay, serve)?.0
             }
         };
         if let Some(counter) = work.take() { counter.complete(stats); }
         Ok(())
     }
+}
+
+async fn serve_bridge(
+    http: tokio::io::DuplexStream,
+    tls: Option<&tokio_rustls::TlsAcceptor>,
+    report: impl Fn(&anyhow::Error) + Send + Sync + 'static,
+    select: impl Fn() -> Option<Arc<rfrp_http::Bridge>> + Send + Sync + 'static,
+) -> Result<()> {
+    // The work frame carries no gateway-authenticated visitor IP.
+    let Some(visitor) = rfrp_http::Bridge::serve_routed(http, tls, None, report, select).await? else {
+        return Ok(());
+    };
+    crate::tls::finish_https(visitor, true).await
+}
+
+async fn stream_tcp(service: &crate::config::Service, port: u16, start: TcpStart,
+                    mut wire: Wire, work: &mut Option<status::Work>, compression: Compression) -> Result<()> {
+    let header = match (service.proxy_protocol, start.addresses) {
+        (None, None) => None,
+        (Some(version), Some((source, destination))) if source.port() != 0
+            && !source.ip().is_unspecified() && destination.port() == port =>
+            Some(version.header(false, source, destination)),
+        _ => bail!("unexpected TCP source metadata"),
+    };
+    let dial = async {
+        let mut socket = connect_backend_tcp(&service.target).await?;
+        if let Some(bytes) = header { socket.write_all(&bytes).await?; }
+        Ok::<_,std::io::Error>(socket)
+    };
+    tokio::pin!(dial);
+    // Only peek at the first byte while dialing. Preserve DATA and FIN exactly.
+    let result = timeout(DEADLINE, async {
+        tokio::select! {
+            next = wire.read_u8() => {
+                let byte = codec::before_backend(next.context(codec::RelayFailure::Interrupted)?, &mut wire).await?;
+                Ok::<_,anyhow::Error>((dial.await, Some(byte)))
+            }
+            connected = &mut dial => Ok((connected,None)),
+        }
+    }).await;
+    let (socket, first) = match result {
+        Ok(Err(err)) => return Err(err),
+        Ok(Ok((Ok(socket), byte))) => (socket,byte),
+        failed => {
+            if let Some(counter) = work.as_mut() { counter.backend_failed(); }
+            let reason = if failed.is_err() { codec::ResetReason::BackendTimeout }
+                else { codec::ResetReason::BackendConnect };
+            reason.send(&mut wire).await?;
+            return Err(anyhow::Error::msg(codec::RelayFailure::Local(reason)));
+        }
+    };
+    if let Some(counter) = work.as_mut() { counter.begin(); }
+    if let Some(byte) = first { wire = channel::prefixed(wire, byte); }
+    let stats = WorkWire::tcp(wire, codec::TcpEndpoint::new(socket), compression,
+        work.as_ref().map(|w| &w.progress), service.limiter.as_ref(), None).await?;
+    if let Some(counter) = work.take() { counter.complete(stats); }
+    Ok(())
 }
 
 pub async fn connect(mut config: ClientConfig) -> Result<()> {
@@ -886,7 +1060,10 @@ pub fn connect_observed(mut config: ClientConfig) -> (AgentStatus, impl std::fut
     let startup = Logger::start(config.log.as_ref(), "rfrpc").map(|logger| config.logger = logger);
     let status = AgentStatus::new(&config);
     let observer = status.clone();
-    let task = async move { startup?; connect_inner(Arc::new(config), Some(observer), None).await };
+    let task = async move {
+        startup?;
+        connect_inner(Arc::new(config), Some(observer), None).await
+    };
     (status, task)
 }
 
@@ -978,7 +1155,7 @@ async fn run_client(config: Arc<ClientConfig>, status: Option<AgentStatus>, mut 
         };
         match channel {
             Ok(channel) => {
-                let agent = Agent { config: config.clone(), channel, status: status.clone(), streams: None, gateway: None, network: None };
+                let agent = Agent { config: config.clone(), channel, status: status.clone(), streams: None, gateway: None, network: None, work_auth: None, standby_dials: Default::default() };
                 let mut published = ready.is_none();
                 let mut stage = Stage::Connecting;
                 let result = agent.session(&mut ready, &mut published, &mut stage).await;
@@ -1025,10 +1202,18 @@ async fn run_client(config: Arc<ClientConfig>, status: Option<AgentStatus>, mut 
 mod port_tests {
     use super::*;
 
+    #[tokio::test]
+    async fn backend_tcp_disables_nagle() -> std::io::Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let socket = connect_backend_tcp(&listener.local_addr()?.to_string()).await?;
+        assert!(socket.nodelay()?);
+        Ok(())
+    }
+
     #[test]
     fn login_limit_counts_serialized_bytes_including_escapes() {
         let cfg: ClientConfig = toml::from_str("server='localhost:7443'").unwrap();
-        let mut message = login(&cfg, &[], Compression::Auto, &cfg.access, 0);
+        let mut message = login(&cfg, &[], Compression::Auto, &cfg.access, 0, true);
         let Message::Login { access, .. } = &mut message else { unreachable!() };
         for i in 0..MAX_SERVICES {
             access.push(crate::private::Target {
@@ -1052,9 +1237,10 @@ mod port_tests {
     #[test]
     fn only_automatic_services_receive_one_nonzero_port_each() {
         let service = |name: &str, port, kind| Offer {
+            stream_start: false,
             direct: false,
             name: name.into(), port, kind, assigned: None, https_input: None,
-            compression: Some(Compression::Auto), report_backend: false,
+            http_epoch: None, multiplex: None, compression: Some(Compression::Auto), report_backend: false,
             request_source: false,
         };
         let batch = [
@@ -1096,9 +1282,9 @@ mod port_tests {
         assert_eq!(active_mask(&[0, 80, 0], &[]).unwrap(), 5);
         assert_eq!(active_mask(&[0, 80, 0], &[80]).unwrap(), 7);
         assert!(active_mask(&[0, 80], &[0]).is_err());
-        let login = Message::Login { version: VERSION, multiplex: false, services: vec![], access: vec![], dynamic_ports: false,
+        let login = Message::Login { version: VERSION, work_format: WORK_FORMAT, auto_pool: false, multiplex: false, services: vec![], access: vec![], dynamic_ports: false,
             dynamic_services: false, pool_count: None, dynamic_pool_limit: false, compression: Compression::Auto, auto_renew_device: false };
         assert_eq!(serde_json::to_value(login).unwrap(),
-                   serde_json::json!({"type":"login","version":VERSION,"services":[]}));
+                   serde_json::json!({"type":"login","version":VERSION,"work_format":WORK_FORMAT,"services":[]}));
     }
 }

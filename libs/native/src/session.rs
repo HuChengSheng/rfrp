@@ -5,6 +5,7 @@ mod backend;
 pub use backend::{BackendMapping, BackendObservation};
 use backend::Outcome;
 mod channel;
+pub(crate) mod work_auth;
 #[cfg(test)]
 mod control_transport_tests;
 mod direct;
@@ -31,12 +32,14 @@ pub use crate::ingress::RouteStatus;
 pub use crate::ingress::SiteCertificates;
 
 const DEADLINE: Duration = Duration::from_secs(10);
+const CLOSE_TIMEOUT: Duration = Duration::from_millis(250);
 const HEARTBEAT: Duration = Duration::from_secs(15);
 const INACTIVITY: Duration = Duration::from_secs(50);
 const VERSION: u8 = 1;
+const WORK_FORMAT: u8 = 1;
 const MAX_MESSAGE: usize = 64 * 1024;
 pub(crate) const MAX_SERVICES: usize = 64;
-const MAX_FLOWS: usize = 128;
+pub(crate) const MAX_FLOWS: usize = 128;
 
 /// One control task updates these per-run counters. The admin plane samples
 /// them without acquiring the gateway registry from the data path.
@@ -46,8 +49,13 @@ pub struct PoolStats {
     quic: Option<std::sync::Arc<quic::Counters>>,
     tls: bool,
     multiplexed: bool,
+    default_mux: bool,
+    work_modes: AtomicUsize,
     policy: std::sync::Mutex<PoolPolicy>,
     idle: AtomicUsize,
+    target: AtomicUsize,
+    work_authorized: AtomicU64,
+    stream_starts: AtomicU64,
     prewarmed: AtomicU64,
     demand: AtomicU64,
     fulfilled: AtomicU64,
@@ -70,6 +78,8 @@ struct ControlSample {
 
 #[derive(Default, Clone, Copy, Serialize)]
 struct PoolPolicy {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    automatic: bool,
     // A legacy peer never sends a Standby when its pool is disabled.
     // Absence of that message is not an explicit request for zero.
     requested: Option<usize>,
@@ -123,6 +133,11 @@ impl PoolStats {
     pub fn transport_tls(&self) -> bool { self.tls }
     pub fn multiplexed(&self) -> bool { self.multiplexed }
 
+    fn set_modes(&self, offers: &[Offer]) {
+        let modes = offers.iter().fold(0, |bits, s| bits | if s.work_policy().mode.multiplexed() { 2 } else { 1 });
+        self.work_modes.store(modes, Ordering::Relaxed);
+    }
+
     pub fn snapshot(&self) -> serde_json::Value {
         let (policy, idle) = {
             let policy = self.policy.lock().unwrap();
@@ -130,8 +145,15 @@ impl PoolStats {
         };
         let [pending, served, expired, cancelled, failed] = self.work_waits();
         let mut snapshot = serde_json::json!({
+            "default_multiplex": self.default_mux,
+            "work_mode": match self.work_modes.load(Ordering::Relaxed) {
+                1 => "independent", 2 => "multiplexed", 3 => "mixed", _ => "none",
+            },
             "pool_policy": policy,
-            "pool_count": policy.requested.unwrap_or(0).min(policy.limit),
+            "pool_count": self.target.load(Ordering::Acquire),
+            "pool_mode": if policy.automatic { "auto" } else { "fixed" },
+            "authorized_work_connections": self.work_authorized.load(Ordering::Relaxed),
+            "stream_starts": self.stream_starts.load(Ordering::Relaxed),
             "idle_work_connections": idle,
             "prewarmed_connections": self.prewarmed.load(Ordering::Relaxed),
             "on_demand_connections": pending + served + expired + cancelled + failed,
@@ -240,6 +262,7 @@ pub trait Events: Send + Sync {
     }
     /// New admissions use the new policy. Existing connection guards retain
     /// their original codec and mapping identity.
+    fn proxy_multiplex(&self, _run: &str, _name: &str, _multiplexed: bool) {}
     fn proxy_compression_changed(&self, _run: &str, _name: &str, _compressed: bool) {}
     fn proxy_compression_policy(&self, run: &str, name: &str, policy: Compression) {
         self.proxy_compression_changed(run, name, policy.enabled());
@@ -271,6 +294,8 @@ pub trait Events: Send + Sync {
         self.connection_with_progress(run, name, peer, compressed, progress)
     }
     fn completed(&self, _stats: &RelayStats) {}
+    /// Bytes committed by a stream that did not finish with two clean FINs.
+    fn interrupted(&self, _stats: &RelayStats) {}
     fn connection_with_flow(&self, run: &str, name: &str, peer: SocketAddr, compressed: bool,
                             progress: std::sync::Arc<crate::codec::RelayProgress>,
                             backend: Option<BackendObservation>, _flow: &str) -> Box<dyn Send> {
@@ -281,9 +306,45 @@ pub trait Events: Send + Sync {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkMode {
+    Independent,
+    Multiplexed,
+}
+
+fn mode_summary(mut modes: impl Iterator<Item = bool>) -> &'static str {
+    match modes.next() {
+        None => "none",
+        Some(first) if modes.any(|mode| mode != first) => "mixed",
+        Some(true) => "multiplexed",
+        Some(false) => "independent",
+    }
+}
+
+impl WorkMode {
+    fn from_mux(mux: bool) -> Self {
+        if mux { Self::Multiplexed } else { Self::Independent }
+    }
+
+    fn multiplexed(self) -> bool { self == Self::Multiplexed }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WorkPolicy {
+    http_epoch: Option<u64>,
+    mode: WorkMode,
+    compression: Compression,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Offer {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    stream_start: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    http_epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    multiplex: Option<bool>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     direct: bool,
     name: String,
@@ -305,17 +366,33 @@ struct Offer {
 
 impl Offer {
     // The wire omits the snapshot default. All live offers have a resolved policy.
-    fn for_wire(offers: &[Self], default: Compression) -> Vec<Self> {
+    fn for_wire(offers: &[Self], default: Compression, mux: bool) -> Vec<Self> {
         offers.iter().cloned().map(|mut offer| {
+            offer.multiplex = offer.multiplex.filter(|&m| m != mux);
             offer.compression = offer.compression.filter(|&policy| policy != default);
             offer
         }).collect()
     }
 
-    fn resolve(offers: &mut [Self], default: Compression) {
+    fn resolve(offers: &mut [Self], default: Compression, mux: bool) {
         for offer in offers {
+            offer.multiplex.get_or_insert(mux);
             offer.compression.get_or_insert(default);
         }
+    }
+
+    fn work_policy(&self) -> WorkPolicy {
+        WorkPolicy { http_epoch: self.http_epoch, mode: WorkMode::from_mux(self.multiplex.unwrap_or_default()), compression: self.policy() }
+    }
+
+    fn needs_mux(offers: &[Self], default: bool, access: bool) -> bool {
+        (default && (access || offers.is_empty())) || offers.iter().any(|s| s.multiplex.unwrap_or(default))
+    }
+
+    fn standby_mode(offers: &[Self], default: bool) -> WorkMode {
+        WorkMode::from_mux(if offers.is_empty() { default } else {
+            offers.iter().all(|s| s.multiplex.unwrap_or(default))
+        })
     }
 
     fn policy(&self) -> Compression {
@@ -339,11 +416,21 @@ impl Offer {
     }
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TcpStart {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    addresses: Option<(SocketAddr, SocketAddr)>,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Message {
     Login {
         version: u8,
+        work_format: u8,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        auto_pool: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         multiplex: bool,
         #[serde(default, skip_serializing_if = "Compression::is_auto")]
@@ -367,6 +454,8 @@ enum Message {
     },
     Ready {
         version: u8,
+        work_format: u8,
+        pool_limit: usize,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         multiplex: bool,
         run: String,
@@ -384,6 +473,8 @@ enum Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pool_limit_revision: Option<u64>,
     },
+    PoolTarget { epoch: u64, target: usize },
+    Retire { epoch: u64, target: usize },
     PoolLimit {
         revision: u64,
         limit: usize,
@@ -393,6 +484,8 @@ enum Message {
     },
     Services {
         revision: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        auto_pool: bool,
         #[serde(default, skip_serializing_if = "Compression::is_auto")]
         compression: Compression,
         services: Vec<Offer>,
@@ -471,6 +564,8 @@ enum Message {
     Open {
         ticket: String,
         service: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stream: Option<TcpStart>,
     },
     // Extension on a separate authenticated connection. Old peers still use
     // the original Login/Ready exchange and Open on the control stream.
@@ -499,6 +594,7 @@ enum Message {
     BeginWithSource { source: SocketAddr, destination: SocketAddr },
     OidcRenew { token: String },
     OidcExpiry { expires: u64 },
+    GatewayLeaf { revision: u64, fingerprint: [u8; 32] },
     Ping {},
     Pong {},
     // Stop admission first. Stream completion is acknowledged separately
@@ -523,6 +619,10 @@ async fn next_control<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<Message>
 }
 
 async fn read_message<R: AsyncRead + Unpin>(r: &mut R, size: usize) -> Result<Message> {
+    Ok(serde_json::from_slice(&read_body(r, size).await?)?)
+}
+
+async fn read_body<R: AsyncRead + Unpin>(r: &mut R, size: usize) -> Result<Vec<u8>> {
     ensure!(
         (1..=MAX_MESSAGE).contains(&size),
         "invalid native control frame size"
@@ -535,17 +635,23 @@ async fn read_message<R: AsyncRead + Unpin>(r: &mut R, size: usize) -> Result<Me
         bytes.resize(size, 0);
         r.read_exact(&mut bytes[received..]).await?;
     }
-    Ok(serde_json::from_slice(&bytes)?)
+    Ok(bytes)
 }
 
 fn encode_control(msg: &Message) -> Result<Vec<u8>> {
     let mut frame = Vec::with_capacity(160);
-    frame.extend_from_slice(&[0; 4]);
-    serde_json::to_writer(&mut frame, msg)?;
-    let size = frame.len() - 4;
-    ensure!(size <= MAX_MESSAGE, "native control frame needs {size} bytes, limit is {MAX_MESSAGE}");
-    frame[..4].copy_from_slice(&(size as u32).to_be_bytes());
+    append_control(&mut frame, msg)?;
     Ok(frame)
+}
+
+fn append_control(frame: &mut Vec<u8>, msg: &Message) -> Result<()> {
+    let offset = frame.len();
+    frame.extend_from_slice(&[0; 4]);
+    serde_json::to_writer(&mut *frame, msg)?;
+    let size = frame.len() - offset - 4;
+    ensure!(size <= MAX_MESSAGE, "native control frame needs {size} bytes, limit is {MAX_MESSAGE}");
+    frame[offset..offset+4].copy_from_slice(&(size as u32).to_be_bytes());
+    Ok(())
 }
 
 async fn send<W: AsyncWrite + Unpin>(w: &mut W, msg: &Message) -> Result<()> {
@@ -627,14 +733,17 @@ mod control_tests {
         // A conservative envelope, including flags that are mutually exclusive in real configs.
         let name = "\\".repeat(128);
         let services = (0..MAX_SERVICES).map(|_| Offer {
+            stream_start: false,
             direct: true, name: name.clone(), port: u16::MAX, assigned: None,
             kind: ServiceKind::Tcpmux, https_input: Some(crate::config::HttpsInput::Http),
-            request_source: true, compression: Some(Compression::Auto), report_backend: true,
+            request_source: true, http_epoch: Some(u64::MAX), multiplex: Some(false), compression: Some(Compression::Auto), report_backend: true,
         }).collect();
         let access = (0..MAX_SERVICES).map(|_| crate::private::Target {
             provider: name.clone(), service: name.clone(), protocol: crate::private::Protocol::Tcp,
         }).collect();
         let login = Message::Login {
+            auto_pool: false,
+            work_format: WORK_FORMAT,
             version: VERSION, multiplex: true, compression: Compression::Off, services, access,
             dynamic_ports: true, dynamic_services: true, pool_count: Some(crate::config::MAX_POOL_COUNT),
             dynamic_pool_limit: true, auto_renew_device: true,
@@ -642,6 +751,23 @@ mod control_tests {
         let len = encode_control(&login).unwrap().len() - 4;
         println!("conservative native login size: {len}/{MAX_MESSAGE}");
         assert!(len <= MAX_MESSAGE);
+    }
+
+    #[test]
+    fn service_mode_is_independent_of_control_and_pool() {
+        for default in [false, true] {
+            let mut offers: Vec<Offer> = serde_json::from_str(r#"[{"name":"first","port":6000},{"name":"second","port":6001}]"#).unwrap();
+            offers[1].multiplex = Some(!default);
+            Offer::resolve(&mut offers, Compression::Off, default);
+            assert!(Offer::needs_mux(&offers, default, false));
+            assert_eq!(Offer::standby_mode(&offers, default), WorkMode::Independent);
+            let mut wire = Offer::for_wire(&offers, Compression::Off, default);
+            assert_eq!(wire[0].multiplex, None);
+            assert_eq!(wire[1].multiplex, Some(!default));
+            Offer::resolve(&mut wire, Compression::Off, default);
+            assert!(wire == offers);
+            assert_eq!(Offer::needs_mux(&offers[1..], default, false), !default);
+        }
     }
 
     #[test]
@@ -653,17 +779,17 @@ mod control_tests {
                 {"name":"off","port":6002,"compression":"off"},
                 {"name":"on","port":6003,"compression":"on"}
             ]"#).unwrap();
-            Offer::resolve(&mut services, default);
+            Offer::resolve(&mut services, default, false);
             for revision in [1, 2] {
-                let message = Message::Services { revision, compression: default,
-                    services: Offer::for_wire(&services, default), pool_count: None };
+                let message = Message::Services { revision, compression: default, auto_pool: false,
+                    services: Offer::for_wire(&services, default, false), pool_count: None };
                 let json = serde_json::to_value(message).unwrap();
                 assert_eq!(json.get("compression").is_none(), default == Compression::Auto);
                 assert!(json["services"][0].get("compression").is_none());
                 assert_eq!(json["services"][1].get("compression").is_none(), default == Compression::Auto);
                 let Message::Services { compression, services: mut decoded, .. } =
                     serde_json::from_value(json).unwrap() else { unreachable!() };
-                Offer::resolve(&mut decoded, compression);
+                Offer::resolve(&mut decoded, compression, false);
                 assert!(decoded == services);
                 assert_eq!(decoded[1].policy(), Compression::Auto);
             }

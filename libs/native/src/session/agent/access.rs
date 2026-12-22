@@ -195,8 +195,7 @@ async fn check(agent: &Agent, run: &str, next: &Entries) -> Result<()> {
         targets: next.iter().map(|a| a.target()).collect(),
     };
     let response = timeout(DEADLINE, async {
-        let mut wire = agent.dial().await?;
-        send(&mut wire, &request).await?;
+        let mut wire = agent.request(&request).await?;
         recv(&mut wire).await
     })
     .await
@@ -353,8 +352,12 @@ impl Listeners {
                         _ = stop.changed() => {}
                         result=transfer(&agent,&run,&entry,peer,&history,compression) => {
                             if let Err(error) = result {
-                                agent.config.logger.diagnostic("access_failed",
-                                    format_args!("access[{index}] private connection closed: {error}. Check provider availability and access grants"));
+                                if let Some(event) = codec::failure(&error).and_then(codec::RelayFailure::event) {
+                                    agent.config.logger.event(Level::Debug, event, Fields::session(&run));
+                                } else {
+                                    agent.config.logger.diagnostic("access_failed",
+                                        format_args!("access[{index}] private connection closed: {error}. Check provider availability and access grants"));
+                                }
                             }
                         }
                     }
@@ -384,7 +387,8 @@ async fn transfer(
     history: &Mutex<History>,
     compression: Compression,
 ) -> Result<()> {
-    let mut wire = agent.dial().await?;
+    let mode = super::WorkMode::from_mux(agent.config.transport.multiplex());
+    let mut wire = agent.dial_work(mode).await?;
     let started = Instant::now();
     let policy = entry.path();
     let skip = if policy != Path::Auto {
@@ -401,8 +405,8 @@ async fn transfer(
         None
     };
     let path = if skip.is_some() { Path::Relay } else { policy };
-    send(
-        &mut wire,
+    agent.submit(
+        &mut wire, mode,
         &Message::Access {
             path,
             version: VERSION,
@@ -466,7 +470,7 @@ async fn transfer(
             direct::Choice::Direct(link) => {
                 match peer {
                     Peer::Tcp(socket) => {
-                        link.transfer(socket, None).await?;
+                        link.transfer_tcp(socket, None, None).await?;
                     }
                     Peer::Vnet(net, peer) => {
                         link.network(&net, peer, None).await?;
@@ -484,7 +488,7 @@ async fn transfer(
             net.link(wire, peer, compression, None).await?;
         }
         Peer::Tcp(socket) => {
-            codec::transfer(socket, wire, compression, None, None).await?;
+            WorkWire::tcp(wire, codec::TcpEndpoint::new(socket), compression, None, None, None).await?;
         }
         Peer::Udp(peer) => {
             datagram::relay(peer, wire, compression, &Default::default(), None, None).await?;

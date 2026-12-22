@@ -83,6 +83,19 @@ impl Protocol {
     }
 }
 
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(untagged, expecting = "an integer from 0 to 16, or \"auto\" on the client")]
+pub enum PoolCount {
+    Fixed(usize),
+    Automatic(AutoPool),
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+pub enum AutoPool {
+    #[serde(rename = "auto")]
+    Auto,
+}
+
 #[derive(Default, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Transport {
@@ -90,7 +103,7 @@ pub struct Transport {
     /// Only a client may set a default for the links it initiates.
     pub compression: Option<Compression>,
     pub encryption: Encryption,
-    pub pool_count: Option<usize>,
+    pub pool_count: Option<PoolCount>,
     multiplex: Option<bool>,
     pub protocol: Protocol,
     websocket_path: Option<String>,
@@ -115,6 +128,9 @@ impl Transport {
     }
 
     fn validate_dial(&self, client: bool) -> Result<()> {
+        if !client && matches!(self.pool_count, Some(PoolCount::Automatic(_))) {
+            return Err(invalid("transport.pool_count", "set the gateway ceiling to an integer from 0 to 16. Only clients accept auto"));
+        }
         for (present, key) in [
             (self.source_ip.is_some(), "source_ip"),
             (self.dial_timeout_ms.is_some(), "dial_timeout_ms"),
@@ -151,12 +167,15 @@ impl Transport {
         self.protocol == Protocol::Quic || self.multiplex.unwrap_or(false)
     }
 
-    pub(crate) fn client_pool(&self) -> usize {
-        self.pool_count.unwrap_or(usize::from(!self.multiplex()))
+    pub fn pool_limit(&self) -> usize {
+        self.fixed_pool().unwrap_or(4)
     }
 
-    pub fn pool_limit(&self) -> usize {
-        self.pool_count.unwrap_or(4)
+    fn fixed_pool(&self) -> Option<usize> {
+        match self.pool_count {
+            Some(PoolCount::Fixed(n)) => Some(n),
+            _ => None,
+        }
     }
 
     fn validate(&mut self, tls: &mut Option<TlsFiles>, config: &Path, auth: Option<(&crate::token::Auth, bool)>) -> Result<()> {
@@ -198,7 +217,7 @@ impl Transport {
         if self.multiplex() && self.encryption == Encryption::Off {
             return Err(invalid("transport.multiplex", "multiplexing requires an authenticated TLS 1.3 tunnel. Enable encryption or set multiplex = false for separate SCRAM connections"));
         }
-        if self.pool_count.unwrap_or_default() > MAX_POOL_COUNT {
+        if self.fixed_pool().unwrap_or_default() > MAX_POOL_COUNT {
             return Err(invalid("transport.pool_count", "choose an integer from 0 to 16 for the standby connection count"));
         }
         if let Some((account, server)) = auth {
@@ -760,6 +779,9 @@ pub struct Service {
     pub(crate) handler: Option<LocalHandler>,
     #[serde(skip)]
     pub(crate) visitor: Option<std::sync::Arc<crate::visitor_tls::VisitorIdentity>>,
+    pub multiplex: Option<bool>,
+    #[serde(skip)]
+    pub(crate) http_epoch: Option<u64>,
     pub compression: Option<Compression>,
 }
 
@@ -1091,6 +1113,12 @@ impl Service {
         Ok(())
     }
 
+    fn can_share_http(&self) -> bool {
+        matches!(self.kind, ServiceKind::Http | ServiceKind::Https)
+            && self.https_input != Some(HttpsInput::Tls)
+            && self.handler.is_none() && self.visitor.is_none()
+    }
+
     pub(crate) fn same_compression(&self, other: &Self) -> bool {
         self.compression == other.compression
     }
@@ -1370,9 +1398,31 @@ pub(crate) fn host(endpoint: &str) -> Result<&str> {
 
 fn default_local_status() -> bool { true }
 
-type TargetChanges = (Compression, usize, Vec<std::sync::Arc<Service>>, Vec<crate::private::Access>);
+type TargetChanges = (Compression, usize, bool, Vec<std::sync::Arc<Service>>, Vec<crate::private::Access>);
 
 impl ClientConfig {
+    /// One QUIC connection can drive its streams together. Retain the
+    /// multi-worker scheduler if any route may perform compression.
+    #[doc(hidden)]
+    pub fn prefer_local_quic(&self) -> bool {
+        let default = self.transport.compression.unwrap_or_default();
+        self.transport.protocol == Protocol::Quic
+            && !self.services.is_empty()
+            && (self.access.is_empty() || !default.enabled())
+            && self.services.iter().all(|s| !s.compression.unwrap_or(default).enabled())
+    }
+
+    pub(crate) fn auto_pool(&self) -> bool {
+        self.transport.fixed_pool().is_none()
+    }
+
+    pub(crate) fn client_pool(&self) -> usize {
+        let independent = if self.services.is_empty() { !self.transport.multiplex() } else {
+            self.services.iter().any(|s| !s.multiplex.unwrap_or(self.transport.multiplex()))
+        };
+        self.transport.fixed_pool().unwrap_or(usize::from(independent))
+    }
+
     // Validate the candidate before comparing it with the running client.
     // Do not open a connection or execute a credential helper during a preview.
     fn validate_connection(&mut self, path: &Path) -> Result<()> {
@@ -1384,6 +1434,18 @@ impl ClientConfig {
         }
         self.transport.validate(&mut self.tls, path, self.auth.as_ref().map(|a| (a,false)))?;
         self.transport.validate_dial(true)?;
+        for (index, service) in self.services.iter().enumerate() {
+            let problem = match service.multiplex {
+                Some(true) if self.transport.encryption == Encryption::Off =>
+                    "multiplexing requires TLS 1.3. Enable encryption or remove the service override",
+                Some(false) if self.transport.protocol == Protocol::Quic =>
+                    "QUIC requires multiplexed streams. Remove this override or use TCP",
+                Some(false) if self.auth.as_ref().is_some_and(|a| a.has_oidc()) =>
+                    "OIDC requires one authenticated tunnel. Remove multiplex = false",
+                _ => continue,
+            };
+            return Err(invalid(format!("services[{index}].multiplex"), problem));
+        }
         let server_host = host(&self.server)
             .map_err(|_| invalid("server", "use host:port, e.g. gateway.example.com:7443 or [::1]:7443"))?;
         if self.transport.encryption == Encryption::Required {
@@ -1460,7 +1522,8 @@ impl ClientConfig {
         }
         // Identity, encryption and all permission flags stay pinned.
         let compression = next.transport.compression.unwrap_or_default();
-        let pool_count = next.transport.client_pool();
+        let pool_count = next.client_pool();
+        let auto_pool = next.auto_pool();
         if self.dynamic_pool {
             next.transport.pool_count = self.transport.pool_count;
         }
@@ -1484,7 +1547,7 @@ impl ClientConfig {
                 return Err(reload::restart(field));
             }
         }
-        if self.transport.pool_count != next.transport.pool_count {
+        if self.transport.fixed_pool() != next.transport.fixed_pool() {
             return Err(invalid("transport.pool_count", "dynamic_pool is disabled. Restore pool_count or restart rfrpc with dynamic_pool = true to enable online changes"));
         }
         if self.transport.compression != next.transport.compression {
@@ -1536,6 +1599,9 @@ impl ClientConfig {
                 if !self.dynamic_plugins && a.plugin != b.plugin {
                     return Err(invalid(field(setting).0, "restart rfrpc with dynamic_backends = true to change backend settings"));
                 }
+                if !self.dynamic_services && a.multiplex != b.multiplex {
+                    return Err(invalid(field("multiplex").0, "restart rfrpc with dynamic_services = true to change the service transport"));
+                }
                 if !self.dynamic_services && !a.same_compression(&b) {
                     return Err(invalid(field("compression").0, "restart rfrpc with dynamic_services = true to change service compression"));
                 }
@@ -1543,7 +1609,7 @@ impl ClientConfig {
             if self.dynamic_plugins {
                 b.prepare_bridge(file).with_context(|| field(setting))?;
                 if let Some(a) = current.filter(|a| a.same_plugin(&b)) {
-                    if a.target == b.target && a.port == b.port && a.same_compression(&b) {
+                    if a.target == b.target && a.port == b.port && a.multiplex == b.multiplex && a.same_compression(&b) {
                         changes.push(a.clone());
                         continue;
                     }
@@ -1577,14 +1643,24 @@ impl ClientConfig {
             } else {
                 b.check_target().with_context(|| field("target"))?;
             }
-            if let Some(a) = current.filter(|a| a.target == b.target && a.port == b.port && a.same_compression(&b)) {
+            if let Some(a) = current.filter(|a| a.target == b.target && a.port == b.port && a.multiplex == b.multiplex && a.same_compression(&b)) {
                 changes.push(a.clone());
             } else {
                 b.bridge = b.bridge_for(&b.target).with_context(|| field(setting))?;
                 changes.push(std::sync::Arc::new(b));
             }
         }
-        Ok((compression, pool_count, changes, next.access))
+        if self.dynamic_services {
+            for service in &mut changes {
+                let Some(next) = std::sync::Arc::get_mut(service) else { continue };
+                if next.can_share_http() {
+                    let epoch = active.iter().find(|s| s.name == next.name)
+                        .and_then(|s| s.http_epoch).unwrap_or_default();
+                    next.http_epoch = Some(epoch.checked_add(1).context("HTTP service revision exhausted")?);
+                }
+            }
+        }
+        Ok((compression, pool_count, auto_pool, changes, next.access))
     }
 
     /// Read the local endpoint setting without opening TLS, SCRAM or plugin files.
@@ -1687,6 +1763,9 @@ impl ClientConfig {
             let field = |key: &str| Field(format!("services[{index}].{key}"));
             let setting = checks.validate(service, index, self.transport.encryption, self.auth.is_none() && self.tls.is_some(), None)?;
             service.prepare_bridge(path).with_context(|| field(setting))?;
+            if (!self.local_reload || self.dynamic_services) && service.can_share_http() {
+                service.http_epoch = Some(1);
+            }
             if service.target_per_request() && !self.local_reload {
                 return Err(invalid(format!("services[{index}].{setting}.target_per_request"),
                     "target_per_request requires local_reload = true at the top of the client configuration"));
@@ -1737,6 +1816,33 @@ mod tests {
         assert!(!ipc.contains("confidential"));
     }
     #[test]
+    fn codec_capacity_is_only_a_process_option() {
+        let text = "[transport]\ncodec_capacity=9\n";
+        for error in [
+            ClientConfig::parse(Path::new("client.toml"), text).err().unwrap(),
+            ServerConfig::parse(Path::new("gateway.toml"), text).err().unwrap(),
+        ] {
+            let message = format!("{error:#}");
+            assert!(message.contains("--codec-capacity") && message.contains("codec_capacity"), "{message}");
+        }
+    }
+
+    #[test]
+    fn http_origin_pool_requires_explicit_bridge_and_tracks_the_target() {
+        let site = "name='site'\ntype='http'\nport=18080\ntarget='http://localhost:8080'\n";
+        for (settings, enabled) in [("", false), ("[http]\n", true)] {
+            let mut service: Service = toml::from_str(&format!("{site}{settings}")).unwrap();
+            service.resolve_target().unwrap();
+            service.prepare_bridge(Path::new("client.toml")).unwrap();
+            assert_eq!(service.bridge.is_some(), enabled);
+            if let Some(bridge) = &service.bridge {
+                let other = service.bridge_for("localhost:8081").unwrap().unwrap();
+                assert!(!std::sync::Arc::ptr_eq(bridge, &other));
+            }
+        }
+    }
+
+    #[test]
     fn automatic_ports_must_be_explicit_and_dedicated() {
         for (kind, field, valid) in [
             ("tcp", "port=0", true), ("udp", "listen=':0'", true),
@@ -1777,6 +1883,31 @@ mod tests {
         assert_eq!(c.services[0].port, Some(6000));
         assert_eq!(c.transport.compression.unwrap_or_default(), Compression::Auto);
         assert_eq!(c.tls.unwrap().key_file, Path::new("etc/key.pem"));
+    }
+
+    #[test]
+    fn local_quic_requires_all_routes_to_disable_compression() {
+        let mut cfg: ClientConfig = toml::from_str(concat!(
+            "server='localhost:7443'\n[transport]\nprotocol='quic'\n",
+            "[[services]]\nname='a'\nport=6000\ntarget='localhost:80'\n",
+            "[[services]]\nname='b'\nport=6001\ntarget='localhost:81'\n",
+        )).unwrap();
+        assert!(!cfg.prefer_local_quic());
+        cfg.transport.compression = Some(Compression::Off);
+        assert!(cfg.prefer_local_quic());
+        cfg.services[0].compression = Some(Compression::On);
+        assert!(!cfg.prefer_local_quic());
+        cfg.services[0].compression = Some(Compression::Off);
+        cfg.transport.compression = Some(Compression::Auto);
+        assert!(!cfg.prefer_local_quic());
+        cfg.services[1].compression = Some(Compression::Off);
+        assert!(cfg.prefer_local_quic());
+        cfg.access.push(toml::from_str("provider='peer'\nservice='test'\ntype='ptcp'").unwrap());
+        assert!(!cfg.prefer_local_quic());
+        cfg.transport.compression = Some(Compression::Off);
+        assert!(cfg.prefer_local_quic());
+        cfg.transport.protocol = Protocol::Tcp;
+        assert!(!cfg.prefer_local_quic());
     }
 
     #[test]

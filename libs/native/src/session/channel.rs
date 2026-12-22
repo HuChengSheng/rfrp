@@ -14,6 +14,11 @@ use tokio_rustls::rustls::{pki_types::ServerName, RootCertStore};
 use tokio_rustls::TlsConnector;
 
 pub(super) trait Channel: AsyncRead + AsyncWrite + Unpin + Send {
+    fn binding(&self, _control: bool) -> Result<work_auth::Material> {
+        anyhow::bail!("missing physical work channel binding")
+    }
+    // A torn frame must never reset the authenticated parent connection.
+    fn abort_stream(&mut self) {}
     fn peer_certificate(&self) -> Option<tls::Certificate> { None }
     fn quic(&self) -> Option<&quic::Tunnel> { None }
     fn datagrams(&self) -> Option<quic::Flow> { None }
@@ -21,11 +26,19 @@ pub(super) trait Channel: AsyncRead + AsyncWrite + Unpin + Send {
 impl Channel for TcpStream {}
 impl Channel for BoxedIo {}
 impl<S: TransportIo> Channel for tokio_rustls::client::TlsStream<S> {
+    fn binding(&self, control: bool) -> Result<work_auth::Material> {
+        let state = self.get_ref().1;
+        work_auth::Material::export(control, |label| Ok(state.export_keying_material([0;32], label, state.alpn_protocol())?))
+    }
     fn peer_certificate(&self) -> Option<tls::Certificate> {
         tls::Certificate::from_peer(self.get_ref().1.peer_certificates()?)
     }
 }
 impl<S: TransportIo> Channel for tokio_rustls::server::TlsStream<S> {
+    fn binding(&self, control: bool) -> Result<work_auth::Material> {
+        let state = self.get_ref().1;
+        work_auth::Material::export(control, |label| Ok(state.export_keying_material([0;32], label, state.alpn_protocol())?))
+    }
     fn peer_certificate(&self) -> Option<tls::Certificate> {
         tls::Certificate::from_peer(self.get_ref().1.peer_certificates()?)
     }
@@ -33,6 +46,68 @@ impl<S: TransportIo> Channel for tokio_rustls::server::TlsStream<S> {
 #[cfg(test)]
 impl Channel for tokio::io::DuplexStream {}
 pub(super) type Wire = Box<dyn Channel>;
+
+/// Return the byte inspected while the backend was connecting to the decoder.
+struct Peeked(u8, Wire);
+
+impl AsyncRead for Peeked {
+    fn poll_read(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>,
+                 buf: &mut tokio::io::ReadBuf<'_>) -> std::task::Poll<std::io::Result<()>> {
+        if self.0 != u8::MAX && buf.remaining() > 0 {
+            buf.put_slice(&[self.0]);
+            self.0 = u8::MAX;
+            return std::task::Poll::Ready(Ok(()));
+        }
+        std::pin::Pin::new(&mut self.1).poll_read(cx, buf)
+    }
+}
+impl AsyncWrite for Peeked {
+    fn poll_write(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.1).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.1).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.1).poll_shutdown(cx)
+    }
+}
+impl Channel for Peeked {
+    fn abort_stream(&mut self) { self.1.abort_stream(); }
+}
+pub(super) fn prefixed(wire: Wire, byte: u8) -> Wire {
+    Box::new(Peeked(byte, wire))
+}
+
+// Arm on transfer. A cancelled or torn QUIC write should not linger
+// behind a blocked peer. Successful RESET delivery uses the ordered path.
+pub(super) struct WorkWire {
+    wire: Wire,
+    abort: bool,
+}
+
+impl WorkWire {
+    pub(super) async fn tcp(
+        wire: Wire, tcp: crate::codec::TcpEndpoint, compression: Compression,
+        progress: Option<&crate::codec::RelayProgress>, limit: Option<&rfrp_proxy::bandwidth::Limiter>,
+        stop: Option<&mut tokio::sync::watch::Receiver<()>>,
+    ) -> Result<RelayStats> {
+        use crate::codec::{failure, RelayFailure};
+        let mut stream = Self { wire, abort: true };
+        let result = tcp.transfer(&mut stream.wire, compression, progress, limit, stop).await;
+        stream.abort = match &result {
+            Ok(_) => false,
+            Err(err) => !matches!(failure(err), Some(RelayFailure::Local(_) | RelayFailure::Remote(_))),
+        };
+        result
+    }
+}
+
+impl Drop for WorkWire {
+    fn drop(&mut self) {
+        if self.abort { self.wire.abort_stream(); }
+    }
+}
 
 fn upgrade(transport: &Transport) -> websocket::Upgrade<'_> {
     websocket::Upgrade { path: transport.path(), origin: None, max_message: 128 * 1024, exact_target: true }
@@ -169,7 +244,7 @@ impl AgentChannel {
         match cfg.transport.encryption {
             Encryption::Required => {
                 let files = cfg.tls.as_ref().context("native mTLS requires client credentials")?;
-                let (connector, certificate) = tls::client_identity(files, roots.context("missing trust roots")?)?;
+                let (connector, certificate) = tls::client_identity(files, roots.context("missing trust roots")?, tls::independent_tcp(cfg))?;
                 Ok(Self::Mtls { connector, certificate, name: ServerName::try_from(cfg.server_name.clone())? })
             }
             Encryption::Off => Ok(Self::Scram),
@@ -184,11 +259,11 @@ impl AgentChannel {
         }
     }
 
-    pub(super) async fn connect(&self, cfg: &ClientConfig) -> Result<(Wire, SocketAddr)> {
+    pub(super) async fn connect(&self, cfg: &ClientConfig, auth: Option<&work_auth::Client>) -> Result<(Wire, SocketAddr)> {
         let socket = crate::dial::tcp(cfg).await?;
         let address = socket.peer_addr()?;
         if !cfg.dial.proxied() && cfg.transport.protocol == Protocol::Tcp {
-            return Ok((self.authenticate(socket, cfg).await?, address));
+            return Ok((self.authenticate(socket, cfg, auth.is_some()).await?, address));
         }
         let io: BoxedIo = if !cfg.dial.proxied() { Box::new(socket) }
             else { cfg.dial.tunnel(socket, cfg).await? };
@@ -197,20 +272,23 @@ impl AgentChannel {
             Protocol::WebSocket => websocket::connect(io, &cfg.server, false, upgrade(&cfg.transport))
                 .await.map_err(|_| Failure::new("websocket_upgrade",
                     "WebSocket upgrade failed. Check transport.protocol, transport.websocket_path and reverse proxy Upgrade headers"))?,
-            Protocol::Wss => return Ok((wss::connect(self, io, cfg).await?, address)),
+            Protocol::Wss => return Ok((wss::connect(self, io, cfg, auth.is_some()).await?, address)),
             Protocol::Quic => anyhow::bail!("QUIC requires UDP"),
         };
-        let wire = self.authenticate(io, cfg).await?;
+        let wire = self.authenticate(io, cfg, auth.is_some()).await?;
         if cfg.transport.protocol == Protocol::WebSocket {
             let peer = wire.peer_certificate();
-            return Ok((wss::client_stream(Box::new(wire), peer, cfg), address));
+            let binding = if matches!(self,Self::Accounts(_)) {
+                Some((auth.is_none(), wire.binding(auth.is_none())?))
+            } else { None };
+            return Ok((wss::client_stream(Box::new(wire), peer, cfg, binding), address));
         }
         Ok((wire,address))
     }
 
-    async fn authenticate(&self, mut socket: impl Channel + 'static, cfg: &ClientConfig) -> Result<Wire> {
+    async fn authenticate(&self, mut socket: impl Channel + 'static, cfg: &ClientConfig, work: bool) -> Result<Wire> {
         match self {
-            Self::Accounts(client) => Ok(Box::new(client.connect(socket, cfg).await?)),
+            Self::Accounts(client) => Ok(Box::new(client.open(socket, cfg, work).await?)),
             Self::Mtls { connector, name, .. } => {
                 let wire = connector.connect(name.clone(), socket).await.map_err(|e| Failure::tls(&e, false))?;
                 tls::check_client_alpn(wire.get_ref().1).map_err(|_| Failure::new("tls_protocol",

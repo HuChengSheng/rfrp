@@ -24,7 +24,7 @@ pub(super) async fn run(dir: PathBuf, mode: Option<String>, options: ConfigOptio
                 _ = signal.cancelled() => return Ok(()),
                 slot = slots.acquire_owned() => slot?,
             };
-            super::run_client(path.clone(), mode, options, Some(slot), shutdown, signal).await
+            super::run_client(path.clone(), mode, options, Some(slot), shutdown, signal, None).await
                 .with_context(|| format!("client service for {}", path.display()))
         });
     }

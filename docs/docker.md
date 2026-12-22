@@ -9,18 +9,16 @@ Choose the [single-host demo](#single-host-demo) to see traffic cross a tunnel i
 | Gateway | [huchengsheng/rfrps](https://hub.docker.com/r/huchengsheng/rfrps) | [ghcr.io/huchengsheng/rfrps](https://github.com/HuChengSheng/rfrp/pkgs/container/rfrps) |
 | Client | [huchengsheng/rfrpc](https://hub.docker.com/r/huchengsheng/rfrpc) | [ghcr.io/huchengsheng/rfrpc](https://github.com/HuChengSheng/rfrp/pkgs/container/rfrpc) |
 
-The Compose examples pin both roles to `:0.2.0`. Tags omit `v`. Both registries serve Linux AMD64, ARM64, ARMv7 and RISC-V 64 images. Each image starts its role binary, so append its flags directly.
+The Compose examples pin both roles to `:0.3.0`. Tags omit `v`. Both registries serve Linux AMD64, ARM64, ARMv7 and RISC-V 64 images. Each image starts its role binary, so append its flags directly.
 
-**Upgrade both native roles together.** The examples below use v0.2.0. Native v0.2.0 and v0.1.1 peers cannot connect to each other.
+**Use the published v0.3.0 images on both ends.** They support the TCP demo, native UDP, persistent mappings, named accounts and client-controlled compression. Compose pulls missing images automatically. [Building locally](#build-the-images) is optional.
 
-| Pair | What to run |
-|---|---|
-| Both `:0.2.0` images or both [built from the same revision](#build-the-images) | Run the TCP demo unchanged or enable native UDP, persistent mappings, named accounts and client-controlled compression. |
-| Both `:0.1.1` images | Native TCP only. For UDP on this version, use [frp mode](frp.md) with frp configuration files on both ends. |
+Native tunnels cannot mix v0.3.0 with v0.2.0 or v0.1.1. [Upgrade both roles together](#operations).
 
 ```sh
-docker run --rm huchengsheng/rfrps:0.2.0 --version
-docker run --rm huchengsheng/rfrpc:0.2.0 help map
+docker run --rm huchengsheng/rfrps:0.3.0 --version
+docker run --rm huchengsheng/rfrpc:0.3.0 --version
+docker run --rm huchengsheng/rfrpc:0.3.0 help map
 ```
 
 ## Single-host demo
@@ -36,7 +34,7 @@ Download [compose.yaml](examples/docker/compose.yaml), [rfrps.toml](examples/doc
 
 ```sh
 mkdir rfrp-demo && cd rfrp-demo
-base=https://raw.githubusercontent.com/HuChengSheng/rfrp/v0.2.0/docs/examples/docker
+base=https://raw.githubusercontent.com/HuChengSheng/rfrp/v0.3.0/docs/examples/docker
 curl -fsSLO "$base/compose.yaml"
 curl -fsSLO "$base/rfrps.toml"
 curl -fsSLO "$base/rfrpc.toml"
@@ -48,10 +46,13 @@ docker compose up -d
 curl --retry 15 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:6000/
 docker compose ps -a
 docker compose exec gateway rfrps proxies -p 6000
+docker compose exec gateway rfrps client --comp
 docker compose exec client rfrpc status -c /etc/rfrp/rfrpc.toml
 ```
 
-Expect `keygen` to exit with code 0, `gateway` to become healthy and `client` and `origin` to run. The client status command should show a mapping called `web` with status `running`. The gateway health check only tests the local management socket. The HTTP response `Hello through rfrp` confirms that the mapping is active and the backend is reachable.
+Expect `keygen` to exit with code 0, `gateway` to become healthy and `client` and `origin` to run. The `web` mapping should be `running` with compression set to `auto`. The gateway health check only tests the local management socket. The HTTP response `Hello through rfrp` confirms that the mapping is active and the backend is reachable.
+
+If `docker compose config --images` shows a different version, check `RFRPS_IMAGE` and `RFRPC_IMAGE` in your shell and `.env`. Remove old overrides before starting the demo.
 
 The one-shot `keygen` container creates a 32-byte random Connection Key in the `keys` volume. The gateway mounts it read-only. The client mounts it read-write at `/etc/rfrp` to save mappings. The TOML files supplied by Compose remain read-only. The dashboard is disabled. Keep the directory name or set a fixed Compose project name so subsequent runs find the same volume. `docker compose down` keeps it. Adding `-v` removes the key, so avoid that option if you need to reconnect existing peers.
 
@@ -73,7 +74,7 @@ Use [compose.gateway.yaml](examples/docker/compose.gateway.yaml) on the gateway.
 
 ```sh
 umask 077
-base=https://raw.githubusercontent.com/HuChengSheng/rfrp/v0.2.0/docs/examples/docker
+base=https://raw.githubusercontent.com/HuChengSheng/rfrp/v0.3.0/docs/examples/docker
 curl -fsSLo compose.yaml "$base/compose.gateway.yaml"
 curl -fsSLO "$base/rfrps.toml"
 python3 -c "import secrets; open('connection.key', 'x').write(secrets.token_urlsafe(32))"
@@ -87,7 +88,7 @@ docker compose ps
 docker compose exec gateway rfrps status
 ```
 
-The Python command generates 32 random bytes encoded as 43 unpadded, URL-safe Base64 characters. This works on both versions. A padded key from `openssl rand -base64 32` works on `0.2.0` but fails validation on `0.1.1`. Keep the original key in protected storage.
+The Python command generates 32 random bytes encoded as 43 unpadded, URL-safe Base64 characters. A padded key from `openssl rand -base64 32` works on `0.3.0` but fails validation on `0.1.1`. Keep the original key in protected storage.
 
 Only `gateway/` is mounted. After editing the downloaded file, reinstall the TOML with the same owner and permissions, then recreate the gateway. To expose the app directly, bind port 6000 to the chosen host interface, permit only expected traffic and configure application authentication and encryption first.
 
@@ -97,7 +98,7 @@ Use [compose.client.yaml](examples/docker/compose.client.yaml) on the private ho
 
 ```sh
 umask 077
-base=https://raw.githubusercontent.com/HuChengSheng/rfrp/v0.2.0/docs/examples/docker
+base=https://raw.githubusercontent.com/HuChengSheng/rfrp/v0.3.0/docs/examples/docker
 curl -fsSLo compose.yaml "$base/compose.client.yaml"
 curl -fsSLO "$base/rfrpc.toml"
 ```
@@ -149,25 +150,25 @@ As an alternative to Compose, use the directories prepared above. Run one comman
 docker run -d --name rfrps --restart unless-stopped \
   --mount type=bind,src="$PWD/gateway",dst=/etc/rfrp,readonly \
   -p 7443:7443/tcp -p 127.0.0.1:6000:6000/tcp \
-  huchengsheng/rfrps:0.2.0 -c /etc/rfrp/rfrps.toml
+  huchengsheng/rfrps:0.3.0 -c /etc/rfrp/rfrps.toml
 
 # Private host. The client needs no published port.
 docker run -d --name rfrpc --restart unless-stopped \
   --mount type=bind,src="$PWD/client",dst=/etc/rfrp \
-  huchengsheng/rfrpc:0.2.0 -c /etc/rfrp/rfrpc.toml
+  huchengsheng/rfrpc:0.3.0 -c /etc/rfrp/rfrpc.toml
 ```
 
 For automatic gateway setup use a **new writable named volume**. Stop the manual gateway first if it occupies the same ports. The generated file allows a wider range of ports than the examples. Only publish the mappings you need. Wait for the first launch to finish, read the bootstrap file in a private terminal, save the credentials securely and remove the temporary copy after collection.
 
 ```sh
 docker run -d --name rfrps-auto -v rfrps-state:/etc/rfrp \
-  -p 7443:7443/tcp -p 127.0.0.1:6000:6000/tcp huchengsheng/rfrps:0.2.0
+  -p 7443:7443/tcp -p 127.0.0.1:6000:6000/tcp huchengsheng/rfrps:0.3.0
 docker exec rfrps-auto cat /etc/rfrp/.rfrps-bootstrap
 ```
 
 ## Persist dynamic mappings
 
-Native [Store](configuration.md#persistent-mappings) is available in `0.2.0`. Keep configuration and mappings together in `/etc/rfrp` by default. **The Store directory needs read, write and search access. A read-only mount prevents file creation and replacement.**
+To save mappings with `rfrpc store`, mount the directory containing `store_file` **read-write**. Allow the container user to enter, read and write that directory. A read-only mount is enough for static configuration. See [Store settings](configuration.md#persistent-mappings).
 
 ### One writable directory
 
@@ -179,13 +180,23 @@ dynamic_services = true
 store_file = "routes.store"
 ```
 
-In the two-host setup, the first save creates `./client/routes.store` and `./client/routes.store.lock` on the host. In the single-host demo they live in the `keys` volume. The container user needs write access to the directory. The setup above assigns ownership to `65532:65532`. A writable bind mount also allows the client to replace configuration files and keys in that directory. Use the split layout below to protect those files.
+After the first save, look for `./client/routes.store` on the client host or in the `keys` volume for the single-host demo. The default container user is `65532:65532`. To keep configuration and keys read-only, use a separate writable directory for the Store.
 
 ### Startup write check
 
-When `store_file` or frp mode's `store.path` is set, `rfrpc` tries to write and clean up a temporary file in the destination directory at startup. If it can only read the Store, existing valid mappings can still run. Check the warning for the path, runtime user and suggested fix. Remove `:ro` or set `read_only: false`, check host directory permissions and recreate the client. Changing the mount leaves host ownership unchanged. Inspect it with `docker compose exec client id` and `docker compose exec client stat -c '%u:%g %a %n' /etc/rfrp`. Fix an unreadable existing Store before startup to avoid losing mappings.
+If startup reports a read-only directory for `store_file` or frp mode's `store.path`, existing valid mappings can run but changes cannot be saved. If the Store file is unreadable, fix access before starting the client.
 
-For static configuration a read-only mount is sufficient. To keep configuration read-only while saving mappings, mount a separate writable volume at `client_state:/var/lib/rfrp` and set `store_file = "/var/lib/rfrp/routes.store"`. Data in the container's writable layer survives a restart of that container but disappears on recreation.
+1. Run these commands from the client's Compose directory. Replace `/etc/rfrp` if you chose another location.
+
+   ```sh
+   docker compose exec client id
+   docker compose exec client stat -c '%u:%g %a %n' /etc/rfrp
+   ```
+
+2. Allow that user to enter, read and write the matching host directory. Remove `:ro` from that mount or set its `read_only` to `false`. Mount options do not change host file ownership.
+3. Run `docker compose up -d --force-recreate client`, then check `docker compose logs --tail 50 client` for warnings.
+
+To keep the configuration read-only, declare `client_state` under the top-level Compose `volumes` key, mount `client_state:/var/lib/rfrp` on the client and set `store_file = "/var/lib/rfrp/routes.store"`. Make sure the container user can write to the volume. Files saved only inside the container disappear when you recreate it.
 
 To add a second mapping, set `allow_ports = ["6000", "6001"]` under `[auth]` in the mounted gateway configuration. Add `- "127.0.0.1:6001:6001/tcp"` to the gateway's `ports` list. Keep the original mapping on 6000. Run these commands from the corresponding Compose directories.
 
@@ -203,7 +214,7 @@ docker compose exec client rfrpc st extra
 curl -fsS http://127.0.0.1:6001/
 ```
 
-Back up the Store separately and keep the volume. Mount the containing directory so the client can stage a temporary file there and atomically replace the Store.
+Mount the entire Store directory. Mounting `routes.store` as a single file can prevent saves. Include the Store file and named volume in your backups.
 
 ## WebSocket tunnels and outbound proxies
 
@@ -224,7 +235,7 @@ Allow UDP 7443 from your clients, recreate both containers and run `docker compo
 
 ## UDP mappings
 
-Use `0.2.0` on both peers for native UDP. Add the entry below to the gateway service’s `ports` list. Keep the tunnel port and choose the host IP for your intended access scope.
+Use `0.3.0` on both peers for native UDP. Add the entry below to the gateway service’s `ports` list. Keep the tunnel port and choose the host IP for your intended access scope.
 
 ```yaml
 # Only local callers can reach the forwarded UDP port.
@@ -245,11 +256,11 @@ docker compose run --rm --no-deps --entrypoint stat gateway -c '%u:%g %a %n' /et
 docker compose run --rm --no-deps gateway verify -c /etc/rfrp/rfrps.toml
 ```
 
-Use `0600` files owned by the service user, or `0640` files and a `0750` directory shared with a trusted group that includes the service user. The published `0.1.1` rejects group- or world-writable Connection Key files. Version `0.2.0` warns about unsafe key permissions and leaves mounted files unchanged. The OS must still permit reads and directory traversal. Initial setup needs a writable directory. See [Connection Key permissions](configuration.md#connection-key-and-tls).
+Use `0600` files owned by the service user, or `0640` files and a `0750` directory shared with a trusted group that includes the service user. The published `0.1.1` rejects group- or world-writable Connection Key files. Version `0.3.0` warns about unsafe key permissions and leaves mounted files unchanged. The OS must still permit reads and directory traversal. Initial setup needs a writable directory. See [Connection Key permissions](configuration.md#connection-key-and-tls).
 
 ## Build the images
 
-From the [source checkout](usage.md#build-from-source), run these commands with Docker BuildKit. The server target ships `rfrps` and the client target ships `rfrpc`. For two hosts, build the corresponding image from the same revision on each host or transfer the images through your own registry.
+To test local changes, run these commands with Docker BuildKit from the [source checkout](usage.md#build-from-source). For two hosts, build the corresponding image from the same revision on each host or transfer the images through your own registry.
 
 ```sh
 # Build each role from the same checkout.
@@ -284,7 +295,7 @@ Restore data before starting the gateway and then the client. Keep the same Comp
 
 ## Operations
 
-For [named tunnel accounts](configuration.md#tunnel-accounts), use `0.2.0` on both hosts. Place each client’s token only on that client and the gateway. In the two-host setup, install `office.token` next to the TOML files on both hosts. Replace the sample `[auth]` table on each side with its block below. Leave the gateway port publication and the client mapping unchanged.
+For [named tunnel accounts](configuration.md#tunnel-accounts), use `0.3.0` on both hosts. Place each client’s token only on that client and the gateway. In the two-host setup, install `office.token` next to the TOML files on both hosts. Replace the sample `[auth]` table on each side with its block below. Leave the gateway port publication and the client mapping unchanged.
 
 ```toml
 # Gateway /etc/rfrp/rfrps.toml
@@ -307,7 +318,7 @@ docker compose exec gateway rfrps client -u office
 ```
 
 - **Dashboard.** The generated listener is `127.0.0.1:7500` inside the container. Publishing that port alone will not reach it. For browser access, configure [web credentials and HTTPS](configuration.md#dashboard-and-credentials) on `0.0.0.0:7500` inside the gateway, mount the matching certificate and key and add `"127.0.0.1:7500:7500/tcp"` to its ports. Visit the certificate hostname via the local host binding or an SSH tunnel.
-- **Upgrading from v0.1.1.** You can continue using `--mode frp` on v0.1.1. For native mode, stop all old clients before replacing the gateway. Update both image tags to `0.2.0` and restart the gateway before its clients.
-- **Compression.** Review [configuration changes](usage.md#upgrade-and-rollback) before replacing the images. On `0.2.0`, set [compression](configuration.md#compression) only in the client's `/etc/rfrp/rfrpc.toml`. Omitting the client setting selects `auto`. In the single-host demo, run `docker compose exec gateway rfrps client --comp` to inspect each mapping.
+- **Native upgrade.** To upgrade from v0.2.0 or v0.1.1, back up your configuration and data, then stop all native clients. Set both image tags to `0.3.0`. Start the gateway first, then the clients.
+- **Compression.** Review [configuration changes](usage.md#upgrade-and-rollback) before replacing the images. On `0.3.0`, set [compression](configuration.md#compression) only in the client's `/etc/rfrp/rfrpc.toml`. Omitting the client setting selects `auto`. In the single-host demo, run `docker compose exec gateway rfrps client --comp` to inspect each mapping.
 - **Update.** Save the configuration, private key and previous image tags. Change both pinned versions, run `docker compose pull` and `docker compose up -d` on the gateway first and then the private host. Check `rfrps proxies` and a real request. Revert both tags and matching configuration if necessary. Keep named volumes.
 - **Startup errors.** Inspect `docker compose logs --tail 50`. For permission errors, check the mounted directory owner, file mode and container UID. Read-only mounts require pre-existing configuration and prevent automatic writes such as device certificate renewal. For connection errors, check port 7443 from the client, then gateway authorization, Docker port publishing and reachability of `target` in that order.

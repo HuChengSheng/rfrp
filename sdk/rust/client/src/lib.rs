@@ -1,6 +1,6 @@
 //! Embed an rfrp client using the host application's Tokio runtime.
 //!
-//! See the [client guide](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/client)
+//! See the [v0.3.0 client guide](https://github.com/HuChengSheng/rfrp/tree/v0.3.0/sdk/rust/client)
 //! for a runnable example and a loopback configuration.
 //!
 //! Use [`NativeClient::start`] with an existing native configuration. TLS 1.3 is the default.
@@ -20,7 +20,7 @@
 //! use std::time::Duration;
 //!
 //! # async fn run(stop: impl std::future::Future<Output = ()>) -> anyhow::Result<()> {
-//! let mut client = Client::start_frp("agent.toml").await?;
+//! let mut client = Client::start_frp("frpc.toml").await?;
 //! tokio::time::timeout(Duration::from_secs(15), client.wait_applied(1)).await??;
 //! stop.await;
 //! let outcome = client.drain(Duration::from_secs(5)).await?;

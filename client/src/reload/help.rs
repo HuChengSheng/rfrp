@@ -17,8 +17,9 @@ It applies to inherited services and new private access requests.
 Existing connections retain their policy. Check new connections with
 'rfrps conn --comp'. Restart rfrpc after changing the gateway address, client_id,
 auth, TLS, transport protocol, encryption, multiplexing, logging or reload flags.
-Set dynamic_pool = true at startup to reload transport.pool_count (0..16)
-on a supported gateway. Zero disables prewarming. Existing transfers stay
+Set dynamic_pool = true at startup to reload transport.pool_count.
+Omit it or use 'auto' for elastic independent connections (1, 4, 10, 16
+up to the gateway limit). Use 1..16 for a fixed target or 0 to disable it. Transfers stay
 open. Use 'rfrpc info' to check the requested and negotiated pool sizes.
 Set dynamic_pool_limit = true to allow 'rfrps reload pool' to adjust the
 gateway limit without granting local reload access.
@@ -67,7 +68,9 @@ Alias: st
   -j, --json              Print JSON for scripts
 
 Native clients use same-user local IPC. Run 'rfrpc info -c <FILE>' for details.
-POLICY-CLOSED counts work stopped by native plugin changes, separately from FAILED.
+RESET counts handled endpoint resets. POLICY-CLOSED counts policy cancellations.
+FAILED includes backend dial, framing and transport failures. These are native
+work streams, not HTTP request outcomes. See services[].work in 'rfrpc info -j'.
 For a single file, --mode native locates the running client even with invalid TOML.
 Use 'rfrpc st docs -H' for the gateway's current routing decisions. No extra
 backend probes are sent. HEALTHY, UNHEALTHY, PENDING and UNCHECKED count routes.

@@ -1,12 +1,14 @@
 [workspace]
 members = ["client", "server", "sdk/rust/client", "sdk/rust/server", "libs/*"]
-exclude = ["vendor/gtmpl-ng", "vendor/gtmpl_value_ng"]
+exclude = ["vendor/gtmpl-ng", "vendor/gtmpl_value_ng", "vendor/russh"]
 resolver = "2"
 
 [workspace.package]
 license = "MIT"
 
 [workspace.dependencies]
+russh = { path = "vendor/russh", default-features = false, features = ["ring", "cipher-aes-gcm", "key-rsa", "key-ecdsa"] }
+jiff = "1.1.1"
 portable-atomic = "1.15"
 frp-auth = { path = "libs/auth" }
 frp-wire = { path = "libs/wire" }

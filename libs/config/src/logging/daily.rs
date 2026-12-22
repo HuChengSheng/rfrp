@@ -1,10 +1,10 @@
-use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone};
+use jiff::{civil::{Date, DateTime}, tz::{AmbiguousOffset, TimeZone}, ZonedDateTime};
 use std::{fs::{self, File, OpenOptions}, io::{self, Write}, path::{Path, PathBuf}};
 use std::time::{Duration, Instant};
 
 pub(super) struct FileSink {
     path: PathBuf,
-    day: NaiveDate,
+    day: Date,
     file: Option<File>,
     lock: File,
 }
@@ -80,26 +80,27 @@ impl FileSink {
         let lock = open_regular(Path::new(&lock_path), true)?;
         let guard = acquire(&lock)?;
         let file = open_regular(path, false)?;
-        let today = Local::now().date_naive();
+        let today = ZonedDateTime::now().date();
         // A new process may be the first writer after midnight. It must
         // not append today's records before an older process rotates.
         let meta = file.metadata()?;
         let day = meta.modified().ok().filter(|_| meta.len() != 0)
-            .map(|t| DateTime::<Local>::from(t).date_naive().min(today)).unwrap_or(today);
+            .and_then(|t| ZonedDateTime::try_from(t).ok())
+            .map(|t| t.date().min(today)).unwrap_or(today);
         drop(guard);
         Ok(Self { path: path.to_owned(), day, file: Some(file), lock })
     }
 
     pub(super) fn emit(&mut self, keep: i64, data: Option<&[u8]>) -> io::Result<()> {
-        self.emit_at(keep, data, Local::now)
+        self.emit_at(keep, data, ZonedDateTime::now)
     }
 
-    fn emit_at(&mut self, keep: i64, data: Option<&[u8]>, clock: impl FnOnce() -> DateTime<Local>) -> io::Result<()> {
+    fn emit_at(&mut self, keep: i64, data: Option<&[u8]>, clock: impl FnOnce() -> ZonedDateTime) -> io::Result<()> {
         // Acquire only on the logging thread. The sibling survives rename,
         // and must never be unlinked while a participant could hold it.
         let _guard = acquire(&self.lock)?;
         let now = clock();
-        let day = now.date_naive();
+        let day = now.date();
         if data.is_none() && day <= self.day { return Ok(()); }
         let changed = Self::refresh(&self.path, &mut self.file, day > self.day)?;
         if changed {
@@ -108,7 +109,7 @@ impl FileSink {
             self.day = day;
         }
         let rotation = if day > self.day {
-            Self::rotate(&self.path, &mut self.file, &mut self.day, now, keep)
+            Self::rotate(&self.path, &mut self.file, &mut self.day, &now, keep)
         } else { Ok(()) };
         if let Some(data) = data {
             if self.file.is_none() { self.file = Some(open_regular(&self.path, false)?); }
@@ -148,12 +149,12 @@ impl FileSink {
         }
     }
 
-    fn rotate(path: &Path, file: &mut Option<File>, day: &mut NaiveDate, now: DateTime<Local>, keep: i64) -> io::Result<()> {
+    fn rotate(path: &Path, file: &mut Option<File>, day: &mut Date, now: &ZonedDateTime, keep: i64) -> io::Result<()> {
         let filename = path.file_name().and_then(|s| s.to_str())
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid log filename"))?;
         let (base, ext) = filename.rfind('.').map_or((filename, ""), |i| filename.split_at(i));
         let prefix = format!("{base}.");
-        let archive = path.with_file_name(format!("{prefix}{}{ext}", now.format("%Y%m%d-%H%M%S")));
+        let archive = path.with_file_name(format!("{prefix}{}{ext}", now.strftime("%Y%m%d-%H%M%S")));
         // Reserve the name first. A clock adjustment or a previous process can
         // already have created this second's archive; retry on a later tick.
         let reserved = OpenOptions::new().write(true).create_new(true).open(&archive)?;
@@ -164,22 +165,20 @@ impl FileSink {
             *file = Some(open_regular(path, false)?);
             return Err(err);
         }
-        *day = now.date_naive();
+        *day = now.date();
         *file = Some(open_regular(path, false)?);
         if keep > 0 { Self::prune(path, now, keep, &prefix, ext)?; }
         Ok(())
     }
 
-    fn prune(path: &Path, now: DateTime<Local>, keep: i64, prefix: &str, ext: &str) -> io::Result<()> {
-        let cutoff = now.timestamp().saturating_sub(keep.saturating_mul(86_400));
+    fn prune(path: &Path, now: &ZonedDateTime, keep: i64, prefix: &str, ext: &str) -> io::Result<()> {
+        let cutoff = now.timestamp().as_second().saturating_sub(keep.saturating_mul(86_400));
         for entry in fs::read_dir(path.parent().unwrap_or(Path::new(".")))? {
             let entry = entry?;
             if !entry.file_type()?.is_file() { continue; }
             let name = entry.file_name();
             let Some(stamp) = name.to_str().and_then(|s| s.strip_prefix(prefix)).and_then(|s| s.strip_suffix(ext)) else { continue };
-            if stamp.len() != 15 { continue; }
-            let Ok(date) = NaiveDateTime::parse_from_str(stamp, "%Y%m%d-%H%M%S") else { continue };
-            if Local.from_local_datetime(&date).latest().is_some_and(|t| t.timestamp() <= cutoff) {
+            if archive_time(stamp, now.time_zone()).is_some_and(|t| t <= cutoff) {
                 fs::remove_file(entry.path())?;
             }
         }
@@ -188,20 +187,45 @@ impl FileSink {
 
 }
 
+// Do not prune a non-existent local time. During a fall-back, keep the
+// archive until both occurrences of the wall-clock time have expired.
+fn archive_time(stamp: &str, zone: &TimeZone) -> Option<i64> {
+    if stamp.len() != 15 { return None; }
+    let date = DateTime::strptime("%Y%m%d-%H%M%S", stamp).ok()?;
+    if date.strftime("%Y%m%d-%H%M%S").to_string() != stamp { return None; }
+    let time = zone.to_ambiguous_timestamp(date);
+    if matches!(time.offset(), AmbiguousOffset::Gap { .. }) { return None; }
+    Some(time.later().ok()?.as_second())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiff::SignedDuration;
+
+    fn midnight() -> ZonedDateTime {
+        jiff::civil::date(2026, 3, 15).at(0, 0, 1, 0).to_zoned_datetime(TimeZone::system()).unwrap()
+    }
+
+    #[test]
+    fn archive_clock_respects_gaps_overlaps_and_invalid_names() {
+        let zone = TimeZone::get("America/New_York").unwrap();
+        assert_eq!(archive_time("20260308-023000", &zone), None);
+        assert_eq!(archive_time("20260230-100000", &zone), None);
+        let later = "2026-11-01T06:30:00Z".parse::<jiff::Timestamp>().unwrap();
+        assert_eq!(archive_time("20261101-013000", &zone), Some(later.as_second()));
+    }
 
     #[test]
     fn independent_processes_rotate_once_and_complete_both_writers() {
         const CHILD: &str = "RFRP_LOG_TEST_PROCESS";
-        let now = Local.with_ymd_and_hms(2026, 3, 15, 0, 0, 1).single().unwrap();
+        let now = midnight();
         if let Ok(id) = std::env::var(CHILD) {
             assert!(matches!(id.as_str(), "agent" | "gateway"));
             let path = std::env::current_dir().unwrap().join("daily.log");
             let mut sink = FileSink::open(&path).unwrap();
-            sink.day = now.date_naive().pred_opt().unwrap();
-            sink.emit_at(3, Some(format!("old-{id}\n").as_bytes()), || now - chrono::Duration::hours(1)).unwrap();
+            sink.day = now.date().yesterday().unwrap();
+            sink.emit_at(3, Some(format!("old-{id}\n").as_bytes()), || &now - SignedDuration::from_hours(1)).unwrap();
             fs::write(format!("{id}.ready"), b"ready").unwrap();
             let start = Instant::now();
             while !Path::new("agent.ready").exists() || !Path::new("gateway.ready").exists() {
@@ -210,7 +234,7 @@ mod tests {
             }
             for n in 0..32 {
                 let record = format!("new-{id}-{n}\n");
-                sink.emit_at(3, Some(record.as_bytes()), || now).unwrap();
+                sink.emit_at(3, Some(record.as_bytes()), || now.clone()).unwrap();
             }
             return;
         }
@@ -246,13 +270,13 @@ mod tests {
         let active = dir.path().join("shared.log");
         let mut first = FileSink::open(&active).unwrap();
         let mut second = FileSink::open(&active).unwrap();
-        let now = Local.with_ymd_and_hms(2026, 3, 15, 0, 0, 1).single().unwrap();
-        first.day = now.date_naive().pred_opt().unwrap();
+        let now = midnight();
+        first.day = now.date().yesterday().unwrap();
         second.day = first.day;
-        first.emit_at(3, Some(b"yesterday\n"), || now - chrono::Duration::days(1)).unwrap();
-        first.emit_at(3, Some(b"gateway\n"), || now).unwrap();
-        second.emit_at(3, Some(b"client\n"), || now + chrono::Duration::seconds(1)).unwrap();
-        first.emit_at(3, Some(b"connected\n"), || now + chrono::Duration::seconds(2)).unwrap();
+        first.emit_at(3, Some(b"yesterday\n"), || &now - SignedDuration::from_hours(24)).unwrap();
+        first.emit_at(3, Some(b"gateway\n"), || now.clone()).unwrap();
+        second.emit_at(3, Some(b"client\n"), || &now + SignedDuration::from_secs(1)).unwrap();
+        first.emit_at(3, Some(b"connected\n"), || &now + SignedDuration::from_secs(2)).unwrap();
         assert_eq!(fs::read(&active).unwrap(), b"gateway\nclient\nconnected\n");
         assert_eq!(fs::read(dir.path().join("shared.20260315-000001.log")).unwrap(), b"yesterday\n");
         assert!(!dir.path().join("shared.20260315-000002.log").exists());
@@ -264,8 +288,8 @@ mod tests {
         let active = dir.path().join("edge.prod.log");
         fs::write(&active, b"existing\n").unwrap();
         let mut sink = FileSink::open(&active).unwrap();
-        let now = Local.with_ymd_and_hms(2026, 3, 15, 0, 0, 1).single().unwrap();
-        sink.day = now.date_naive().pred_opt().unwrap();
+        let now = midnight();
+        sink.day = now.date().yesterday().unwrap();
         let archived = dir.path().join("edge.prod.20260315-000001.log");
         let old = dir.path().join("edge.prod.20260311-235959.log");
         fs::write(&old, b"old").unwrap();
@@ -273,18 +297,18 @@ mod tests {
             fs::write(dir.path().join(name), b"preserved").unwrap();
         }
         fs::write(&archived, b"collision").unwrap();
-        assert_eq!(sink.emit_at(3, Some(b"before midnight\n"), || now).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(sink.emit_at(3, Some(b"before midnight\n"), || now.clone()).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(&archived).unwrap(), b"collision");
-        let later = now + chrono::Duration::seconds(1);
-        sink.emit_at(3, None, || later).unwrap();
-        sink.emit_at(3, Some(b"after midnight\n"), || later).unwrap();
+        let later = &now + SignedDuration::from_secs(1);
+        sink.emit_at(3, None, || later.clone()).unwrap();
+        sink.emit_at(3, Some(b"after midnight\n"), || later.clone()).unwrap();
         assert_eq!(fs::read(&active).unwrap(), b"after midnight\n");
         assert_eq!(fs::read(dir.path().join("edge.prod.20260315-000002.log")).unwrap(), b"existing\nbefore midnight\n");
         assert!(!old.exists());
         assert!(dir.path().join("edge.prod.log.rfrp.lock").is_file());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 7);
         fs::write(&old, b"keep").unwrap();
-        sink.emit_at(-1, None, || later + chrono::Duration::days(1)).unwrap();
+        sink.emit_at(-1, None, || &later + SignedDuration::from_hours(24)).unwrap();
         assert!(old.exists());
     }
 
@@ -294,13 +318,13 @@ mod tests {
         let active = dir.path().join("shared.log");
         let moved = dir.path().join("external.log");
         let mut sink = FileSink::open(&active).unwrap();
-        let now = Local::now();
-        sink.emit_at(3, Some(b"first\n"), || now).unwrap();
+        let now = ZonedDateTime::now();
+        sink.emit_at(3, Some(b"first\n"), || now.clone()).unwrap();
         fs::rename(&active, &moved).unwrap();
         fs::write(&active, b"external\n").unwrap();
-        sink.emit_at(3, Some(b"second\n"), || now).unwrap();
-        sink.emit_at(3, Some(b"third\n"), || now - chrono::Duration::days(1)).unwrap();
-        sink.emit_at(3, None, || now).unwrap();
+        sink.emit_at(3, Some(b"second\n"), || now.clone()).unwrap();
+        sink.emit_at(3, Some(b"third\n"), || &now - SignedDuration::from_hours(24)).unwrap();
+        sink.emit_at(3, None, || now.clone()).unwrap();
         assert_eq!(fs::read(&moved).unwrap(), b"first\n");
         assert_eq!(fs::read(&active).unwrap(), b"external\nsecond\nthird\n");
     }
@@ -314,10 +338,10 @@ mod tests {
         old.set_modified(std::time::SystemTime::now() - Duration::from_secs(3 * 86_400)).unwrap();
         drop(old);
         let mut current = FileSink::open(&active).unwrap();
-        let now = Local::now();
-        current.emit_at(7, Some(b"new\n"), || now).unwrap();
+        let now = ZonedDateTime::now();
+        current.emit_at(7, Some(b"new\n"), || now.clone()).unwrap();
         assert_eq!(fs::read(&active).unwrap(), b"new\n");
-        let archive = dir.path().join(format!("restart.{}.log", now.format("%Y%m%d-%H%M%S")));
+        let archive = dir.path().join(format!("restart.{}.log", now.strftime("%Y%m%d-%H%M%S")));
         assert_eq!(fs::read(archive).unwrap(), b"original\n");
     }
 

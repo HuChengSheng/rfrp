@@ -1,6 +1,6 @@
 //! Assignments with an independent cancellation source (private access or
 //! HTTP) must release their capacity even if Open never gets a reply.
-use super::{Outcome, Pending, PoolStats, Wire};
+use super::{Outcome, Pending, PoolStats, Wire, WorkMode};
 use futures::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
 use std::collections::HashMap;
 use std::sync::{atomic::Ordering, Arc};
@@ -45,6 +45,7 @@ impl Drop for Wait {
 }
 
 struct Slot {
+    mode: WorkMode,
     service: String,
     reply: oneshot::Sender<Reply>,
 }
@@ -63,6 +64,7 @@ impl Assignments {
     pub fn insert(&mut self, ticket: String, mut visitor: Pending) {
         let (reply, receiver) = oneshot::channel();
         let slot = Slot {
+            mode: visitor.accepted.policy.mode,
             service: visitor.service.clone(),
             reply,
         };
@@ -79,9 +81,9 @@ impl Assignments {
         }));
     }
 
-    pub fn respond(&mut self, ticket: String, service: &str, response: Reply) {
+    pub fn respond(&mut self, ticket: String, service: &str, mode: WorkMode, response: Reply) {
         if let std::collections::hash_map::Entry::Occupied(slot) = self.slots.entry(ticket) {
-            if slot.get().service == service {
+            if slot.get().service == service && slot.get().mode == mode {
                 let _ = slot.remove().reply.send(response);
             }
         }
@@ -141,11 +143,12 @@ mod tests {
                         socket: http,
                         cancel: cancel.clone(),
                         probe: true,
+                        current_peer: None,
                     },
                     ServiceKind::Http,
                 ),
                 port: 8080,
-                compression: crate::codec::Compression::Off,
+                policy: super::super::WorkPolicy { http_epoch: None, mode: WorkMode::Independent, compression: crate::codec::Compression::Off },
                 backend: None,
                 stop: signal,
                 limiter: None,
@@ -162,7 +165,7 @@ mod tests {
         waiting.insert("ticket".into(), pending);
         assert!(futures::poll!(Box::pin(waiting.next())).is_pending());
         let (wire, mut remote) = duplex(64);
-        waiting.respond("ticket".into(), "web", (Some(Box::new(wire)), None));
+        waiting.respond("ticket".into(), "web", WorkMode::Independent, (Some(Box::new(wire)), None));
         cancel.cancel();
         assert!(waiting.next().await.is_none());
         assert_eq!(peers.available_permits(), 1);
@@ -226,7 +229,7 @@ mod tests {
                         peer: request.peer(),
                         socket: routes::Visitor::Private(request),
                         port: 0,
-                        compression: crate::codec::Compression::Off,
+                        policy: super::super::WorkPolicy { http_epoch: None, mode: WorkMode::Independent, compression: crate::codec::Compression::Off },
                         backend: None,
                         stop: signal,
                         limiter: None,
@@ -244,18 +247,19 @@ mod tests {
             match action {
                 "timeout" => {
                     tokio::time::advance(DEADLINE).await;
-                    waiting.respond(ticket.clone(), "shell", (None, None));
+                    waiting.respond(ticket.clone(), "shell", WorkMode::Independent, (None, None));
                     assert!(waiting.next().await.is_none());
                 }
                 "withdraw" => {
-                    waiting.respond(ticket.clone(), "shell", (None, None));
+                    waiting.respond(ticket.clone(), "shell", WorkMode::Independent, (None, None));
                     stop.send_replace(());
                     assert!(waiting.next().await.is_none());
                 }
                 "reply" => {
-                    waiting.respond(ticket.clone(), "wrong", (None, None));
+                    waiting.respond(ticket.clone(), "shell", WorkMode::Multiplexed, (None, None));
+                    waiting.respond(ticket.clone(), "wrong", WorkMode::Independent, (None, None));
                     assert!(futures::poll!(Box::pin(waiting.next())).is_pending());
-                    waiting.respond(ticket.clone(), "shell", (None, None));
+                    waiting.respond(ticket.clone(), "shell", WorkMode::Independent, (None, None));
                     let (visitor, (wire, _)) = waiting.next().await.unwrap();
                     visitor.wait.unwrap().finish(wire.is_some());
                 }
@@ -265,7 +269,7 @@ mod tests {
             assert!(waiting.slots.is_empty() && waiting.waiting.is_empty());
             assert_eq!(capacity.available_permits(), 1);
             assert_eq!(peer.read(&mut [0]).await?, 0);
-            waiting.respond(ticket, "shell", (None, None));
+            waiting.respond(ticket, "shell", WorkMode::Independent, (None, None));
             assert_eq!(waiting.len(), 0);
         }
         assert_eq!(stats.work_waits(), [0, 0, 1, 2, 1]);

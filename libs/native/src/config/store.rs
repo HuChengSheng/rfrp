@@ -31,6 +31,8 @@ pub enum StoreEntry {
         target: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         compression: Option<Compression>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        multiplex: Option<bool>,
         #[serde(default)]
         direct: bool,
     },
@@ -252,6 +254,7 @@ impl Snapshot {
                     port,
                     target,
                     compression,
+                    multiplex,
                     direct,
                 } => {
                     cfg.services.push(Service {
@@ -260,6 +263,7 @@ impl Snapshot {
                         port: *port,
                         target: target.clone(),
                         compression: *compression,
+                        multiplex: *multiplex,
                         direct: *direct,
                         ..Default::default()
                     });
@@ -424,6 +428,7 @@ mod tests {
                 port: Some(0),
                 target: "127.0.0.1:8080".into(),
                 compression: None,
+                multiplex: None,
                 direct: false,
             },
         }
@@ -456,6 +461,12 @@ mod tests {
     #[test]
     fn saved_services_distinguish_inheritance_from_explicit_auto() -> Result<()> {
         let mut row = serde_json::json!({"kind":"service","name":"docs","type":"tcp","port":6000,"target":"127.0.0.1:8080"});
+        for mode in [None, Some(true), Some(false)] {
+            row["multiplex"] = serde_json::json!(mode);
+            let saved = serde_json::to_value(serde_json::from_value::<StoreEntry>(row.clone())?)?;
+            assert_eq!(saved.get("multiplex").is_some(), mode.is_some());
+            assert_eq!(saved["multiplex"].as_bool(), mode);
+        }
         for value in [None, Some("auto"), Some("off"), Some("on")] {
             row["compression"] = serde_json::json!(value);
             let saved = serde_json::to_value(serde_json::from_value::<StoreEntry>(row.clone())?)?;

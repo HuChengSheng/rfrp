@@ -1,6 +1,9 @@
 //! One authenticated work connection per (mapping, source address).
 //! A reply can only reach the address that opened this work connection.
-use super::{budget, header, read_block, write_block, Compression, Encoder, RelayProgress, RelayStats, FIN, HEADER_LEN};
+use super::{budget, header, read_block, write_data, Compression, Encoder, RelayProgress, RelayStats,
+    WritePhase, FIN, HEADER_LEN, SMALL_FRAME};
+#[cfg(test)]
+use super::write_block;
 use crate::session::quic::Flow;
 use anyhow::{ensure, Context, Result};
 use gateway_core::Bound;
@@ -490,6 +493,7 @@ async fn relay_packets(
     let last = Mutex::new(Instant::now());
     let outgoing = async {
         let mut buf = Vec::new();
+        let mut scratch = [0; SMALL_FRAME];
         let mut encoder = Encoder::new(compression);
         let mut deadline = Instant::now() + idle;
         loop {
@@ -513,7 +517,8 @@ async fn relay_packets(
             } else {
                 let size;
                 (buf, size) =
-                    timeout(WRITE_TIMEOUT, write_block(&mut writer, buf, n, &mut encoder)).await??;
+                    timeout(WRITE_TIMEOUT, write_data(&mut writer, buf, n, &mut encoder,
+                        &mut WritePhase::Boundary, &mut scratch)).await??;
                 if let Some(sender) = &sender {
                     sender.record_stream_packet();
                 }

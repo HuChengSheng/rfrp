@@ -165,6 +165,10 @@ fn local_name<'a>(user: &str, registered: &'a str) -> &'a str {
 }
 
 impl Record {
+    fn idle_http(&self) -> bool {
+        matches!(&self.activity, Activity::Traffic(p, _) if p.shared_http() && p.http_peer().is_none())
+    }
+
     fn local_name(&self) -> Option<&str> {
         if self.value.get("auth_method").is_some() { return None; }
         let user = self.user.as_deref()?;
@@ -221,6 +225,7 @@ impl Record {
     // this connection and the path committed by its private access handshake.
     fn project_compression(&self, row: &mut Value) {
         let Activity::Traffic(progress, _) = &self.activity else { return };
+        if let Some(mux) = progress.multiplex() { row["multiplex"] = mux.into(); }
         if let Some(provider) = self.value.get("provider_compression") {
             let access = &self.value["access_compression"];
             let direct = progress.private_direct();
@@ -295,6 +300,11 @@ impl Record {
             }
             if let Some(live) = &observation.live {
                 row["work_traffic"] = live.snapshot();
+            }
+            if progress.shared_http() {
+                row["shared_http"] = true.into();
+                row["peer"] = json!(progress.http_peer());
+                return row;
             }
             let stats = progress.snapshot();
             if row["type"] == "sudp" {
@@ -598,7 +608,7 @@ impl State {
     }
 
     fn certificate_snapshot(&self) -> Value {
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let mut snapshot = json!({});
         for (role, cert) in self.active_certificates() {
             if role == "vhost" && (cert.is_none() || self.sites.is_some()) { continue; }
@@ -891,7 +901,7 @@ impl State {
             return Ok(self.plugins.snapshot(q.name.as_deref(), q.operation.as_deref(), q.after));
         }
         if q.command == "client-certificates" {
-            let now = chrono::Utc::now().timestamp();
+            let now = jiff::Timestamp::now().as_second();
             let page = self.inner.lock().unwrap().select_at(q, now);
             return Ok(page.certificates(now));
         }
@@ -955,14 +965,24 @@ impl State {
     }
 
     fn status_locked(&self, info: &Value, r: &Registry) -> Value {
+        let mut active = r.by_type;
+        let mut total = r.connections.len();
+        if info["mode"] == "native" {
+            for row in r.connections.values().filter(|r| r.idle_http()) {
+                if let Some(ty) = row.value["type"].as_str().and_then(|s| ProxyType::parse(s).ok()) {
+                    active[ty as usize].connections -= 1;
+                    total -= 1;
+                }
+            }
+        }
         let by_type: BTreeMap<_, _> = ProxyType::ALL.into_iter()
             .filter(|ty| if info["mode"] == "native" {
                 !matches!(ty,ProxyType::Stcp|ProxyType::Sudp|ProxyType::Xtcp)
             } else { !matches!(ty, ProxyType::Ptcp | ProxyType::Pudp | ProxyType::Vnet) })
-            .map(|ty| (ty.as_str(), r.by_type[ty as usize])).collect();
+            .map(|ty| (ty.as_str(), active[ty as usize])).collect();
         let mut counts = json!({"uptime_seconds": self.started.elapsed().as_secs(), "mode":info["mode"],
             "instance_id":self.instance.as_ref(), "sampled_at_unix_ms":live::now_ms(), "revisions":r.revisions,
-            "clients":r.sessions.len(), "proxies":r.proxies.len(), "connections":r.connections.len(),
+            "clients":r.sessions.len(), "proxies":r.proxies.len(), "connections":total,
             "by_type":by_type});
         if info["mode"] == "frp" {
             counts["gateway_proxy_limit"] = info["rfrpMaxProxies"].clone();
@@ -995,6 +1015,7 @@ impl State {
 
 impl Query {
     fn matches(&self, record: &Record) -> bool {
+        if record.idle_http() { return false; }
         if self.command == "ssh-keys" && !matches!(&record.activity, Activity::Ssh(_)) {
             return false;
         }
@@ -1107,7 +1128,8 @@ impl rfrp_native::session::Events for State {
 
     fn web_connection(&self, run:&str, name:&str, peer:SocketAddr, compressed:bool,
                       progress:Arc<RelayProgress>, kind:rfrp_native::config::ServiceKind, flow:Option<&str>) -> Box<dyn Send> {
-        let mut row = json!({"run_id":run,"proxy":name,"peer":peer,"compression_enabled":compressed});
+        let mut row = json!({"run_id":run,"proxy":name,"compression_enabled":compressed});
+        if !progress.shared_http() { row["peer"] = json!(peer); }
         if let Some(id) = flow { row["flow_id"]=id.into(); }
         Box::new(self.record_with_activity(Kind::Connection(kind.into()),row,self.native_client(run),None,
             Activity::Traffic(progress, Default::default())))
@@ -1128,6 +1150,16 @@ impl rfrp_native::session::Events for State {
         if let Some(flow) = flow { row["flow_id"] = flow.into(); }
         Box::new(self.record_with_activity(Kind::Connection(ProxyType::Udp), row,
             self.native_client(run), None, Activity::Traffic(progress, Default::default())))
+    }
+
+    fn proxy_multiplex(&self, run: &str, name: &str, multiplexed: bool) {
+        let mut registry = self.inner.lock().unwrap();
+        if let Some(id) = registry.index.native_mapping(&registry.proxies, run, name) {
+            if let Some(row) = registry.proxies.get_mut(&id) {
+                Arc::make_mut(row).value["multiplex"] = multiplexed.into();
+                registry.revisions.routes_changed();
+            }
+        }
     }
 
     fn proxy_compression_policy(&self, run: &str, name: &str, policy: Compression) {
@@ -1179,6 +1211,16 @@ impl rfrp_native::session::Events for State {
     }
 
     fn completed(&self, stats: &rfrp_native::codec::RelayStats) {
+        self.accumulate_native(stats);
+    }
+
+    fn interrupted(&self, stats: &rfrp_native::codec::RelayStats) {
+        self.accumulate_native(stats);
+    }
+}
+
+impl State {
+    fn accumulate_native(&self, stats: &rfrp_native::codec::RelayStats) {
         let totals = &mut self.inner.lock().unwrap().finished;
         totals.sent_plain = totals.sent_plain.saturating_add(stats.sent_plain);
         totals.sent_framed = totals.sent_framed.saturating_add(stats.sent_framed);
@@ -2539,8 +2581,8 @@ mod ipc {
             }
         } else if q.command == "certificates" {
             let time = |value: &Value| value.as_i64()
-                .and_then(|t| chrono::DateTime::<chrono::Utc>::from_timestamp(t, 0))
-                .map_or_else(|| "-".into(), |t| t.format("%Y-%m-%d %H:%M:%S").to_string());
+                .and_then(|t| jiff::Timestamp::from_second(t).ok())
+                .map_or_else(|| "-".into(), |t| t.strftime("%Y-%m-%d %H:%M:%S").to_string());
             for role in ["transport", "web", "metrics", "vhost"] {
                 if role == "vhost" && response["data"].get(role).is_none() { continue; }
                 let cert = &response["data"][role];
@@ -2668,7 +2710,7 @@ mod ipc {
                     ("TARGET", "pool_detail_target"), ("IDLE", "pool_detail_idle"),
                     ("DYNAMIC", "pool_dynamic"), ("REVISION", "/pool_policy/revision"),
                     ("PENDING", "pool_pending")],
-                "clients" if pool_details => &[("CLIENT", "client_id"), ("SESSION", "run_id"),
+                "clients" if pool_details => &[("CLIENT", "client_id"), ("SESSION", "run_id"), ("MODE", "/pool_mode"),
                     ("REQUEST", "/pool_policy/requested"), ("LIMIT", "/pool_policy/limit"),
                     ("TARGET", "pool_detail_target"), ("IDLE", "pool_detail_idle"),
                     ("DYNAMIC", "pool_dynamic"), ("REVISION", "/pool_policy/revision"),
@@ -2689,7 +2731,7 @@ mod ipc {
                     ("PORTS USED", "ports_used"), ("PORT LIMIT", "port_limit")],
                 "clients" if show_transport => &[("CLIENT", "client_id"), ("SESSION", "run_id"),
                     ("TRANSPORT", "transport_protocol"), ("TLS", "transport_tls"),
-                    ("MUX", "multiplexed"), ("WIRE", "wire_protocol")],
+                    ("MUX", "multiplexed"), ("WIRE", "wire_protocol"), ("WORK", "/work_mode"), ("DEFAULT MUX", "/default_multiplex")],
                 "clients" if port_limit.is_some() && !show_pool => &[("CLIENT", "client_id"), ("SESSION", "run_id"),
                     ("PORTS USED", "ports_used"), ("PORT LIMIT", "port_limit")],
                 "clients" if show_pool || items.is_empty() || items[0].get("prewarmed_connections").is_some() => &[
@@ -2749,7 +2791,10 @@ mod ipc {
             let account = if items.iter().any(|item| item.get("auth_method").is_some()) {
                 &[("ACCOUNT", "account_name"), ("METHOD", "/auth_method")][..]
             } else { &[] };
-            let fields = || columns.iter().chain(extra).chain(backend).chain(encoded).chain(sources).chain(account);
+            let mux = if matches!(command, "connections" | "proxies") && items.iter().any(|r| r.get("multiplex").is_some()) {
+                &[("MUX", "/multiplex")][..]
+            } else { &[] };
+            let fields = || columns.iter().chain(extra).chain(backend).chain(encoded).chain(sources).chain(account).chain(mux);
             println!("{}", fields().map(|(title, _)| *title).collect::<Vec<_>>().join("\t"));
             for item in items {
                 let cells: Vec<_> = fields().map(|(_, field)| {
@@ -2785,8 +2830,8 @@ mod ipc {
                     if matches!(*field, "occurred_unix" | "/certificate/notAfterUnix") {
                         let timestamp = if field.starts_with('/') { item.pointer(field) } else { item.get(*field) };
                         return timestamp.and_then(Value::as_i64)
-                            .and_then(|t| chrono::DateTime::<chrono::Utc>::from_timestamp(t, 0))
-                            .map_or_else(|| "-".into(), |t| t.format("%Y-%m-%d %H:%M:%S").to_string());
+                            .and_then(|t| jiff::Timestamp::from_second(t).ok())
+                            .map_or_else(|| "-".into(), |t| t.strftime("%Y-%m-%d %H:%M:%S").to_string());
                     }
                     if *field == "proxy_limit" {
                         return response["data"]["proxy_limit"].to_string();
@@ -2811,6 +2856,7 @@ mod ipc {
                     let value = if field.starts_with('/') {
                         match item.pointer(field) {
                             None | Some(Value::Null) => return "-".to_owned(),
+                            Some(Value::Bool(value)) if matches!(*field, "/multiplex" | "/default_multiplex") => return value.to_string(),
                             Some(Value::Bool(success)) => return (if *success { "ok" } else { "failed" }).to_owned(),
                             Some(value) => value,
                         }

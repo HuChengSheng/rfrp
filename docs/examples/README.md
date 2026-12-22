@@ -2,22 +2,23 @@
 
 [Overview](../../README.md) · [简体中文](README_zh.md) · [Build](../usage.md#build-from-source) · [Configuration](../configuration.md)
 
-**Native examples for v0.2.0**  Use the release binaries or build both programs from the same source revision. The native protocol in v0.1.1 is incompatible with v0.2.0. Upgrade both peers together before running these examples. [frp mode](../frp.md) has its own configuration. Keep generated keys and writable state in a private working directory outside this tree.
+Use the [v0.3.0 release archive](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.0) for your platform. Native v0.3.0 cannot connect to v0.2.0 or v0.1.1. [Upgrade both endpoints together](../usage.md#upgrade-and-rollback). [frp mode](../frp.md) has its own configuration. Keep generated keys and writable state in a private working directory outside this tree.
 
 ## Run a local demo
 
-Use Python 3.9 or newer. The demo needs no third-party packages, external servers or persistent credentials. From the extracted release directory containing `rfrps`, `rfrpc` and `docs/`, run the following command.
+Use Python 3.9 or newer. The demo needs no third-party packages, external servers or persistent credentials. From the directory containing the extracted `rfrps` and `rfrpc`, fetch the examples for your version and run the demo.
 
 ```sh
-python3 docs/examples/dual/demo.py --bin-dir .
+git clone --depth 1 --branch v0.3.0 https://github.com/HuChengSheng/rfrp.git rfrp-examples
+python3 rfrp-examples/docs/examples/dual/demo.py --bin-dir .
 ```
 
-On Windows, use `py -3 docs/examples/dual/demo.py --bin-dir .`. For a [source build](../usage.md#build-from-source), run the command from the repository root with `--bin-dir target/release`. For binaries exported by Docker, use `--bin-dir out` on a matching Linux system.
+On Windows, replace `python3` with `py -3`. For a [source build](../usage.md#build-from-source), run `python3 docs/examples/dual/demo.py --bin-dir target/release` from the repository root. For binaries exported by Docker, use `--bin-dir out` on a matching Linux system.
 
 | Step | What to check |
 |---|---|
-| 1. Connect | The [gateway](dual/gateway.toml) accepts only `office`. The [client](dual/client.toml) uses the ID `workstation-01`. Look for `TLS=true` and `MUX=true` in the session table. |
-| 2. Send traffic | TCP 6000 reaches the HTTP server on 8080. UDP 6000 reaches an echo service on UDP 8080. The script compares the exact bytes returned on both paths. |
+| 1. Connect | The [gateway](dual/gateway.toml) allows only the `office` account. The [client](dual/client.toml) ID is `workstation-01`. Look for `true` in the `TLS` and `MUX` columns in the demo output. |
+| 2. Forward traffic | TCP 6000 serves HTTP and UDP 6000 echoes datagrams. Both backends listen on local port 8080. |
 | 3. Edit live mappings | The client uses Store to add TCP 6001, verifies another request, removes 6001 and checks that the original mappings remain. |
 | 4. Stop | `Demo complete` confirms that the temporary processes have stopped and the private directory has been removed. |
 
@@ -25,7 +26,11 @@ The [script](dual/demo.py) uses IPv4 loopback only. It needs free TCP ports 7443
 
 ### Inspect the demo manually
 
-For an interactive session, copy `dual/gateway.toml` and `dual/client.toml` into a new private directory. In that directory, run these commands in a POSIX shell with OpenSSL and both binaries on your `PATH`. This setup keeps its key and Store on disk. The client needs write access to the directory.
+Copy `dual/gateway.toml` and `dual/client.toml` into a new private directory. Install OpenSSL and put both programs on `PATH`. The client needs write access to the directory to save mappings.
+
+**Check the connection modes.** In v0.3.0, `web` uses dedicated connections and the UDP service uses multiplexing. Run `rfrps ts` and look for `WORK=mixed`.
+
+Run these commands in a Unix-like shell from that directory.
 
 ```sh
 umask 077
@@ -57,6 +62,7 @@ For a repeat run, inspect `revision` in the last command and adjust both revisio
 |---|---|---|
 | One TCP mapping | [rfrps.toml](rfrps.toml) · [rfrpc.toml](rfrpc.toml) | [Create a key and test HTTP](../configuration.md#run-the-sample-pair) |
 | Share an HTTP port by hostname | [Gateway](split/gateway.toml) · [Client](split/client.toml) · [Route](split/rules/http.toml) · [Service](split/rules/site.toml) | [Includes and environment variables](../configuration.md#configuration-fragments-and-environment-variables) |
+| Reuse HTTP origin connections | Replace `rules/site.toml` in the [client](split/client.toml) with [`rules/bridge.toml`](split/rules/bridge.toml) | [HTTP bridges](../configuration.md#http-bridges) |
 | Token and mTLS on one listener | [Gateway](accounts/rfrps.toml) · [Office](accounts/office.toml) · [Home](accounts/home.toml) | [Mixed authentication](../configuration.md#mixed-token-and-mtls-example) |
 | Certificate-based device grants | [Gateway](mtls/rfrps.toml) · [Client](mtls/rfrpc.toml) | [Issue certificates](../configuration.md#device-grants) |
 | OIDC with your identity provider | [Gateway](oidc/rfrps.toml) · [Client](oidc/rfrpc.toml) | [Issuer, audience and token source](../configuration.md#native-oidc-and-credential-helpers) |
@@ -64,5 +70,5 @@ For a repeat run, inspect `revision` in the last command and adjust both revisio
 | Virtual network | [Gateway](vnet/gateway.toml) · [Provider](vnet/provider.toml) · [Access](vnet/access.toml) | [TUN requirements](../configuration.md#virtual-network) |
 | SSH reverse forwarding | [Gateway](ssh/gateway.toml) · [Routes](ssh/routes.toml) · [Access](ssh/access.toml) | [OpenSSH and public keys](../configuration.md#ssh-reverse-forwarding) |
 | Docker Compose | [One host](docker/compose.yaml) · [Gateway](docker/compose.gateway.yaml) · [Client](docker/compose.client.yaml) | [Images and volumes](../docker.md) |
-| Replace one frp endpoint | [frps.toml](frp/frps.toml) · [frpc.toml](frp/frpc.toml) | [frp v0.72.0 and TLS](../frp.md#try-it-on-one-machine) |
-| Embed the client or gateway in Rust | [Client](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/client/examples) · [Server](https://github.com/HuChengSheng/rfrp/tree/main/sdk/rust/server/examples) | [Run native and frp examples](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/client/README.md) |
+| Replace one frp endpoint | [frps.toml](frp/frps.toml) · [frpc.toml](frp/frpc.toml) | [frp v0.72.0 and TLS](../frp.md#try-it-on-one-machine) · [More mappings](../frp-examples.md) |
+| Embed the client or gateway in Rust | [Client](https://github.com/HuChengSheng/rfrp/tree/v0.3.0/sdk/rust/client/examples) · [Server](https://github.com/HuChengSheng/rfrp/tree/v0.3.0/sdk/rust/server/examples) | [Run the v0.3.0 SDK examples](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/client/README.md) |

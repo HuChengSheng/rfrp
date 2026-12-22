@@ -67,7 +67,7 @@ impl Source {
             hash.update(item.as_ref());
         }
         let certificate = Certificate::from_chain(&chain, false)?;
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         ensure!(certificate.validity_period().is_some_and(|(start, end)| (start..=end).contains(&now)),
                 "visitor certificate outside validity period");
         let builder = rustls::ServerConfig::builder();
@@ -113,13 +113,13 @@ impl Listener {
         let active = self.active.read().unwrap();
         data["config"]["vhostTlsRevision"] = active.revision.into();
         data["last_vhost_reload"] = active.last.clone();
-        data["certificates"]["vhost"] = active.identity.certificate.snapshot(chrono::Utc::now().timestamp());
+        data["certificates"]["vhost"] = active.identity.certificate.snapshot(jiff::Timestamp::now().as_second());
     }
 
     pub async fn rotate(self: Arc<Self>, preview: bool, expected: Option<String>) -> Result<Value> {
         let permit = Arc::new(self.writer.clone().try_acquire_owned()
             .context("another vhost reload is in progress")?);
-        let started = chrono::Utc::now().timestamp_millis();
+        let started = jiff::Timestamp::now().as_millisecond();
         let status = |phase: &str, revision: u64, finished: Option<i64>| json!({
             "phase":phase, "revision":revision, "guarded":expected.is_some(),
             "started_at_unix_ms":started, "finished_at_unix_ms":finished,
@@ -149,7 +149,7 @@ impl Listener {
             ensure!(expected.as_ref().is_none_or(|value| value == &id),
                     "vhost preview changed, run 'rfrps reload vhost --dry-run' again");
             let changed = active.identity.chain_hash != next.chain_hash;
-            let now = chrono::Utc::now().timestamp();
+            let now = jiff::Timestamp::now().as_second();
             let mut data = json!({
                 "scope":"vhost", "changed":changed,
                 "previousSha256":active.identity.certificate.snapshot(now)["sha256"],
@@ -170,7 +170,7 @@ impl Listener {
         })();
         if !preview {
             let phase = if result.is_ok() { "applied" } else { "rejected" };
-            active.last = status(phase, active.revision, Some(chrono::Utc::now().timestamp_millis()));
+            active.last = status(phase, active.revision, Some(jiff::Timestamp::now().as_millisecond()));
         }
         result
     }
