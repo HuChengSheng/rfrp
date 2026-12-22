@@ -50,31 +50,16 @@ def image_notes(owner, v):
             f"`ghcr.io/{owner}/rfrpc:{v}`.")
 
 
-def highlights(repo, v):
+def highlights(v):
     if v != "0.3.0":
         return ""
-    docs = f"https://github.com/{repo}/blob/v{v}/docs"
-    return f"""## What's new · 主要改进
+    return """## What's new · 主要改进
 
 - **HTTP** reuses idle upstream connections across visitors while checking the route on every request.
 - **TCP** lets each service choose multiplexed or dedicated connections. The client adjusts spare connections to demand. Eligible work connections reuse the authenticated session and can resume TLS 1.3.
 - **Operations** now distinguish visitor and backend resets from tunnel failures. Automatic worker sizing, faster QUIC downloads and SSH channel cleanup round out this release.
 
 HTTP 可在不同访问连接间复用空闲上游连接，仍逐次匹配路由。TCP 可按服务选择复用或独立连接，客户端按需调整预热数量。符合条件的工作连接复用会话授权并支持 TLS 1.3 会话恢复。新增连接重置统计，优化了自动线程配置和 QUIC 下载，修复了 SSH 通道关闭后资源未释放的问题。
-
-## Performance · 性能对比
-
-| Workload · 场景 | Tunnel mux · 隧道复用 | frp v0.72.1 | rfrp v0.3.0 native | Change · 变化 |
-|---|---|---:|---:|---:|
-| HTTP short · 短连接 (req/s) | Off | 3,725 | 23,374 | **+513.9%** |
-| HTTP short · 短连接 (req/s) | On | 7,213 | 19,917 | **+176.9%** |
-| TCP first byte · 短连接首字节 P99 (ms) | Off | 9.79 | 3.86 | **−60.0%** |
-| TCP download · 8 路并发下载 (MiB/s) | On | 694 | 1,280 | **+83.2%** |
-| CPU at 1 Gbit/s · 两端合计 (cores) | On | 0.820 | 0.420 | **−48.9%** |
-
-Both pairs used TLS on one Docker host. Changes are medians of three paired comparisons. [Method, trade-offs and data]({docs}/performance.md)
-
-双方在同一台 Docker 主机启用 TLS，变化列为三轮配对结果的中位数。[测试方法、适用场景和数据]({docs}/performance_zh.md)
 
 """
 
@@ -147,7 +132,7 @@ def main():
         and re.fullmatch(r"v\d+\.\d+\.\d+", r["tagName"])), default=())
     latest = stable and previous <= tuple(map(int, v.split(".")))
     if existing is None:
-        notes = highlights(repo, v) + upgrade_note(previous, v) + downloads(repo, v) + "\n\n" + image_notes(meta["owner"], v)
+        notes = highlights(v) + upgrade_note(previous, v) + downloads(repo, v) + "\n\n" + image_notes(meta["owner"], v)
         notes += f"\n\n[Installation guide](https://github.com/{repo}/blob/{tag}/docs/usage.md#installation)"
         run("gh", "release", "create", tag, "--draft", "--verify-tag", "--title", f"rfrp {tag}",
             "--generate-notes", "--notes", notes, *([] if stable else ["--prerelease"]))
