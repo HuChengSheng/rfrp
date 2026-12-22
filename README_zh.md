@@ -120,6 +120,10 @@ rfrps conn -p 6000 -j
 | 对照吞吐、延迟、CPU 和内存 | [性能说明](https://github.com/HuChengSheng/rfrp/blob/main/docs/performance_zh.md) · [CSV 数据](https://github.com/HuChengSheng/rfrp/blob/main/docs/benchmark.csv) |
 | 在 Rust 应用中嵌入客户端或网关 | [客户端 SDK 与示例](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/client/README_zh.md) · [服务端 SDK 与示例](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/server/README_zh.md) · [rfrp-client 0.3.0](https://crates.io/crates/rfrp-client/0.3.0) · [rfrp-server 0.3.0](https://crates.io/crates/rfrp-server/0.3.0) |
 
+## 参与贡献
+
+欢迎用中文或英文[报告缺陷、提出功能建议或咨询使用问题](https://github.com/HuChengSheng/rfrp/issues/new/choose)。提交 PR 前可参考[贡献指南](https://github.com/HuChengSheng/rfrp/blob/main/CONTRIBUTING_zh.md)和[社区行为准则](https://github.com/HuChengSheng/rfrp/blob/main/CODE_OF_CONDUCT.md#社区行为准则)。
+
 ## 安全
 
 请参阅[安全政策](https://github.com/HuChengSheng/rfrp/blob/main/SECURITY_zh.md)，了解受支持的版本和私下报告漏洞的方式。

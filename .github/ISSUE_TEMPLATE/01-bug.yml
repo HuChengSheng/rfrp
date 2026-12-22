@@ -1,0 +1,43 @@
+name: Bug report
+description: Report a bug, performance regression or documentation error.
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English and Chinese are welcome. 欢迎用中文或英文填写。
+        [Report security vulnerabilities privately](https://github.com/HuChengSheng/rfrp/security/advisories/new).
+        Remove tokens, passwords, connection keys and private keys before posting.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Include both endpoint versions if available.
+      placeholder: rfrpc 0.3.0 and rfrps 0.3.0
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: Ubuntu 24.04, amd64, Docker, native mode
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe what you expected and what you saw.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+  - type: textarea
+    id: details
+    attributes:
+      label: Redacted configuration or logs
+      description: Share only the relevant lines. Replace secrets with REDACTED.
+      render: text
