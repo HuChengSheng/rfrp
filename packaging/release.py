@@ -92,14 +92,25 @@ def version():
     return v
 
 
-def matrix(bsd_arm64=False):
+def resume_platforms():
+    group = os.environ.get("RESUME_BUILD") or "bsd_arm64"
+    required(group in ("bsd_arm64", "darwin_arm64"), "Unexpected recovery platform")
+    return BSD_ARM64 if group == "bsd_arm64" else ("darwin_arm64",)
+
+
+def matrix(bsd_arm64=False, resume=False):
     v = version()
     jobs = []
-    for name in BSD_ARM64 if bsd_arm64 else PLATFORMS:
+    platforms = BSD_ARM64 if bsd_arm64 else PLATFORMS
+    if resume:
+        platforms = resume_platforms()
+    for name in platforms:
         job = {"name": name, "runner": "ubuntu-24.04",
                "kind": name.split("_")[0], "image": f"rust:{RUST}-bookworm"}
         if name in NATIVE:
             job["runner"] = NATIVE[name][0]
+        if resume and name == "darwin_arm64":
+            job["runner"] = NATIVE["darwin_amd64"][0]
         if job["kind"] in ("freebsd", "openbsd"):
             job["arch"] = NATIVE[name][1].split("-")[0]
         if name == "linux_loong64":
@@ -145,6 +156,7 @@ def build(name, temp):
     flags = []
     emulator = []
     host = subprocess.check_output(["rustc", "-vV"], text=True).split("host: ")[1].splitlines()[0]
+    mac_cross = name == "darwin_arm64" and host == "x86_64-apple-darwin"
     if name in LINUX and LINUX[name][1]:
         _, gcc, qemu = LINUX[name]
         cross_env(target, gcc + "-gcc", gcc + "-g++", gcc + "-ar")
@@ -162,6 +174,8 @@ def build(name, temp):
         cross_env(target, *bsd_arm64.configure(target, Path(temp), NIGHTLY))
         args += ["+" + NIGHTLY]
         flags += ["-Zbuild-std"]
+    elif mac_cross:
+        os.environ["SDKROOT"] = subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip()
     elif name == "android_arm64":
         ndk = Path(os.environ["ANDROID_NDK_HOME"])
         prefix = ndk / "toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -180,7 +194,11 @@ def build(name, temp):
     path = root / "release"
     for binary in binaries(name):
         exe = path / binary
-        if name == "android_arm64" or (name in BSD_ARM64 and target != host):
+        if mac_cross:
+            arch = subprocess.check_output(["lipo", "-archs", exe], text=True).strip()
+            required(arch == "arm64", f"Unexpected Mach-O architecture: {arch}")
+            run("codesign", "--verify", "--strict", exe)
+        elif name == "android_arm64" or (name in BSD_ARM64 and target != host):
             with exe.open("rb") as f:
                 header = f.read(20)
             required(header[:6] == b"\x7fELF\x02\x01" and header[18:] == b"\xb7\x00", "Expected ARM64 ELF")
@@ -317,7 +335,7 @@ if __name__ == "__main__":
         required(args.command in ("plan", "verify") and os.environ.get("GITHUB_EVENT_NAME") != "push",
                  "BSD-only checks cannot be used for a release push")
     if args.command == "plan":
-        for key, val in matrix(args.bsd_arm64).items():
+        for key, val in matrix(args.bsd_arm64, resume=bool(os.environ.get("RESUME_TAG"))).items():
             print(f"{key}={val}")
     elif args.command == "verify":
         verify(args.bsd_arm64)

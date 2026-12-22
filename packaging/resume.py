@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import zipfile
 
-from release import BSD_ARM64, OUT, PLATFORMS, archive_name, linux_packages, required, version
+from release import OUT, PLATFORMS, archive_name, linux_packages, required, resume_platforms, version
 
 
 def api(path):
@@ -73,7 +73,8 @@ def main():
     v = version()
     sha = source_commit()
     artifacts = recovered(sha, "v" + v)
-    expected = {n: {archive_name(n)} for n in PLATFORMS if n not in BSD_ARM64}
+    rebuild = resume_platforms()
+    expected = {n: {archive_name(n)} for n in PLATFORMS if n not in rebuild}
     expected["distributions"] = {f"rfrp_{v}_obs.tar.gz"}
     for fmt in ("deb", "rpm"):
         expected["distributions"].update(linux_packages(v, fmt).values())

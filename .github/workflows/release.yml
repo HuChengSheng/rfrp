@@ -9,9 +9,14 @@ on:
         type: boolean
         default: false
       resume_tag:
-        description: Publish an existing stable tag from main, recovering successful jobs and rebuilding BSD ARM64
+        description: Publish an existing stable tag from main using verified artifacts from that tag
         type: string
         default: ''
+      resume_build:
+        description: Platforms to rebuild when resuming a release
+        type: choice
+        options: [bsd_arm64, darwin_arm64]
+        default: bsd_arm64
 
 permissions:
   contents: read
@@ -48,7 +53,10 @@ jobs:
         with:
           persist-credentials: false
       - id: meta
-        run: python3 -B packaging/release.py plan ${{ (inputs.bsd_arm64 || inputs.resume_tag) && '--bsd-arm64' || '' }} >> "$GITHUB_OUTPUT"
+        env:
+          RESUME_TAG: ${{ inputs.resume_tag }}
+          RESUME_BUILD: ${{ inputs.resume_build }}
+        run: python3 -B packaging/release.py plan ${{ inputs.bsd_arm64 && '--bsd-arm64' || '' }} >> "$GITHUB_OUTPUT"
 
   binaries:
     needs: plan
@@ -83,6 +91,9 @@ jobs:
             RUST_VERSION="$RUST_VERSION-aarch64-pc-windows-msvc"
           fi
           rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+          if [[ "$PLATFORM" == darwin_arm64 && "$(uname -m)" == x86_64 ]]; then
+            rustup target add --toolchain "$RUST_VERSION" aarch64-apple-darwin
+          fi
           echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"
       - name: Prepare Android NDK
         if: matrix.kind == 'android'
@@ -144,6 +155,7 @@ jobs:
         if: inputs.resume_tag
         env:
           RESUME_TAG: ${{ inputs.resume_tag }}
+          RESUME_BUILD: ${{ inputs.resume_build }}
           GH_TOKEN: ${{ github.token }}
         run: python3 -B packaging/resume.py
       - name: Build shared offline source for DEB, RPM and optional OBS submission
