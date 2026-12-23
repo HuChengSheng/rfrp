@@ -298,6 +298,10 @@ rfrps help get connections
 
 `rfrps conn` 只列出活动连接。短请求可能在查询前就已结束。用 `rfrps ev` 查看最近的注册、撤销和断开事件。
 
+原生模式下，`rfrps status -j` 的 `data.native_traffic` 从网关启动时开始累计。v0.3.0 只计入已结束的工作流，此后的版本也计入活动连接已转发的字节。`sent_plain` 是发往 rfrpc 的业务字节，`received_plain` 是来自 rfrpc 的业务字节。若脚本以前会把活动连接的字节加到累计值上，升级后请去掉这一步，避免重复统计。
+
+网关将 SSH 流量单列在 `data.ssh_traffic`，运维监控页显示两者的业务字节合计。网关无法统计点对点直连流量。若需查看速率，请配置 [Prometheus 采集](configuration_zh.md#prometheus-指标)。
+
 控制台默认跟随浏览器语言，未支持的语言会显示英语。可在右上角切换语言。
 
 | 想查看的内容 | 在控制台中操作 |

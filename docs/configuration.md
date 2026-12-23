@@ -1633,12 +1633,21 @@ With Docker Compose, run a trusted collector with `network_mode: "service:gatewa
 
 | Metric | What to check |
 |---|---|
+| `rfrp_native_uptime_seconds` | Seconds since the gateway started. |
 | `rfrp_native_sessions` | Online client sessions. |
 | `rfrp_native_pending_work_requests` | Requests waiting for a connection. |
-| `rfrp_native_mappings`, `rfrp_native_connections` | Mappings and active connections grouped by `type`. |
+| `rfrp_native_mappings`, `rfrp_native_connections` | Mappings and active connections or UDP associations grouped by `type`. |
 | `rfrp_native_payload_bytes_total`, `rfrp_native_framed_bytes_total` | Application bytes and bytes including framing overhead, respectively. Filter by `direction` using `to_client` or `from_client`. |
 
-Counters reset on gateway restart. Direct traffic bypasses the gateway. To inspect traffic by port, open the [gateway dashboard](usage.md#check-a-running-service).
+In builds after v0.3.0, each scrape includes bytes already forwarded on open connections and excludes idle shared HTTP streams from the active count. In v0.3.0, the byte counters advance when a work stream closes. `to_client` means the gateway sent data to rfrpc. `from_client` means rfrpc sent data to the gateway. Frame totals include rfrp headers and exclude the underlying transport overhead. Neither byte counter includes SSH or direct peer-to-peer traffic.
+
+Counters reset when the gateway restarts. Reconnecting a client preserves the totals. For traffic by port, open the [gateway dashboard](usage.md#check-a-running-service).
+
+To chart average application bytes per second over five minutes, use this query with the job name above.
+
+```promql
+sum by (instance, direction) (rate(rfrp_native_payload_bytes_total{job="rfrps"}[5m]))
+```
 
 ## Logs
 

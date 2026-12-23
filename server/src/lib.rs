@@ -435,10 +435,7 @@ async fn command(input: Vec<String>) -> Result<()> {
             #[cfg(not(any(unix, windows)))]
             let manage = admin::serve(&admin_socket, state.clone(), info, Some(reloader));
             return tokio::select! {
-                result = rfrp_native::metrics::serve(metrics, {
-                    let state = state.clone();
-                    move || state.native_prometheus_text()
-                }) => result,
+                result = state.serve_native_metrics(metrics) => result,
                 result = session::ssh::native::serve(ssh, state.clone(), prepared.ssh_routes()) => result,
                 result = dashboard::serve(web, state.clone(), web_info) => result,
                 result = manage => result,

@@ -143,7 +143,7 @@ fn profile_error(status: StatusCode, message: &'static str) -> Reply {
 }
 
 async fn handle<F>(r: Request<Incoming>, credentials: Option<&Credentials>, loopback: Option<SocketAddr>, profiles: bool, render: Arc<F>) -> Result<Reply,Infallible>
-where F: Fn() -> String + Send + Sync + 'static {
+where F: Fn() -> Result<String, std::fmt::Error> + Send + Sync + 'static {
     let path = r.uri().path();
     if path == "/healthz" { return Ok(reply(StatusCode::OK,"")); }
     let profile = profiles && matches!(path.strip_prefix("/debug/pprof/"),Some(""|"profile"|"symbol"|"trace"|
@@ -190,7 +190,7 @@ where F: Fn() -> String + Send + Sync + 'static {
         }
     }
     if !matches!(*r.method(), Method::GET | Method::HEAD) { return Ok(reply(StatusCode::METHOD_NOT_ALLOWED,"")); }
-    let Ok(text) = tokio::task::spawn_blocking(move || render()).await else {
+    let Ok(Ok(text)) = tokio::task::spawn_blocking(move || render()).await else {
         return Ok(reply(StatusCode::INTERNAL_SERVER_ERROR,"metrics unavailable\n"));
     };
     let mut res = reply(StatusCode::OK,text);
@@ -199,7 +199,7 @@ where F: Fn() -> String + Send + Sync + 'static {
 }
 
 async fn connection<F>(io: impl AsyncRead + AsyncWrite + Unpin, auth: Option<&Credentials>, loopback:Option<SocketAddr>, profiles: bool, render:Arc<F>) -> Result<()>
-where F: Fn() -> String + Send + Sync + 'static {
+where F: Fn() -> Result<String, std::fmt::Error> + Send + Sync + 'static {
     let service = hyper::service::service_fn(|r| handle(r,auth,loopback,profiles,render.clone()));
     hyper::server::conn::http1::Builder::new().keep_alive(false).max_buf_size(16*1024)
         .timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(Duration::from_secs(30))
@@ -209,6 +209,12 @@ where F: Fn() -> String + Send + Sync + 'static {
 
 pub async fn serve<F>(listener: Option<Listener>, render:F) -> Result<()>
 where F: Fn() -> String + Send + Sync + 'static {
+    serve_fallible(listener, move || Ok(render())).await
+}
+
+/// Render a complete scrape or return HTTP 500 without publishing partial samples.
+pub async fn serve_fallible<F>(listener: Option<Listener>, render:F) -> Result<()>
+where F: Fn() -> Result<String, std::fmt::Error> + Send + Sync + 'static {
     let Some(listener) = listener else { return std::future::pending().await };
     let bound = listener.tcp.local_addr()?;
     let loopback = bound.ip().is_loopback().then_some(bound);
@@ -217,9 +223,9 @@ where F: Fn() -> String + Send + Sync + 'static {
     tokio::pin!(monitor);
     let sample = lag.clone();
     let render = Arc::new(move || {
-        let mut output = render();
+        let mut output = render()?;
         sample.append(&mut output);
-        output
+        Ok(output)
     });
     let mut tasks = JoinSet::new();
     loop {
@@ -247,6 +253,22 @@ where F: Fn() -> String + Send + Sync + 'static {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn failed_scrape_returns_500_and_does_not_stop_the_listener() {
+        let listener = Listener::loopback("127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let addr = listener.tcp.local_addr().unwrap();
+        let task = tokio::spawn(serve_fallible(Some(listener), || Err(std::fmt::Error)));
+        for _ in 0..2 {
+            let mut probe = tokio::net::TcpStream::connect(addr).await.unwrap();
+            probe.write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+            let mut response = String::new();
+            timeout(Duration::from_secs(3), probe.read_to_string(&mut response)).await.unwrap().unwrap();
+            assert!(response.starts_with("HTTP/1.1 500 "));
+            assert!(response.ends_with("\r\n\r\nmetrics unavailable\n"));
+        }
+        task.abort();
+    }
 
     #[tokio::test]
     async fn native_metrics_cancel_releases_the_port_and_partial_scrapes() {

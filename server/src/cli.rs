@@ -209,7 +209,7 @@ fn query_help(command: &Command) -> String {
         if command.name == "info" {
             text.push_str("\n  Native last_grants_reload shows the last admitted grant write and its phase.\n  A dry run leaves this field unchanged.");
         }
-        text.push_str("\n\nNative TCP\n  Frame savings compare completed application and framed bytes per direction.\n  Negative values indicate overhead. No application data is shown as a dash or JSON null.");
+        text.push_str("\n\nNative traffic\n  Totals include live and closed flows. Frame savings compare application and framed bytes per direction.\n  Negative values indicate overhead. No application data is shown as a dash or JSON null.");
     }
     text
 }

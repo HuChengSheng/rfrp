@@ -12,10 +12,11 @@ required-features = ["standalone"]
 
 [features]
 default = ["standalone"]
-standalone = ["dep:clap", "dep:rfrp-management", "rfrp-native/identity-cli", "tokio/signal"]
+standalone = ["dep:clap", "dep:prometheus-client", "dep:rfrp-management", "rfrp-native/identity-cli", "tokio/signal"]
 
 [dependencies]
 portable-atomic.workspace = true
+prometheus-client = { workspace = true, optional = true }
 toml_edit = "0.22"
 gateway-core.workspace = true
 clap = { version = "4", optional = true, default-features = false, features = ["std", "help", "usage", "error-context"] }

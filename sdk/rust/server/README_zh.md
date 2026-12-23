@@ -67,7 +67,7 @@ python3 -m http.server 8080 --bind 127.0.0.1 --directory www
 
 | 句柄 | 用途 |
 |---|---|
-| `gateway.observer()` | 用 `query("status", 0)` 查看总数，用 `native_traffic` 查看原生流量。用 `live("clients", None)` 查询第一页，后续原样传回 `next_cursor`。游标失效时重新查询第一页。 |
+| `gateway.observer()` | 用 `query("status", 0)` 查看总数。`native_traffic` 从网关启动时累计。v0.3.0 只计入已结束的工作流，后续版本已包含活动连接的流量，无需重复相加。用 `live("clients", None)` 查询第一页，后续原样传回 `next_cursor`。游标失效时重新查询第一页。 |
 | `gateway.users()` | 使用账户配置时返回 `Some(Users)`。`summary()` 返回修订号、启用和禁用数量，`list()` 列出认证方式及有效端口。独立设备授权没有此句柄。 |
 | `gateway.private_policy()` | 重载 `[[private_services]]`，撤销受影响的访问。 |
 | `gateway.shared_routes()` | 更新已有监听端口的 `[[routes]]`。持久 HTTP 连接上的新请求也会使用新规则。 |

@@ -24,7 +24,7 @@ const details = computed(()=>[
         <div><Icon name="up"/>{{ t('up') }}<strong>{{ bytes(data.up) }}</strong></div>
         <div><Icon name="down"/>{{ t('down') }}<strong>{{ bytes(data.down) }}</strong></div>
       </div>
-      <p class="note">{{ t('totals') }}</p>
+      <p v-if="data.mode==='frp'" class="note">{{ t('totals') }}</p>
     </article>
     <article class="panel" v-if="data.mode==='frp'">
       <header><h2>{{ t('sessionPort') }}</h2></header>

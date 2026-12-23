@@ -7,6 +7,8 @@ mod index;
 pub(crate) mod live;
 mod prometheus;
 pub(crate) mod registrations;
+mod stats;
+use stats::TrafficSource;
 #[cfg(any(feature = "standalone", test))]
 pub(crate) mod web;
 use std::collections::BTreeMap;
@@ -58,12 +60,13 @@ struct Certificates {
 struct Registry {
     #[cfg(any(feature = "standalone", test))]
     usage: Option<web::Usage>,
+    #[cfg(any(feature = "standalone", test))]
+    ports: Option<stats::ports::PortTotals>,
     revisions: live::Revisions,
     events: events::History,
     prometheus: Option<prometheus::Collector>,
     dashboard: Option<dashboard::History>,
-    finished: rfrp_native::codec::RelayStats,
-    ssh_bytes: [u64;2],
+    closed: stats::TrafficTotals,
     native_sessions: usize,
     next_id: u64,
     sessions: Records,
@@ -76,7 +79,7 @@ struct Registry {
 type Records = BTreeMap<u64, Arc<Record>>;
 
 // Keep counters with the original resource so a reconnect cannot change
-// the owner of an in-flight query. Sample only after releasing the registry.
+// the owner of an in-flight query.
 #[derive(Clone)]
 enum Activity {
     None,
@@ -87,7 +90,7 @@ enum Activity {
     NativeBackend(Arc<rfrp_native::session::BackendMapping>),
     NativeUdp(Arc<rfrp_native::codec::DatagramStats>, Option<Arc<rfrp_native::session::BackendMapping>>),
     NativeWeb(rfrp_native::session::RouteStatus, Option<Arc<rfrp_native::session::BackendMapping>>),
-    Traffic(Arc<RelayProgress>, crate::work::Observation),
+    Traffic(Arc<RelayProgress>, TrafficSource),
 }
 
 // One control session owns the queue. Updating its counters should not
@@ -146,6 +149,7 @@ impl SessionStats {
 
 #[derive(Clone)]
 struct Record {
+    kind: Kind,
     value: Value,
     client_id: Arc<str>,
     // The numeric session record is unique within this instance. A protocol
@@ -293,13 +297,15 @@ impl Record {
             row["rejected_work_connections"] = stats.rejected.load(Ordering::Relaxed).into();
             row["stale_work_connections"] = stats.stale.load(Ordering::Relaxed).into();
         }
-        if let Activity::Traffic(progress, observation) = &self.activity {
+        if let Activity::Traffic(progress, source) = &self.activity {
             self.project_compression(&mut row);
-            if let Some(attempt) = &observation.attempt {
-                row["backend"] = backends::View::Connection(attempt.clone()).snapshot();
-            }
-            if let Some(live) = &observation.live {
-                row["work_traffic"] = live.snapshot();
+            if let TrafficSource::Compat(observation) = source {
+                if let Some(attempt) = &observation.attempt {
+                    row["backend"] = backends::View::Connection(attempt.clone()).snapshot();
+                }
+                if let Some(live) = &observation.live {
+                    row["work_traffic"] = live.snapshot();
+                }
             }
             if progress.shared_http() {
                 row["shared_http"] = true.into();
@@ -365,6 +371,10 @@ impl From<rfrp_native::config::ServiceKind> for ProxyType {
 
 impl ProxyType {
     const ALL: [Self; 11] = [Self::Tcp, Self::Udp, Self::Http, Self::Https, Self::Stcp, Self::Sudp, Self::Tcpmux, Self::Xtcp, Self::Ptcp, Self::Pudp, Self::Vnet];
+
+    fn is_native(self) -> bool {
+        !matches!(self, Self::Stcp | Self::Sudp | Self::Xtcp)
+    }
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -452,16 +462,8 @@ impl Drop for Guard {
         if matches!(row.activity, Activity::Pool(..)) {
             registry.native_sessions -= 1;
         }
-        if row.value["transport_protocol"] == "ssh" {
-            if let Activity::Traffic(progress, _) = &row.activity {
-                let bytes = progress.snapshot();
-                registry.ssh_bytes[0] = registry.ssh_bytes[0].saturating_add(bytes.sent_plain);
-                registry.ssh_bytes[1] = registry.ssh_bytes[1].saturating_add(bytes.received_plain);
-            }
-        }
-        #[cfg(any(feature = "standalone", test))]
-        if let (Kind::Connection(kind), Some(usage)) = (self.kind, registry.usage.as_mut()) {
-            usage.close(kind, &row);
+        if matches!(self.kind, Kind::Connection(_)) {
+            registry.settle_connection(&row);
         }
         registry.revisions.changed(self.kind);
         registry.index.update(self.kind, self.id, &row, false);
@@ -644,7 +646,7 @@ impl State {
             ..Self::default()
         };
         if web.is_some() {
-            state.inner.lock().unwrap().usage = Some(web::Usage::default());
+            state.inner.lock().unwrap().enable_usage();
         }
         state
     }
@@ -723,7 +725,7 @@ impl State {
                 session.map(|s| (s.login_id, s.user.clone())).unwrap_or_default()
             }
         };
-        let row = Arc::new(Record { value, client_id, login_id, user, series, xtcp, activity });
+        let row = Arc::new(Record { kind, value, client_id, login_id, user, series, xtcp, activity });
         if matches!(row.activity, Activity::Pool(..)) {
             r.native_sessions += 1;
         }
@@ -824,7 +826,7 @@ impl State {
             row["compression"] = json!(mode);
             row["compression_enabled"] = mode.enabled().into();
         }
-        self.record_with_activity(Kind::Connection(binding.kind().into()),row,client.clone(),None,Activity::Traffic(progress,Default::default()))
+        self.record_with_activity(Kind::Connection(binding.kind().into()),row,client.clone(),None,Activity::Traffic(progress, TrafficSource::Ssh))
     }
 
     #[expect(clippy::too_many_arguments, reason = "registration records both the requested mapping and the effective listener, owner and traffic meter")]
@@ -857,7 +859,7 @@ impl State {
         if let Some(port) = registration.port { row["port"] = port.into(); }
         if let Some(http) = http { http.annotate(&mut row); }
         self.record_with_activity(Kind::Connection(dial.kind), row,
-            dial.pool.client_id.clone(), dial.meter.as_ref().and_then(|m| m.series()), Activity::Traffic(progress, observation))
+            dial.pool.client_id.clone(), dial.meter.as_ref().and_then(|m| m.series()), Activity::Traffic(progress, TrafficSource::Compat(observation)))
     }
 
     fn native_client(&self, run: &str) -> Arc<str> {
@@ -942,8 +944,9 @@ impl State {
             return Ok(page.render());
         }
         if matches!(q.command.as_str(), "status" | "info") {
-            let mut counts = self.status_locked(info, &r);
+            let stats = r.stats(info["mode"] == "native");
             drop(r);
+            let mut counts = self.render_status(info, &stats);
             self.add_port_usage(&mut counts);
             return Ok(if q.command == "status" { counts } else {
                 let mut data = json!({"config":info,"status":counts,"certificates":self.certificate_snapshot()});
@@ -964,25 +967,15 @@ impl State {
         Ok(page.render(q.command == "clients", info))
     }
 
-    fn status_locked(&self, info: &Value, r: &Registry) -> Value {
-        let mut active = r.by_type;
-        let mut total = r.connections.len();
-        if info["mode"] == "native" {
-            for row in r.connections.values().filter(|r| r.idle_http()) {
-                if let Some(ty) = row.value["type"].as_str().and_then(|s| ProxyType::parse(s).ok()) {
-                    active[ty as usize].connections -= 1;
-                    total -= 1;
-                }
-            }
-        }
+    fn render_status(&self, info: &Value, stats: &stats::GatewayStats) -> Value {
         let by_type: BTreeMap<_, _> = ProxyType::ALL.into_iter()
             .filter(|ty| if info["mode"] == "native" {
-                !matches!(ty,ProxyType::Stcp|ProxyType::Sudp|ProxyType::Xtcp)
+                ty.is_native()
             } else { !matches!(ty, ProxyType::Ptcp | ProxyType::Pudp | ProxyType::Vnet) })
-            .map(|ty| (ty.as_str(), active[ty as usize])).collect();
+            .map(|ty| (ty.as_str(), stats.by_type[ty as usize])).collect();
         let mut counts = json!({"uptime_seconds": self.started.elapsed().as_secs(), "mode":info["mode"],
-            "instance_id":self.instance.as_ref(), "sampled_at_unix_ms":live::now_ms(), "revisions":r.revisions,
-            "clients":r.sessions.len(), "proxies":r.proxies.len(), "connections":total,
+            "instance_id":self.instance.as_ref(), "sampled_at_unix_ms":stats.sampled_at, "revisions":stats.revisions,
+            "clients":stats.sessions, "proxies":stats.proxies, "connections":stats.connections,
             "by_type":by_type});
         if info["mode"] == "frp" {
             counts["gateway_proxy_limit"] = info["rfrpMaxProxies"].clone();
@@ -990,14 +983,15 @@ impl State {
             counts["closed_work_traffic"] = self.closed_work.snapshot();
         }
         if info["mode"] == "native" {
-            counts["native_sessions_used"] = r.native_sessions.into();
+            let traffic = stats.traffic.native;
+            counts["native_sessions_used"] = stats.native_sessions.into();
             counts["native_session_limit"] = PoolStats::SESSION_LIMIT.into();
             if info.get("ssh").is_some() {
-                counts["ssh_traffic"]=json!({"sent_plain":r.ssh_bytes[0],"received_plain":r.ssh_bytes[1]});
+                counts["ssh_traffic"]=json!({"sent_plain":stats.traffic.ssh[0],"received_plain":stats.traffic.ssh[1]});
             }
             counts["native_traffic"] = json!({
-                "sent_plain": r.finished.sent_plain, "sent_framed": r.finished.sent_framed,
-                "received_plain": r.finished.received_plain, "received_framed": r.finished.received_framed
+                "sent_plain": traffic.sent_plain, "sent_framed": traffic.sent_framed,
+                "received_plain": traffic.received_plain, "received_framed": traffic.received_framed
             });
             // Keep the existing four counters stable for clients consuming deltas.
             let savings = |plain: u64, framed: u64| {
@@ -1005,8 +999,8 @@ impl State {
                 else { json!(100.0 * (plain as f64 - framed as f64) / plain as f64) }
             };
             counts["native_savings_percent"] = json!({
-                "sent": savings(r.finished.sent_plain, r.finished.sent_framed),
-                "received": savings(r.finished.received_plain, r.finished.received_framed),
+                "sent": savings(traffic.sent_plain, traffic.sent_framed),
+                "received": savings(traffic.received_plain, traffic.received_framed),
             });
         }
         counts
@@ -1114,7 +1108,7 @@ impl rfrp_native::session::Events for State {
             "compression_enabled":provider.enabled()});
         if let Some(id)=flow {row["flow_id"]=id.into();}
         Box::new(self.record_with_activity(Kind::Connection(kind.into()),row,self.native_client(run),None,
-            Activity::Traffic(progress,Default::default())))
+            Activity::Traffic(progress, TrafficSource::Native)))
     }
 
     fn web_proxy(&self, run: &str, name: &str, port: u16, compressed: bool,
@@ -1132,7 +1126,7 @@ impl rfrp_native::session::Events for State {
         if !progress.shared_http() { row["peer"] = json!(peer); }
         if let Some(id) = flow { row["flow_id"]=id.into(); }
         Box::new(self.record_with_activity(Kind::Connection(kind.into()),row,self.native_client(run),None,
-            Activity::Traffic(progress, Default::default())))
+            Activity::Traffic(progress, TrafficSource::Native)))
     }
 
     fn udp_proxy(&self, run: &str, name: &str, port: u16, compressed: bool,
@@ -1149,7 +1143,7 @@ impl rfrp_native::session::Events for State {
         if let Some(backend) = backend { row["backend"] = backend.snapshot("source"); }
         if let Some(flow) = flow { row["flow_id"] = flow.into(); }
         Box::new(self.record_with_activity(Kind::Connection(ProxyType::Udp), row,
-            self.native_client(run), None, Activity::Traffic(progress, Default::default())))
+            self.native_client(run), None, Activity::Traffic(progress, TrafficSource::Native)))
     }
 
     fn proxy_multiplex(&self, run: &str, name: &str, multiplexed: bool) {
@@ -1189,7 +1183,7 @@ impl rfrp_native::session::Events for State {
                                 progress: Arc<RelayProgress>) -> Box<dyn Send> {
         Box::new(self.record_with_activity(Kind::Connection(ProxyType::Tcp),
             json!({"run_id":run,"proxy":name,"peer":peer,"compression_enabled":compressed}),
-            self.native_client(run), None, Activity::Traffic(progress, Default::default())))
+            self.native_client(run), None, Activity::Traffic(progress, TrafficSource::Native)))
     }
 
     fn connection_with_backend(&self, run: &str, name: &str, peer: SocketAddr, compressed: bool,
@@ -1197,7 +1191,7 @@ impl rfrp_native::session::Events for State {
         Box::new(self.record_with_activity(Kind::Connection(ProxyType::Tcp), json!({
             "run_id":run,"proxy":name,"peer":peer,"compression_enabled":compressed,
             "backend":backend.snapshot("connection"),
-        }), self.native_client(run), None, Activity::Traffic(progress, Default::default())))
+        }), self.native_client(run), None, Activity::Traffic(progress, TrafficSource::Native)))
     }
 
     fn connection_with_flow(&self, run: &str, name: &str, peer: SocketAddr, compressed: bool,
@@ -1207,25 +1201,7 @@ impl rfrp_native::session::Events for State {
                              "flow_id":flow});
         if let Some(obs) = backend { row["backend"] = obs.snapshot("connection"); }
         Box::new(self.record_with_activity(Kind::Connection(ProxyType::Tcp), row,
-            self.native_client(run), None, Activity::Traffic(progress, Default::default())))
-    }
-
-    fn completed(&self, stats: &rfrp_native::codec::RelayStats) {
-        self.accumulate_native(stats);
-    }
-
-    fn interrupted(&self, stats: &rfrp_native::codec::RelayStats) {
-        self.accumulate_native(stats);
-    }
-}
-
-impl State {
-    fn accumulate_native(&self, stats: &rfrp_native::codec::RelayStats) {
-        let totals = &mut self.inner.lock().unwrap().finished;
-        totals.sent_plain = totals.sent_plain.saturating_add(stats.sent_plain);
-        totals.sent_framed = totals.sent_framed.saturating_add(stats.sent_framed);
-        totals.received_plain = totals.received_plain.saturating_add(stats.received_plain);
-        totals.received_framed = totals.received_framed.saturating_add(stats.received_framed);
+            self.native_client(run), None, Activity::Traffic(progress, TrafficSource::Native)))
     }
 }
 
@@ -2642,11 +2618,11 @@ mod ipc {
             }
             if let Some(savings) = d.get("native_savings_percent") {
                 let pct = |v: &Value| v.as_f64().map_or_else(|| "-".into(), |p| format!("{p:.2}%"));
-                println!("Frame savings    up {}, down {} (completed TCP flows)",
+                println!("Frame savings    up {}, down {} (native traffic)",
                          pct(&savings["sent"]), pct(&savings["received"]));
             }
             if let Some(ssh) = d.get("ssh_traffic") {
-                println!("SSH completed    up {} B, down {} B", ssh["sent_plain"], ssh["received_plain"]);
+                println!("SSH traffic      up {} B, down {} B", ssh["sent_plain"], ssh["received_plain"]);
             }
             if let Some(counts) = d["by_type"].as_object() {
                 println!("\nTYPE\tPROXIES\tCONNECTIONS");
