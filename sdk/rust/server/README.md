@@ -67,7 +67,7 @@ Omit `[web]` and `[metrics]` or set both `enabled` flags to `false`. The SDK sta
 
 | Handle | Use |
 |---|---|
-| `gateway.observer()` | Call `query("status", 0)` for totals and check `native_traffic` for native transfers. Start with `live("clients", None)` and pass `next_cursor` back unchanged. Restart pagination on a stale cursor. |
+| `gateway.observer()` | Call `query("status", 0)` for totals. `native_traffic` accumulates bytes since startup. v0.3.0 counts closed streams. Later builds also include open streams. Do not add live connection bytes again. Start with `live("clients", None)` and pass `next_cursor` back unchanged. Restart pagination on a stale cursor. |
 | `gateway.users()` | Returns `Some(Users)` for account-based configurations. `summary()` returns the revision, enabled count and disabled count. `list()` shows authentication methods and effective port permissions. Independent grants have no account handle. |
 | `gateway.private_policy()` | Reload `[[private_services]]` and revoke access for affected transfers. |
 | `gateway.shared_routes()` | Change `[[routes]]` on existing listeners. New HTTP requests on persistent connections use the updated routes. |

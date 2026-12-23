@@ -2,61 +2,29 @@
 //! bodies, backend addresses, auth metadata or open resources are retained.
 use super::super::{Activity, ProxyType};
 use super::{Record, State};
-use serde::Serialize;
+use crate::admin::Registry;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const RECENT: usize = 1024;
 const RETENTION: Duration = Duration::from_secs(900);
 const PAGE: usize = 100;
-type Key = (u16, &'static str);
-
-#[derive(Default, Clone, Copy, Serialize)]
-struct Totals {
-    up: u64,
-    down: u64,
-    active: u64,
-    completed: u64,
-    mappings: u64,
-}
-
-impl Totals {
-    fn add(&mut self, bytes: (u64, u64), active: bool) {
-        self.up = self.up.saturating_add(bytes.0);
-        self.down = self.down.saturating_add(bytes.1);
-        self.active += u64::from(active);
-        self.completed = self.completed.saturating_add(u64::from(!active));
-    }
-}
 
 #[derive(Default)]
 pub(in crate::admin) struct Usage {
-    totals: BTreeMap<Key, Totals>,
     recent: VecDeque<(Instant, u64, Value)>,
 }
 
-fn bytes(row: &Record) -> (u64, u64) {
-    if let Activity::Traffic(progress, _) = &row.activity {
-        let stats = progress.snapshot();
-        (stats.sent_plain, stats.received_plain)
-    } else {
-        (0, 0)
+impl Registry {
+    pub(in crate::admin) fn enable_usage(&mut self) {
+        self.usage.get_or_insert_with(Usage::default);
+        self.ports.get_or_insert_with(Default::default);
     }
 }
 
-fn key(row: &Record) -> Option<Key> {
-    let port = u16::try_from(row.value["port"].as_u64()?).ok()?;
-    let ty = ProxyType::parse(row.value["type"].as_str()?).ok()?;
-    (port != 0).then_some((port, ty.as_str()))
-}
-
 impl Usage {
-    pub(in crate::admin) fn close(&mut self, kind: ProxyType, row: &Record) {
-        let (up, down) = bytes(row);
-        if let Some(k) = key(row) {
-            self.totals.entry(k).or_default().add((up, down), false);
-        }
+    pub(in crate::admin) fn close(&mut self, kind: ProxyType, row: &Record, (up, down): (u64, u64)) {
         let Some(id) = row.value["id"].as_u64() else {
             return;
         };
@@ -137,37 +105,7 @@ impl State {
     }
 
     pub(crate) fn port_traffic(&self, port: Option<u16>, after: u16) -> Value {
-        // Take current and closed values under the same lock so a connection
-        // closing mid-snapshot can contribute exactly once.
-        let registry = self.inner.lock().unwrap();
-        let mut totals = BTreeMap::<Key, Totals>::new();
-        let include = |p: u16| p > after && port.is_none_or(|wanted| wanted == p);
-        if let Some(usage) = &registry.usage {
-            for (&k, &v) in usage.totals.range((port.unwrap_or(after), "")..) {
-                if port.is_some_and(|p| k.0 > p) {
-                    break;
-                }
-                if include(k.0) {
-                    totals.insert(k, v);
-                }
-                if port.is_none() && totals.len() > PAGE + ProxyType::ALL.len() {
-                    break;
-                }
-            }
-        }
-        for row in registry.proxies.values() {
-            if let Some(k) = key(row).filter(|k| include(k.0)) {
-                totals.entry(k).or_default().mappings += 1;
-            }
-        }
-        for row in registry.connections.values() {
-            if let Some(k) = key(row).filter(|k| include(k.0)) {
-                let entry = totals.entry(k).or_default();
-                entry.add(bytes(row), true);
-                if row.idle_http() { entry.active -= 1; }
-            }
-        }
-        drop(registry);
+        let totals = self.inner.lock().unwrap().port_totals(port, after, PAGE);
         // Never split several protocols for a single port across pages.
         let mut items = Vec::new();
         let mut last = 0;
@@ -192,7 +130,7 @@ mod tests {
     #[test]
     fn closing_a_flow_settles_it_once_and_keeps_only_public_fields() {
         let state = State::default();
-        state.inner.lock().unwrap().usage = Some(Usage::default());
+        state.inner.lock().unwrap().enable_usage();
         let progress = std::sync::Arc::new(rfrp_native::codec::RelayProgress::default());
         let flow = state.record_with_activity(
             Kind::Connection(ProxyType::Tcp),
@@ -201,7 +139,7 @@ mod tests {
             }),
             "client".into(),
             None,
-            Activity::Traffic(progress.clone(), Default::default()),
+            Activity::Traffic(progress.clone(), crate::admin::TrafficSource::Native),
         );
         let id = flow.id();
         progress.sent(13);
@@ -229,6 +167,7 @@ mod tests {
         usage.recent.front_mut().unwrap().0 -= RETENTION;
         usage.expire();
         assert!(usage.closed(id).is_none());
-        assert_eq!(usage.totals[&(53, "tcp")].down, 47);
+        drop(registry);
+        assert_eq!(state.port_traffic(Some(53), 0)["items"][0]["traffic"]["down"], 47);
     }
 }

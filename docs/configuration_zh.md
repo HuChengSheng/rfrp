@@ -1633,12 +1633,21 @@ scrape_configs:
 
 | 指标 | 查看什么 |
 |---|---|
+| `rfrp_native_uptime_seconds` | 网关已运行的秒数。 |
 | `rfrp_native_sessions` | 在线客户端会话数。 |
 | `rfrp_native_pending_work_requests` | 等待分配连接的请求数。 |
-| `rfrp_native_mappings`、`rfrp_native_connections` | 按 `type` 查看映射数和活动连接数。 |
+| `rfrp_native_mappings`、`rfrp_native_connections` | 按 `type` 查看映射数、活动连接或 UDP 来源关联数。 |
 | `rfrp_native_payload_bytes_total`、`rfrp_native_framed_bytes_total` | 分别查看业务字节数和包含帧开销的字节数。按 `direction` 选择 `to_client` 或 `from_client`。 |
 
-重启网关后累计值清零。网关无法统计直连流量。需要按端口查看流量时，请打开[网关管理页面](usage_zh.md#查看运行状态)。
+v0.3.0 在工作流关闭时更新累计字节。此后的版本在每次抓取时计入活动连接已转发的字节，活动数也会排除池中空闲的共享 HTTP 工作流。`to_client` 表示网关发往 rfrpc，`from_client` 表示 rfrpc 发往网关。帧字节包含 rfrp 帧头，不含底层传输开销。两项字节指标均不含 SSH 和点对点直连流量。
+
+客户端重连后继续累计，网关重启后清零。需要按端口查看流量时，请打开[网关管理页面](usage_zh.md#查看运行状态)。
+
+按上面的采集任务名称配置后，可用以下查询查看各方向最近 5 分钟平均每秒转发的业务字节数。
+
+```promql
+sum by (instance, direction) (rate(rfrp_native_payload_bytes_total{job="rfrps"}[5m]))
+```
 
 ## 日志
 

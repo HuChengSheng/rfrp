@@ -27,7 +27,7 @@ def check_consumers(folder):
         blocked = deps.intersection(forbidden)
         required(not blocked, f"{' '.join([name, *features])} contains {sorted(blocked)}")
 
-    cli = {"clap", "rfrp-management", "rfrpc", "rfrps"}
+    cli = {"clap", "rfrp-management", "rfrpc", "rfrps", "prometheus-client"}
     client_only = {"s2n-quic", "negotiate-auth"}
     server_only = {"rfrp-server", "russh"}
     check_tree("rfrp-client", cli | server_only)

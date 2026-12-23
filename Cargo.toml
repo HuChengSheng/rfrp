@@ -10,6 +10,7 @@ license = "MIT"
 russh = { path = "vendor/russh", default-features = false, features = ["ring", "cipher-aes-gcm", "key-rsa", "key-ecdsa"] }
 jiff = "1.1.1"
 portable-atomic = "1.15"
+prometheus-client = { version = "0.26.0", default-features = false }
 frp-auth = { path = "libs/auth" }
 frp-wire = { path = "libs/wire" }
 gateway-core = { path = "libs/gateway" }

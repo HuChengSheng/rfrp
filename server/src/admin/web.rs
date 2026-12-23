@@ -44,7 +44,8 @@ impl State {
     }
 
     pub(crate) fn console_status(&self, info: &Value) -> Value {
-        let mut data = self.status_locked(info, &self.inner.lock().unwrap());
+        let stats = self.inner.lock().unwrap().stats(info["mode"] == "native");
+        let mut data = self.render_status(info, &stats);
         self.add_port_usage(&mut data);
         data
     }
@@ -67,12 +68,12 @@ impl State {
             local_name: filters.local_name.clone(), proxy_type: filters.proxy_type.clone(), ..Query::default()
         };
         let registry = self.inner.lock().unwrap();
-        let status = self.status_locked(info, &registry);
+        let stats = registry.stats(info["mode"] == "native");
         if view == View::Events {
             let recent = registry.events.page(&query);
             drop(registry);
             return Ok(Page {
-                status, client: None, mapping: None, connection: None,
+                status: self.render_status(info, &stats), client: None, mapping: None, connection: None,
                 list: recent.render(), missing: false,
             });
         }
@@ -147,7 +148,7 @@ impl State {
         let mut list = list.map_or(Value::Null, |page| page.render_page(query.command == "clients", info, monitor));
         if let Some(sample) = sample { sample.annotate(&mut list); }
         Ok(Page {
-            status, missing,
+            status: self.render_status(info, &stats), missing,
             client,
             mapping: mapping.as_deref().map(Record::render),
             connection: connection.as_deref().map(Record::render).or(closed),

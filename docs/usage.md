@@ -298,6 +298,10 @@ rfrps help get connections
 
 `rfrps conn` lists active connections. A short request may finish before you check. Use `rfrps ev` for recent registrations, removals and disconnects.
 
+In native mode, `rfrps status -j` reports `data.native_traffic` since gateway startup. v0.3.0 counts closed streams. Builds after v0.3.0 also include bytes already transferred on open connections. `sent_plain` counts application bytes sent to rfrpc and `received_plain` counts bytes received from rfrpc. If your script used to add live connection bytes to these totals, remove that step when upgrading to avoid double counting.
+
+The gateway reports SSH separately in `data.ssh_traffic`. The monitoring page combines both application byte totals. Direct peer-to-peer traffic bypasses the gateway. For transfer rates, configure [Prometheus scraping](configuration.md#prometheus-metrics).
+
 The console uses your browser language and falls back to English. Use the language menu in the upper right to change it.
 
 | What to check | Where to look in the dashboard |

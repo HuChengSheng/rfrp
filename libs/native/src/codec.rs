@@ -1063,7 +1063,17 @@ mod tests {
             let (mut client, local_a) = duplex(3 * BLOCK_LIMIT);
             let (wire_a, wire_b) = duplex(4096);
             let (local_b, mut service) = duplex(3 * BLOCK_LIMIT);
-            let a = tokio::spawn(relay(local_a, wire_a, compress));
+            let a = tokio::spawn(async move {
+                let progress = RelayProgress::default();
+                let mode = if compress { Compression::On } else { Compression::Off };
+                let stats = transfer(local_a, wire_a, mode, Some(&progress), None).await?;
+                let final_bytes = progress.snapshot();
+                assert_eq!(stats.sent_plain, final_bytes.sent_plain);
+                assert_eq!(stats.received_plain, final_bytes.received_plain);
+                assert_eq!(stats.sent_framed, final_bytes.sent_framed);
+                assert_eq!(stats.received_framed, final_bytes.received_framed);
+                Ok::<_, anyhow::Error>(stats)
+            });
             let b = tokio::spawn(relay(local_b, wire_b, compress));
             let input = vec![b'x'; 2 * BLOCK_LIMIT + 15];
             client.write_all(&input).await.unwrap();
