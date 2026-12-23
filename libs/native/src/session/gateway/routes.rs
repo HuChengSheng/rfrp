@@ -43,7 +43,7 @@ impl Listener {
     ) -> std::io::Result<Self> {
         match kind {
             ServiceKind::Tcp => Ok(Self::Tcp(Bound::tcp(ip, port).await?)),
-            ServiceKind::Udp => Ok(Self::Udp(datagram::Listener::new(Bound::udp(ip, port).await?))),
+            ServiceKind::Udp => datagram::Listener::bind(ip, port).await.map(Self::Udp),
             _ => Err(std::io::ErrorKind::InvalidInput.into()),
         }
     }
@@ -128,7 +128,10 @@ impl Listener {
             Listener::Tcp(tcp) => std::task::ready!(tcp.socket().poll_accept(cx))
                 .map(|(socket, peer)| (Visitor::Tcp(socket), peer)),
             Listener::Udp(udp) => std::task::ready!(udp.poll_peer(cx))
-                .map(|(socket, peer)| (Visitor::Udp(socket), peer)),
+                .map(|socket| {
+                    let peer = socket.endpoints.remote;
+                    (Visitor::Udp(socket), peer)
+                }),
             Listener::Private(sub) => {
                 let Some(request) = std::task::ready!(sub.poll_request(cx)) else {
                     return Poll::Ready(None);
@@ -170,10 +173,7 @@ impl Stream for Route {
                         tcp.local_addr()?
                     }
                     Visitor::Web(Stream::Connect(connect), _) => connect.local,
-                    Visitor::Udp(_) => match &self.listener {
-                        Listener::Udp(udp) => udp.local_addr()?,
-                        _ => return Err(std::io::Error::other("invalid datagram listener")),
-                    },
+                    Visitor::Udp(udp) => udp.endpoints.local,
                     _ => return Err(std::io::Error::other("unexpected visitor metadata request")),
                 })
             } else {

@@ -2518,6 +2518,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
@@ -3469,6 +3470,7 @@ dependencies = [
  "hyper-util",
  "ipnet",
  "mercurio-scram",
+ "nix 0.31.4",
  "percent-encoding",
  "portable-atomic",
  "quinn",

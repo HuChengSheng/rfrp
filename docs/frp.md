@@ -247,6 +247,8 @@ Against **official frp v0.72.0**, rfrp in `--mode frp` **supports 51 of 58 featu
 
 ### IPv6 and UDP
 
+**Multiple gateway IPs.** In frp mode, set `proxyBindAddr` to a specific local IP if callers require replies from that address. A wildcard listener can reply from another IP. A single sender contacting two gateway IPs on the same port can share one UDP association with official `frpc` on both v1 and v2. For separate associations per destination, see [native UDP forwarding](configuration.md#udp-forwarding).
+
 **IPv6 on multiple interfaces.** UDP and SUDP distinguish link-local addresses by interface. Replies reach the correct sender even when two links both use `fe80::a` and source port `45678`.
 
 **Large packet timeouts.** Set `udpPacketSize` on both ends to accommodate your application's datagrams. When mixing v1 and v2, choose a size both ends accept. Packets above either limit are dropped.

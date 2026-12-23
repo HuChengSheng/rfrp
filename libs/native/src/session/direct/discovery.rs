@@ -2,6 +2,7 @@
 //! The peer must present both receipts on its authenticated work stream.
 //! Clients cannot nominate an arbitrary target address or a range of ports.
 use super::lan::Interfaces;
+use crate::udp_socket::PacketSocket;
 use super::{Failure, Message};
 use anyhow::{ensure, Context, Result};
 use rand::{rngs::OsRng, RngCore};
@@ -31,7 +32,7 @@ pub(in crate::session) struct Broker {
 
 pub(in crate::session) struct Discovery {
     pub(in crate::session) broker: Broker,
-    sockets: [UdpSocket; 2],
+    sockets: [PacketSocket; 2],
 }
 
 impl Discovery {
@@ -44,7 +45,7 @@ impl Discovery {
         };
         let ports = broker.ports;
         let bind = |port| async move {
-            UdpSocket::bind((ip, port)).await.with_context(|| {
+            PacketSocket::bind(ip, port).await.with_context(|| {
                 format!("cannot bind direct_ports UDP {ip}:{port}. Choose a free observation port")
             })
         };
@@ -66,8 +67,9 @@ impl Discovery {
         let socket = &self.sockets[index];
         let mut buf = [0; 2048];
         loop {
-            let (len, addr) = match socket.recv_from(&mut buf).await {
-                Ok(packet) => packet,
+            let (len, endpoints) = match socket.recv(&mut buf).await {
+                Ok(Some(packet)) => packet,
+                Ok(None) => continue,
                 // ICMP errors from a previous reply can surface on a later receive.
                 Err(e)
                     if matches!(
@@ -87,11 +89,11 @@ impl Discovery {
             if len != 16 {
                 continue;
             }
-            let Some(reply) = self.broker.observe(index, buf[..16].try_into()?, addr) else {
+            let Some(reply) = self.broker.observe(index, buf[..16].try_into()?, endpoints.remote) else {
                 continue;
             };
             // Unreachable peers must not tear down the gateway.
-            let _ = socket.send_to(&reply, addr).await;
+            let _ = socket.reply(&reply, endpoints).await;
         }
     }
 }
@@ -270,6 +272,26 @@ async fn probe_one(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn both_discovery_ports_reply_from_the_address_probed() -> Result<()> {
+        let discovery = Discovery::bind([0; 4].into(), Some(Broker::new([0, 0])))
+            .await?.unwrap();
+        let reg = discovery.broker.register()?;
+        let ports = discovery.sockets.each_ref().map(PacketSocket::port);
+        let gateway = SocketAddr::from(([127, 0, 0, 2], 7443));
+        tokio::select! {
+            result = Discovery::serve(Some(&discovery)) => result?,
+            result = tokio::time::timeout(Duration::from_secs(2),
+                probe_one([127, 0, 0, 1].into(), gateway, ports, reg.tickets())) => {
+                let (socket, receipts) = result??;
+                assert_eq!(reg.verify(receipts).unwrap(), socket.local_addr()?);
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn receipts_cannot_cross_exit_slots_and_batch_drop_releases_them() {
         let broker = Broker::new([7444, 7445]);

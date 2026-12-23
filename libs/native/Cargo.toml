@@ -58,11 +58,14 @@ tokio = { version = "1", features = ["test-util"] }
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 tun-rs = { version = "2.8.21", features = ["async_tokio"] }
 
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "freebsd", target_os = "openbsd"))'.dependencies]
+nix = { version = "0.31.4", features = ["net", "socket", "uio"] }
+
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_Networking_WinSock", "Win32_System_IO"] }
 
 [target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
 rpprof = { version = "0.18.5", default-features = false, features = ["prost-codec", "framehop-unwinder"] }

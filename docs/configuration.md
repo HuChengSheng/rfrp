@@ -419,7 +419,11 @@ Run `rfrpc st` after reconnecting to check the assigned port. Choose a fixed por
 
 ### UDP forwarding
 
-Set `type = "udp"` for a UDP service. Keep TCP 7443 open for the default tunnel or UDP 7443 for [QUIC](#quic). Also allow UDP 6000 for the example below. Packets may be empty or carry up to 65,507 bytes. Each mapping supports 128 sources, subject to the client's 128 concurrent transfers. Each source IP and port expires after 30 seconds of inactivity.
+Set `type = "udp"` for a UDP service. Keep TCP 7443 open for the default tunnel or UDP 7443 for [QUIC](#quic). Also allow UDP 6000 for the example below. Packets may be empty or carry up to 65,507 bytes. Each mapping supports up to 128 associations, subject to the client's 128 concurrent transfers. An association expires after 30 seconds of inactivity.
+
+On gateways with multiple IPs, builds after v0.3.0 use the local unicast IP that received a UDP request to send the reply. Keep the wildcard `proxy_bind` to accept traffic on all addresses of the selected family. A caller using the same source IP and port to reach two gateway IPs uses two associations, each counting toward `max_sources`.
+
+If rfrps warns that UDP packet information is unavailable, or you run v0.3.0, set `proxy_bind` to one local IP for mappings and `listen` to a specific address and port for PTCP and VNET discovery. This limits which addresses accept traffic. In Docker, use addresses available inside the container. If address translation maps several public IPs to one container IP, the gateway sees only that container IP.
 
 ```toml
 # Add to rfrpc.toml. Allow port 6000 on the gateway and publish 6000/udp in Docker.
@@ -435,7 +439,7 @@ target = "192.168.1.50:5000"
 Configure public UDP in `rfrps.toml` and private PUDP on the access client in `rfrpc.toml`. These settings apply to requests arriving at the local listener. Each side configures its own limits. Restart the affected process after changes.
 
 ```toml
-# Per source address and port. These two values are the defaults.
+# Per UDP association. These two values are the defaults.
 [transport.udp]
 source_packets = 16
 source_bytes = 131072
@@ -898,7 +902,7 @@ With `-j` each provider service has a `route_health.state` field. Shared route r
 HTTP and gateway-terminated HTTPS rebuild forwarding headers automatically. Set `proxy_protocol = "v2"` under a client `[[services]]` entry only when its backend expects PROXY headers. Omit it to send application bytes unchanged. Tunnel TLS is required. Restart the client to change this setting.
 
 - TCP, Unix streams, TCPMUX, HTTPS SNI passthrough and raw TLS termination on a client TCP service accept `"v1"` or `"v2"`. The header is written once before application bytes. With SNI passthrough it precedes the TLS ClientHello.
-- Native UDP accepts `"v2"` only and prefixes every datagram with the source and destination. Datagrams exceeding 65,507 bytes including the header are dropped whole. The destination IP is the bound listener address. Use a specific `proxy_bind` instead of a wildcard to supply a concrete UDP destination IP.
+- Native UDP accepts `"v2"` only and prefixes every datagram with the source and destination. Datagrams exceeding 65,507 bytes including the header are dropped whole. The destination is the local IP and port that received the request. On v0.3.0 or when packet information is unavailable, the header uses the bound listener address, which can be a wildcard.
 - Private PTCP and PUDP identify a visiting device and do not add a public source header.
 
 ## Bandwidth limits

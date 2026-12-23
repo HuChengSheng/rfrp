@@ -1,21 +1,21 @@
-//! One authenticated work connection per (mapping, source address).
+//! One authenticated work connection per mapping, remote endpoint and local destination.
 //! A reply can only reach the address that opened this work connection.
 use super::{budget, header, read_block, write_data, Compression, Encoder, RelayProgress, RelayStats,
     WritePhase, FIN, HEADER_LEN, SMALL_FRAME};
 #[cfg(test)]
 use super::write_block;
 use crate::session::quic::Flow;
+use crate::udp_socket::{Endpoints, PacketSocket};
 use anyhow::{ensure, Context, Result};
-use gateway_core::Bound;
 use rfrp_proxy::bandwidth::Limiter;
 use std::collections::HashMap;
 use std::io;
-use std::net::SocketAddr;
+use std::net::IpAddr;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio::time::{sleep_until, timeout, Instant};
@@ -195,19 +195,19 @@ impl Inbox {
 pub(crate) struct Listener {
     pub(crate) stats: Arc<DatagramStats>,
     socket: Arc<ReplySocket>,
-    peers: HashMap<SocketAddr, Inbox>,
+    peers: HashMap<Endpoints, Inbox>,
     buf: Vec<u8>,
 }
 
 // Replies belong to a mapping, not just a port. Rotate the outer Arc when
 // reusing the bound socket so old peers cannot upgrade their weak handles.
-struct ReplySocket(Arc<Bound<UdpSocket>>);
+struct ReplySocket(Arc<PacketSocket>);
 
 pub(crate) struct Peer {
     source: Option<budget::Lease>,
     pub(crate) stats: Arc<DatagramStats>,
     socket: Weak<ReplySocket>,
-    address: SocketAddr,
+    pub(crate) endpoints: Endpoints,
     queue: mpsc::Receiver<Packet>,
 }
 
@@ -220,17 +220,14 @@ impl Drop for Active<'_> {
 }
 
 impl Listener {
-    pub(crate) fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.socket.0.socket().local_addr()
-    }
-
-    pub(crate) fn new(socket: Bound<UdpSocket>) -> Self {
-        Self {
+    pub(crate) async fn bind(ip: IpAddr, port: u16) -> io::Result<Self> {
+        let socket = PacketSocket::bind(ip, port).await?;
+        Ok(Self {
             stats: Arc::default(),
             socket: Arc::new(ReplySocket(Arc::new(socket))),
             peers: HashMap::new(),
             buf: Vec::new(),
-        }
+        })
     }
 
     pub(crate) fn port(&self) -> u16 {
@@ -261,22 +258,24 @@ impl Listener {
     pub(crate) fn poll_peer(
         &mut self,
         cx: &mut TaskContext<'_>,
-    ) -> Poll<io::Result<(Peer, SocketAddr)>> {
+    ) -> Poll<io::Result<Peer>> {
         // Bound dispatch work so heartbeat and grant revocations make progress.
         for _ in 0..16 {
-            let socket = self.socket.0.socket();
+            let socket = &self.socket.0;
             if self.buf.is_empty() {
                 std::task::ready!(socket.poll_recv_ready(cx))?;
                 self.buf.resize(65_536, 0);
             }
-            let mut packet = ReadBuf::new(&mut self.buf);
-            let address = std::task::ready!(socket.poll_recv_from(cx, &mut packet))?;
-            let payload = packet.filled();
-            if payload.len() > MAX_PAYLOAD || address.port() == 0 {
+            let Some((n, endpoints)) = std::task::ready!(socket.poll_recv(cx, &mut self.buf))? else {
+                self.stats.discard();
+                continue;
+            };
+            let payload = &self.buf[..n];
+            if payload.len() > MAX_PAYLOAD || endpoints.remote.port() == 0 {
                 self.stats.discard();
                 continue;
             }
-            if let Some(inbox) = self.peers.get(&address).filter(|p| !p.tx.is_closed()) {
+            if let Some(inbox) = self.peers.get(&endpoints).filter(|p| !p.tx.is_closed()) {
                 inbox.push(payload, &self.stats);
                 continue;
             }
@@ -306,15 +305,15 @@ impl Listener {
             if !inbox.push(payload, &self.stats) {
                 continue;
             }
-            self.peers.insert(address, inbox);
+            self.peers.insert(endpoints, inbox);
             let peer = Peer {
                 source,
                 stats: self.stats.clone(),
                 socket: Arc::downgrade(&self.socket),
-                address,
+                endpoints,
                 queue,
             };
-            return Poll::Ready(Ok((peer, address)));
+            return Poll::Ready(Ok(peer));
         }
         cx.waker().wake_by_ref();
         Poll::Pending
@@ -368,22 +367,22 @@ impl Input<'_> {
 }
 
 enum Output<'a> {
-    Visitor(Weak<ReplySocket>, SocketAddr),
+    Visitor(Weak<ReplySocket>, Endpoints),
     Backend(&'a UdpSocket),
 }
 
 impl Output<'_> {
     async fn send(&self, buf: &[u8]) -> Result<()> {
         let written = match self {
-            Self::Visitor(socket, peer) => {
+            Self::Visitor(socket, endpoints) => {
                 loop {
                     let active = socket.upgrade().context("UDP mapping withdrawn")?;
-                    match active.0.socket().try_send_to(buf, *peer) {
+                    match active.0.try_reply(buf, *endpoints) {
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                             // Recheck the mapping after waiting for send space.
                             let listener = active.0.clone();
                             drop(active);
-                            listener.socket().writable().await?;
+                            listener.writable().await?;
                         }
                         result => break result?,
                     }
@@ -408,7 +407,7 @@ pub(crate) async fn relay(
     let active = Active(&peer.stats);
     let expired = relay_packets(
         Input::Queue(peer.queue),
-        Output::Visitor(peer.socket, peer.address),
+        Output::Visitor(peer.socket, peer.endpoints),
         &mut wire,
         compression,
         progress,
@@ -601,18 +600,62 @@ async fn finish(writer: &mut (impl AsyncWrite + Unpin), progress: &RelayProgress
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::SocketAddr;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn wildcard_keeps_two_destinations_separate_for_one_source() -> Result<()> {
+        let mut listener = Listener::bind([0, 0, 0, 0].into(), 0).await?;
+        let mut settings = Settings::default();
+        settings.mapping.max_sources = Some(2);
+        listener.attach(&Queues::new(settings));
+        let client = UdpSocket::bind("127.0.0.3:0").await?;
+        let [a, b, c] = [1, 2, 4].map(|last| SocketAddr::from(([127, 0, 0, last], listener.port())));
+        let source = client.local_addr()?;
+        client.send_to(&[], a).await?;
+        client.send_to(b"b", b).await?;
+        let mut first = timeout(Duration::from_secs(2),
+            std::future::poll_fn(|cx| listener.poll_peer(cx))).await??;
+        let mut second = timeout(Duration::from_secs(2),
+            std::future::poll_fn(|cx| listener.poll_peer(cx))).await??;
+        assert_eq!(first.endpoints, Endpoints { remote: source, local: a });
+        assert_eq!(second.endpoints, Endpoints { remote: source, local: b });
+        assert!(first.queue.try_recv()?.bytes.is_empty());
+        assert_eq!(second.queue.try_recv()?.bytes, b"b");
+        // The third destination must respect the existing mapping limit.
+        client.send_to(b"over quota", c).await?;
+        client.send_to(b"more", a).await?;
+        let next = std::future::poll_fn(|cx| listener.poll_peer(cx));
+        tokio::select! {
+            result = next => panic!("unexpected new source: {:?}", result.map(|p| p.endpoints)),
+            result = timeout(Duration::from_secs(2), first.queue.recv()) => {
+                assert_eq!(result?.unwrap().bytes, b"more");
+            }
+        }
+        assert_eq!(listener.stats.snapshot()["drops"]["proxy_sources"], 1);
+        let mut buf = [0; 8];
+        for (peer, expected, reply) in [(second, b, &b"two"[..]), (first, a, &[][..])] {
+            Output::Visitor(peer.socket, peer.endpoints).send(reply).await?;
+            let (len, addr) = timeout(Duration::from_secs(2), client.recv_from(&mut buf)).await??;
+            assert_eq!(addr, expected);
+            assert_eq!(&buf[..len], reply);
+        }
+        assert_eq!(listener.stats.snapshot()["mapping"]["active_sources"], 0);
+        Ok(())
+    }
 
     #[tokio::test(start_paused = true)]
     async fn idle_source_can_reopen_while_old_fin_is_blocked() -> Result<()> {
         let local = std::net::Ipv4Addr::LOCALHOST;
-        let mut listener = Listener::new(Bound::udp(local.into(), 0).await?);
+        let mut listener = Listener::bind(local.into(), 0).await?;
         let mut settings = Settings::default();
         settings.session.max_sources = Some(1);
         listener.attach(&Queues::new(settings));
         let client = UdpSocket::bind((local, 0)).await?;
-        let addr = listener.local_addr()?;
+        let addr = SocketAddr::new(local.into(), listener.port());
         client.send_to(b"one", addr).await?;
-        let (peer, source) = std::future::poll_fn(|cx| listener.poll_peer(cx)).await?;
+        let peer = std::future::poll_fn(|cx| listener.poll_peer(cx)).await?;
+        let source = peer.endpoints;
         // Leave exactly enough room for the first frame, then stop reading.
         let (wire, mut remote) = tokio::io::duplex(HEADER_LEN + 3);
         let progress = RelayProgress::default();
@@ -623,15 +666,15 @@ mod tests {
         assert!(futures::poll!(&mut work).is_pending());
         assert!(listener.peers[&source].tx.is_closed(), "expired inbox still accepts packets");
         client.send_to(b"two", addr).await?;
-        let (mut next, same) = timeout(Duration::from_secs(1),
+        let mut next = timeout(Duration::from_secs(1),
             std::future::poll_fn(|cx| listener.poll_peer(cx))).await??;
-        assert_eq!(same, source);
+        assert_eq!(next.endpoints, source);
         assert_eq!(next.queue.try_recv()?.bytes, b"two");
         // The old tunnel can still write while its FIN is backpressured.
         // Only the replacement may now deliver a reply to this address.
         write_block(&mut remote, b"old".to_vec(), 3, &mut Encoder::new(Compression::Off)).await?;
         assert!(futures::poll!(&mut work).is_pending());
-        Output::Visitor(next.socket, same).send(b"new").await?;
+        Output::Visitor(next.socket, next.endpoints).send(b"new").await?;
         let mut reply = [0; 3];
         assert_eq!(client.recv(&mut reply).await?, 3);
         assert_eq!(&reply, b"new");
@@ -646,23 +689,23 @@ mod tests {
     #[tokio::test]
     async fn same_port_replacement_rejects_late_udp_responses() {
         let local = std::net::Ipv4Addr::LOCALHOST;
-        let mut listener = Listener::new(Bound::udp(local.into(), 0).await.unwrap());
+        let mut listener = Listener::bind(local.into(), 0).await.unwrap();
         let client = UdpSocket::bind((local, 0)).await.unwrap();
-        let address = listener.local_addr().unwrap();
+        let address = SocketAddr::new(local.into(), listener.port());
         client.send_to(b"one", address).await.unwrap();
-        let (old, _) = std::future::poll_fn(|cx| listener.poll_peer(cx))
+        let old = std::future::poll_fn(|cx| listener.poll_peer(cx))
             .await
             .unwrap();
         listener.reset_peers();
         client.send_to(b"two", address).await.unwrap();
-        let (new, _) = std::future::poll_fn(|cx| listener.poll_peer(cx))
+        let new = std::future::poll_fn(|cx| listener.poll_peer(cx))
             .await
             .unwrap();
-        assert!(Output::Visitor(old.socket, old.address)
+        assert!(Output::Visitor(old.socket, old.endpoints)
             .send(b"late")
             .await
             .is_err());
-        Output::Visitor(new.socket, new.address)
+        Output::Visitor(new.socket, new.endpoints)
             .send(b"new")
             .await
             .unwrap();

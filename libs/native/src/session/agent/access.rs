@@ -12,7 +12,7 @@ use std::{
     task::{Context as TaskContext, Poll},
     time::Instant,
 };
-use tokio::net::{TcpListener, UdpSocket};
+use tokio::net::TcpListener;
 use tokio_stream::{Stream, StreamMap};
 
 enum Listener {
@@ -62,7 +62,7 @@ impl Stream for Listener {
             Self::Tcp(listener) => std::task::ready!(listener.socket().poll_accept(cx))
                 .map(|(socket, _)| Peer::Tcp(socket)),
             Self::Udp(listener) => {
-                std::task::ready!(listener.poll_peer(cx)).map(|(peer, _)| Peer::Udp(peer))
+                std::task::ready!(listener.poll_peer(cx)).map(Peer::Udp)
             }
         };
         Poll::Ready(Some(item))
@@ -169,9 +169,7 @@ impl Staged {
                 Protocol::Tcp => Bound::<TcpListener>::tcp(addr.ip(), addr.port())
                     .await
                     .map(Listener::Tcp),
-                Protocol::Udp => Bound::<UdpSocket>::udp(addr.ip(), addr.port())
-                    .await
-                    .map(|s| Listener::Udp(datagram::Listener::new(s))),
+                Protocol::Udp => datagram::Listener::bind(addr.ip(), addr.port()).await.map(Listener::Udp),
                 Protocol::Vnet => unreachable!("vnet has no loopback listener"),
             }
             .context(BindFailure { index: i, addr })?;
