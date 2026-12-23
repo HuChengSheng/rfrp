@@ -419,7 +419,11 @@ target = "127.0.0.1:5353"
 
 ### UDP 端口映射
 
-UDP 服务使用 `type = "udp"`。默认隧道仍使用 TCP 7443，改用 [QUIC](#quic) 时放通 UDP 7443。还要单独放通示例中的 UDP 6000。支持空包，单包最多 65,507 字节。每条映射最多 128 个来源，同一客户端的并发转发上限为 128。来源按 IP 和端口区分，空闲 30 秒后过期。
+UDP 服务使用 `type = "udp"`。默认隧道仍使用 TCP 7443，改用 [QUIC](#quic) 时放通 UDP 7443。还要单独放通示例中的 UDP 6000。支持空包，单包最多 65,507 字节。每条映射最多 128 条关联，同一客户端的并发转发上限为 128。关联空闲 30 秒后过期。
+
+网关有多个 IP 时，v0.3.0 之后的版本会使用收到请求的本地单播 IP 回复。希望同时在多个地址上提供服务时，`proxy_bind` 可保留通配地址。同一访问端用相同的源 IP 和端口访问两个网关 IP 会建立两条关联，各占一个 `max_sources` 名额。
+
+如果 rfrps 提示无法获取 UDP 数据包地址信息，或仍在使用 v0.3.0，请为映射指定具体的 `proxy_bind`，为 PTCP 和 VNET 直连探测指定具体的 `listen` 地址和端口。这会缩小监听范围。在 Docker 中应使用容器内可用的 IP。如果地址转换将多个公网 IP 映射到同一容器 IP，网关只能看到这个容器 IP。
 
 ```toml
 # Add to rfrpc.toml. Allow port 6000 on the gateway and publish 6000/udp in Docker.
@@ -435,7 +439,7 @@ target = "192.168.1.50:5000"
 公网 UDP 在 `rfrps.toml` 配置，私有 PUDP 在访问端的 `rfrpc.toml` 配置。限制只作用于本地入口收到的请求。各端独立配置，改动后重启对应进程。
 
 ```toml
-# Per source address and port. These two values are the defaults.
+# Per UDP association. These two values are the defaults.
 [transport.udp]
 source_packets = 16
 source_bytes = 131072
@@ -898,7 +902,7 @@ rfrpc status -t http --health -j
 HTTP 和网关解密的 HTTPS 自动重建转发头。只有后端已启用 PROXY 协议解析时，才在客户端的 `[[services]]` 下添加 `proxy_protocol = "v2"`。省略时不会插入额外字节。需要启用隧道 TLS，修改后重启客户端。
 
 - TCP、Unix 流套接字、TCPMUX、HTTPS 的 SNI 透传和 TCP 端口的客户端 TLS 转明文支持 `"v1"` 或 `"v2"`。每条连接在首个业务字节前写入一次。SNI 透传时，PROXY 头位于 TLS ClientHello 之前。
-- 原生 UDP 只支持 `"v2"`，每个数据报都携带来源和目的地址。含头超过 65,507 字节时整包丢弃。网关绑定通配地址时目的 IP 为监听地址，想得到具体目的 IP 请配置明确的 `proxy_bind`。
+- 原生 UDP 只支持 `"v2"`，每个数据报都携带来源和目的地址。含头超过 65,507 字节时整包丢弃。目的地址为收到请求的本地 IP 和端口。v0.3.0 或无法获取数据包地址信息时，使用绑定的监听地址，可能是通配地址。
 - 私有 PTCP、PUDP 仅标记访问设备，不插入公开来源头。
 
 ## 带宽限制

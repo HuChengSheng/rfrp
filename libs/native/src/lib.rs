@@ -20,6 +20,7 @@ pub mod session;
 pub mod tls;
 pub mod token;
 pub mod tun;
+mod udp_socket;
 mod vnet;
 mod oidc;
 pub mod web_auth;

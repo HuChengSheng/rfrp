@@ -247,6 +247,8 @@ rfrps --mode frp verify --upstream -c frps.toml
 
 ### IPv6 与 UDP
 
+**网关有多个 IP 时**，如果访问端只接收来自指定地址的回复，请在 frp 模式下把 `proxyBindAddr` 设为该本地 IP。通配监听可能从另一个 IP 回复。使用官方 `frpc` 时，来自同一源 IP 和端口、发往同一网关端口上不同 IP 的请求，在 v1 和 v2 下都可能共用一条 UDP 关联。需要按目标 IP 分开时，参见[原生 UDP 端口映射](configuration_zh.md#udp-端口映射)。
+
 **多网卡的 IPv6 地址。** UDP 和 SUDP 能区分不同网卡上的同名链路本地地址。即使两端都使用 `fe80::a` 和源端口 `45678`，回包也会发给正确的来源。
 
 **大包超时。** 两端的 `udpPacketSize` 应能容纳应用报文。混用 v1 和 v2 时，请按两端都能接收的大小发送。超过任一段限制的包会被丢弃。
