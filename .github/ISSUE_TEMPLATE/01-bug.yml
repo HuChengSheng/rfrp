@@ -14,7 +14,7 @@ body:
     attributes:
       label: Version
       description: Include both endpoint versions if available.
-      placeholder: rfrpc 0.3.0 and rfrps 0.3.0
+      placeholder: rfrpc 0.3.1 and rfrps 0.3.1
     validations:
       required: true
   - type: input

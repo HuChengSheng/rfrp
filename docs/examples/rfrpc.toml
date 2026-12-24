@@ -1,4 +1,4 @@
-# Native TCP client for v0.3.0. Pair with the adjacent rfrps.toml.
+# Native TCP client for v0.3.1. Pair with the adjacent rfrps.toml.
 # Check with rfrpc verify -c rfrpc.toml, then run rfrpc -c rfrpc.toml.
 # Test with a local HTTP app on 127.0.0.1:8080 and curl http://127.0.0.1:6000/.
 schema_version = 1 # Configuration schema, independent of the rfrp release.

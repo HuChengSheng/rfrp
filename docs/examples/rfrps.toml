@@ -1,4 +1,4 @@
-# Native gateway for v0.3.0. Generate connection.key once in a
+# Native gateway for v0.3.1. Generate connection.key once in a
 # private directory and use the same key on the client. See configuration.md.
 # Check with rfrps verify -c rfrps.toml, then run rfrps -c rfrps.toml.
 # This pair is safe for a single-host test. Use dedicated copies for deployment.

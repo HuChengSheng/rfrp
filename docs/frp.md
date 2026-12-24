@@ -2,7 +2,7 @@
 
 [Overview](../README.md) · [简体中文](frp_zh.md) · [Mapping examples](frp-examples.md) · [Settings and operations](frp-settings.md) · [Feature compatibility](#frp-feature-compatibility) · [Native configuration](configuration.md)
 
-This guide pairs **rfrp v0.3.0** with **official frp v0.72.0**. Pass `--mode frp` to the Rust processes and use frp configuration files. Match authentication, transport and ports on both ends. The default frp control port is 7000. Native mode uses port 7443 and its own Connection Keys, automatic certificates and `[[services]]`.
+This guide pairs **rfrp v0.3.1** with **official frp v0.72.0**. Pass `--mode frp` to the Rust processes and use frp configuration files. Match authentication, transport and ports on both ends. The default frp control port is 7000. Native mode uses port 7443 and its own Connection Keys, automatic certificates and `[[services]]`.
 
 | Deployment | Gateway | Client |
 |---|---|---|

@@ -4,7 +4,7 @@
 
 在网关上编辑 **`rfrps.toml`**，在运行内网服务的主机上编辑 **`rfrpc.toml`**。第一次使用可直接[运行本机示例](#运行示例)。要连接官方 frp，请改用 [frp 兼容配置](frp_zh.md)。
 
-**先核对版本。** 本页适用于 v0.3.0。使用 [v0.2.0 发行包](https://github.com/HuChengSheng/rfrp/releases/tag/v0.2.0)时，请查阅 [v0.2.0 配置参考](https://github.com/HuChengSheng/rfrp/blob/v0.2.0/docs/configuration_zh.md)。原生模式请使用同一版本的网关和客户端。[升级与回退](usage_zh.md#升级与回退)前先备份配置。
+**先核对版本。** 本页适用于 v0.3.1。使用 [v0.2.0 发行包](https://github.com/HuChengSheng/rfrp/releases/tag/v0.2.0)时，请查阅 [v0.2.0 配置参考](https://github.com/HuChengSheng/rfrp/blob/v0.2.0/docs/configuration_zh.md)。原生模式请使用同一版本的网关和客户端。[升级与回退](usage_zh.md#升级与回退)前先备份配置。
 
 | 想做什么 | 去哪里配置 |
 |---|---|
@@ -21,11 +21,11 @@
 
 自动生成配置请看[快速开始](../README_zh.md#快速开始)。想同时试用 TCP 和 UDP，可运行[自带后端的本机演示](examples/README_zh.md#运行本机演示)。以下手动 TCP 示例只监听回环地址，假设每个终端都能通过 `PATH` 找到 `rfrps` 和 `rfrpc`。
 
-已有源码时，把 [rfrps.toml](examples/rfrps.toml) 和 [rfrpc.toml](examples/rfrpc.toml) 复制到新建的私有目录，然后进入该目录。使用 v0.3.0 发行包时，可直接在终端执行以下命令。
+已有源码时，把 [rfrps.toml](examples/rfrps.toml) 和 [rfrpc.toml](examples/rfrpc.toml) 复制到新建的私有目录，然后进入该目录。使用 v0.3.1 发行包时，可直接在终端执行以下命令。
 
 ```sh
 mkdir -m 700 rfrp-local && cd rfrp-local
-base=https://raw.githubusercontent.com/HuChengSheng/rfrp/v0.3.0/docs/examples
+base=https://raw.githubusercontent.com/HuChengSheng/rfrp/v0.3.1/docs/examples
 curl -fsSLO "$base/rfrps.toml"
 curl -fsSLO "$base/rfrpc.toml"
 ```
@@ -421,7 +421,7 @@ target = "127.0.0.1:5353"
 
 UDP 服务使用 `type = "udp"`。默认隧道仍使用 TCP 7443，改用 [QUIC](#quic) 时放通 UDP 7443。还要单独放通示例中的 UDP 6000。支持空包，单包最多 65,507 字节。每条映射最多 128 条关联，同一客户端的并发转发上限为 128。关联空闲 30 秒后过期。
 
-网关有多个 IP 时，v0.3.0 之后的版本会使用收到请求的本地单播 IP 回复。希望同时在多个地址上提供服务时，`proxy_bind` 可保留通配地址。同一访问端用相同的源 IP 和端口访问两个网关 IP 会建立两条关联，各占一个 `max_sources` 名额。
+网关有多个 IP 时，v0.3.1 会使用收到请求的本地单播 IP 回复。希望同时在多个地址上提供服务时，`proxy_bind` 可保留通配地址。同一访问端用相同的源 IP 和端口访问两个网关 IP 会建立两条关联，各占一个 `max_sources` 名额。
 
 如果 rfrps 提示无法获取 UDP 数据包地址信息，或仍在使用 v0.3.0，请为映射指定具体的 `proxy_bind`，为 PTCP 和 VNET 直连探测指定具体的 `listen` 地址和端口。这会缩小监听范围。在 Docker 中应使用容器内可用的 IP。如果地址转换将多个公网 IP 映射到同一容器 IP，网关只能看到这个容器 IP。
 
@@ -1077,7 +1077,7 @@ key_file = "visitor.key"
 | 文件 | 可用值 | 省略时 |
 |---|---|---|
 | `rfrps.toml` | 整数 `0`–`16`，限制每个客户端可预留的数量。 | 上限为 `4`。 |
-| `rfrpc.toml`，v0.3.0 | `"auto"` 或整数 `0`–`16`。 | 使用 `"auto"`，按需增减。全部服务复用时默认按需创建。 |
+| `rfrpc.toml`，v0.3.x | `"auto"` 或整数 `0`–`16`。 | 使用 `"auto"`，按需增减。全部服务复用时默认按需创建。 |
 | `rfrpc.toml`，v0.2.0 | 仅整数 `0`–`16`。 | 独立连接预留 `1` 条，复用时为 `0`。 |
 
 填 `0` 关闭预热。若客户端请求的数量超过网关上限，以上限为准。例如，网关保留默认值 `4` 时，可在 `rfrpc.toml` 中固定预留 2 条。
@@ -1087,13 +1087,13 @@ key_file = "visitor.key"
 pool_count = 2
 ```
 
-在网关运行 `rfrps pool -d` 查看上限、目标和空闲数。客户端运行 `rfrpc info -c rfrpc.toml -j`，查看请求数量 `pool_requested` 和实际目标 `pool_target`。v0.3.0 还显示预热模式 `pool_mode` 和正在建立的数量 `pool_connecting`。
+在网关运行 `rfrps pool -d` 查看上限、目标和空闲数。客户端运行 `rfrpc info -c rfrpc.toml -j`，查看请求数量 `pool_requested` 和实际目标 `pool_target`。v0.3.x 还显示预热模式 `pool_mode` 和正在建立的数量 `pool_connecting`。
 
 自动调整无需额外开关。要[在线修改](#重载)客户端设置，启动前请开启 `local_reload` 和 `dynamic_pool`。要在线修改网关上限，请让所有仍接收新请求的客户端开启 `dynamic_pool_limit`。
 
 ### 编解码容量
 
-启动时用 `--codec-capacity` 限制同时进行的压缩和解压任务总数。通常保持 `auto` 即可。此选项只用于 v0.3.0 的原生模式，v0.2.0 请省略。它是命令行参数，不能写入 TOML。
+启动时用 `--codec-capacity` 限制同时进行的压缩和解压任务总数。通常保持 `auto` 即可。此选项只用于 v0.3.x 的原生模式，v0.2.0 请省略。它是命令行参数，不能写入 TOML。
 
 | 值 | 用法 |
 |---|---|
@@ -1119,7 +1119,7 @@ multiplex = true
 
 网关默认允许复用。在 `rfrps.toml` 的 `[transport]` 下设为 `multiplex = false` 后，请关闭客户端的复用设置，否则该客户端会注册失败。
 
-**按服务设置（v0.3.0）**　`[[services]]` 中的 `multiplex` 优先于客户端默认值。下例让 SSH 使用复用，文件传输使用独立连接。使用 v0.2.0 时，只在 `[transport]` 中设置 `multiplex`。
+**按服务设置（v0.3.x）**　`[[services]]` 中的 `multiplex` 优先于客户端默认值。下例让 SSH 使用复用，文件传输使用独立连接。使用 v0.2.0 时，只在 `[transport]` 中设置 `multiplex`。
 
 ```toml
 [transport]
@@ -1327,7 +1327,7 @@ compression = "auto"
 
 **Unix 文件权限**　程序自动生成的配置权限为 `0600`。已有配置内含连接密钥，或通过 `auth.token_file` 引用密钥文件时，若对应文件可被组或其他用户写入，程序会警告并继续。运行账户仍需具备读取权限。
 
-| 权限示例 | v0.3.0 行为 |
+| 权限示例 | v0.3.x 行为 |
 |---|---|
 | `0600`、`0400` | 推荐用于私有凭据。 |
 | `0640`、`0440` | 正常启动，无警告。只授权给可信用户组。 |
@@ -1645,7 +1645,7 @@ scrape_configs:
 | `rfrp_native_mappings`、`rfrp_native_connections` | 按 `type` 查看映射数、活动连接或 UDP 来源关联数。 |
 | `rfrp_native_payload_bytes_total`、`rfrp_native_framed_bytes_total` | 分别查看业务字节数和包含帧开销的字节数。按 `direction` 选择 `to_client` 或 `from_client`。 |
 
-v0.3.0 在工作流关闭时更新累计字节。此后的版本在每次抓取时计入活动连接已转发的字节，活动数也会排除池中空闲的共享 HTTP 工作流。`to_client` 表示网关发往 rfrpc，`from_client` 表示 rfrpc 发往网关。帧字节包含 rfrp 帧头，不含底层传输开销。两项字节指标均不含 SSH 和点对点直连流量。
+v0.3.0 在工作流关闭时更新累计字节。v0.3.1 在每次抓取时计入活动连接已转发的字节，活动数也会排除池中空闲的共享 HTTP 工作流。`to_client` 表示网关发往 rfrpc，`from_client` 表示 rfrpc 发往网关。帧字节包含 rfrp 帧头，不含底层传输开销。两项字节指标均不含 SSH 和点对点直连流量。
 
 客户端重连后继续累计，网关重启后清零。需要按端口查看流量时，请打开[网关管理页面](usage_zh.md#查看运行状态)。
 

@@ -10,25 +10,25 @@ Install `rfrps` on the **gateway** and `rfrpc` on the **private host**. Allow th
 
 | Deployment | Start here |
 |---|---|
-| Linux, Windows, macOS, BSD or Android | [v0.3.0 archives](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.0) · [All releases](https://github.com/HuChengSheng/rfrp/releases) |
+| Linux, Windows, macOS, BSD or Android | [v0.3.1 archives](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.1) · [All releases](https://github.com/HuChengSheng/rfrp/releases) |
 | Debian 12 or Rocky Linux 9, x86_64 | [Signed APT and DNF repositories](#signed-linux-repositories) or [individual packages](#deb-and-rpm) |
 | Containers | [Docker Hub, GHCR and Compose](docker.md) |
 | Custom builds | [Build from source](#build-from-source) |
 
-Installation examples use **v0.3.0**. In native mode, [upgrade both ends together](#upgrade-and-rollback). Use [frp mode](frp.md) to connect to an official frp endpoint.
+Installation examples use **v0.3.1**. In native mode, [upgrade both ends together](#upgrade-and-rollback). Use [frp mode](frp.md) to connect to an official frp endpoint.
 
 ### Check the installed version
 
-Run the applicable command on each host. Both programs should report **0.3.0** first. The second number, **0.72.0**, identifies the supported frp protocol baseline.
+Run the applicable command on each host. Both programs should report **0.3.1** first. The second number, **0.72.0**, identifies the supported frp protocol baseline.
 
 ```text
 $ rfrps --version
-rfrps 0.3.0 (frp compatibility 0.72.0)
+rfrps 0.3.1 (frp compatibility 0.72.0)
 $ rfrpc --version
-rfrpc 0.3.0 (frp v0.72.0)
+rfrpc 0.3.1 (frp v0.72.0)
 ```
 
-After downloading an archive, follow the steps below to verify it against the [v0.3.0 SHA-256 checksums](https://github.com/HuChengSheng/rfrp/releases/download/v0.3.0/rfrp_sha256_checksums.txt).
+After downloading an archive, follow the steps below to verify it against the [v0.3.1 SHA-256 checksums](https://github.com/HuChengSheng/rfrp/releases/download/v0.3.1/rfrp_sha256_checksums.txt).
 
 ### Choose an archive
 
@@ -49,7 +49,7 @@ Linux builds use glibc and libgcc. ARMv5TE uses `arm` (soft float), ARMv7 uses `
 ```sh
 (
   set -eu
-  version=0.3.0
+  version=0.3.1
   platform=linux_amd64  # e.g. linux_arm64 or darwin_arm64
   base="https://github.com/HuChengSheng/rfrp/releases/download/v$version"
   dir="rfrp_${version}_$platform"
@@ -71,8 +71,8 @@ Linux builds use glibc and libgcc. ARMv5TE uses `arm` (soft float), ARMv7 uses `
 **Windows PowerShell.** In a new directory, select `windows_arm64` on Windows on ARM. After extraction use `.\rfrps.exe` or `.\rfrpc.exe`, or put the extracted directory on your user PATH.
 
 ```powershell
-$base = "https://github.com/HuChengSheng/rfrp/releases/download/v0.3.0"
-$dir = "rfrp_0.3.0_windows_amd64"
+$base = "https://github.com/HuChengSheng/rfrp/releases/download/v0.3.1"
+$dir = "rfrp_0.3.1_windows_amd64"
 Invoke-WebRequest "$base/$dir.zip" -OutFile "$dir.zip"
 Invoke-WebRequest "$base/rfrp_sha256_checksums.txt" -OutFile "checksums.txt"
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath "$dir.zip").Hash.ToLowerInvariant()
@@ -84,33 +84,33 @@ Set-Location -LiteralPath $dir
 
 ### DEB and RPM
 
-Choose a single package for each role. The following files are for **x86_64**. Check the [SHA-256 list](https://github.com/HuChengSheng/rfrp/releases/download/v0.3.0/rfrp_sha256_checksums.txt) before installing. To use repository signature checks and normal package upgrades, [configure the software source](#signed-linux-repositories).
+Choose a single package for each role. The following files are for **x86_64**. Check the [SHA-256 list](https://github.com/HuChengSheng/rfrp/releases/download/v0.3.1/rfrp_sha256_checksums.txt) before installing. To use repository signature checks and normal package upgrades, [configure the software source](#signed-linux-repositories).
 
 | Platform | Client | Gateway |
 |---|---|---|
-| Debian 12 | [rfrpc.deb](https://github.com/HuChengSheng/rfrp/releases/download/v0.3.0/rfrpc_0.3.0-1_amd64.deb) | [rfrps.deb](https://github.com/HuChengSheng/rfrp/releases/download/v0.3.0/rfrps_0.3.0-1_amd64.deb) |
-| Rocky Linux 9 | [rfrpc.rpm](https://github.com/HuChengSheng/rfrp/releases/download/v0.3.0/rfrpc-0.3.0-1.el9.x86_64.rpm) | [rfrps.rpm](https://github.com/HuChengSheng/rfrp/releases/download/v0.3.0/rfrps-0.3.0-1.el9.x86_64.rpm) |
+| Debian 12 | [rfrpc.deb](https://github.com/HuChengSheng/rfrp/releases/download/v0.3.1/rfrpc_0.3.1-1_amd64.deb) | [rfrps.deb](https://github.com/HuChengSheng/rfrp/releases/download/v0.3.1/rfrps_0.3.1-1_amd64.deb) |
+| Rocky Linux 9 | [rfrpc.rpm](https://github.com/HuChengSheng/rfrp/releases/download/v0.3.1/rfrpc-0.3.1-1.el9.x86_64.rpm) | [rfrps.rpm](https://github.com/HuChengSheng/rfrp/releases/download/v0.3.1/rfrps-0.3.1-1.el9.x86_64.rpm) |
 
 ```sh
 # Debian 12. Choose the role for this host.
-sudo apt install ./rfrpc_0.3.0-1_amd64.deb
-sudo apt install ./rfrps_0.3.0-1_amd64.deb
+sudo apt install ./rfrpc_0.3.1-1_amd64.deb
+sudo apt install ./rfrps_0.3.1-1_amd64.deb
 
 # Rocky Linux 9. Choose the role for this host.
-sudo dnf install ./rfrpc-0.3.0-1.el9.x86_64.rpm
-sudo dnf install ./rfrps-0.3.0-1.el9.x86_64.rpm
+sudo dnf install ./rfrpc-0.3.1-1.el9.x86_64.rpm
+sudo dnf install ./rfrps-0.3.1-1.el9.x86_64.rpm
 ```
 
 Install `rfrpc` and `rfrps` independently or on the same host. Installing a package leaves the service stopped and creates no credentials. Continue with [first startup](#first-startup).
 
 ### Build from source
 
-Use the `v0.3.0` tag and its `Cargo.lock` for the [matching examples](examples/README.md). Record `git rev-parse HEAD` to match the source revision on both hosts.
+Use the `v0.3.1` tag and its `Cargo.lock` for the [matching examples](examples/README.md). Record `git rev-parse HEAD` to match the source revision on both hosts.
 
 Install Git, Rust with Cargo (tested with 1.97.1), a C/C++ toolchain, CMake and Perl. Debian 12 packages include `build-essential cmake perl pkg-config`. A normal build uses the checked-in dashboard bundle.
 
 ```sh
-git clone --branch v0.3.0 --depth 1 https://github.com/HuChengSheng/rfrp.git
+git clone --branch v0.3.1 --depth 1 https://github.com/HuChengSheng/rfrp.git
 cd rfrp
 git rev-parse HEAD
 cargo build --locked --release --bin rfrps --bin rfrpc
@@ -137,8 +137,8 @@ Run the exported Linux programs on a matching Linux system. The [Docker deployme
 ### Docker
 
 ```sh
-docker pull huchengsheng/rfrps:0.3.0
-docker pull huchengsheng/rfrpc:0.3.0
+docker pull huchengsheng/rfrps:0.3.1
+docker pull huchengsheng/rfrpc:0.3.1
 ```
 
 Use the [single-host Compose demo](docker.md#single-host-demo) for a test HTTP backend and automatic key generation. Use [separate gateway and client deployments](docker.md#two-hosts) for two machines.
@@ -218,7 +218,7 @@ rfrps --workers auto -c rfrps.toml
 | Version | Default | Accepted values |
 |---|---|---|
 | v0.2.0 release | `1` | `1`–`64`, or `auto` to use the available CPU count up to 64. |
-| v0.3.0 | `auto` | Defaults to the available logical CPU count. A positive integer overrides it, up to twice that count. The program warns if it reduces the value or falls back to `1` when CPU detection fails. |
+| v0.3.x | `auto` | Defaults to the available logical CPU count. A positive integer overrides it, up to twice that count. The program warns if it reduces the value or falls back to `1` when CPU detection fails. |
 
 For native QUIC, keep `--workers auto` on both ends. On a gateway with multiple CPUs, `rfrps` uses one additional I/O thread to speed up uncompressed transfers for a single connected client. New transfers use the shared workers when compression is enabled or multiple clients are online. Set a numeric worker count to disable this automatic selection.
 
@@ -268,7 +268,7 @@ The saved configuration keeps `":0"` so the client can request a port again. Che
 
 ### Forward TCP and UDP together
 
-In v0.3.0, native TCP and UDP mappings can share a port number. This example forwards both protocols on gateway port 6000 to port 5000 on the private host. Allow both TCP and UDP on the gateway. See the [Docker port example](docker.md#udp-mappings) for containers.
+In v0.3.x, native TCP and UDP mappings can share a port number. This example forwards both protocols on gateway port 6000 to port 5000 on the private host. Allow both TCP and UDP on the gateway. See the [Docker port example](docker.md#udp-mappings) for containers.
 
 ```sh
 rfrpc -s 192.168.1.3 -m 6000:192.168.1.50:5000/tcp -m 6000:192.168.1.50:5000/udp
@@ -300,7 +300,7 @@ rfrps help get connections
 
 `rfrps conn` lists active connections. A short request may finish before you check. Use `rfrps ev` for recent registrations, removals and disconnects.
 
-In native mode, `rfrps status -j` reports `data.native_traffic` since gateway startup. v0.3.0 counts closed streams. Builds after v0.3.0 also include bytes already transferred on open connections. `sent_plain` counts application bytes sent to rfrpc and `received_plain` counts bytes received from rfrpc. If your script used to add live connection bytes to these totals, remove that step when upgrading to avoid double counting.
+In native mode, `rfrps status -j` reports `data.native_traffic` since gateway startup. v0.3.0 counts closed streams. v0.3.1 also includes bytes already transferred on open connections. `sent_plain` counts application bytes sent to rfrpc and `received_plain` counts bytes received from rfrpc. If your script used to add live connection bytes to these totals, remove that step when upgrading to avoid double counting.
 
 The gateway reports SSH separately in `data.ssh_traffic`. The monitoring page combines both application byte totals. Direct peer-to-peer traffic bypasses the gateway. For transfer rates, configure [Prometheus scraping](configuration.md#prometheus-metrics).
 
@@ -334,15 +334,15 @@ Run `rfrpc st`, then check `services[].work` for the affected service in `rfrpc 
 | Counter | Meaning and next step |
 |---|---|
 | `completed` | Normal completion. For HTTP, check the application's response code or access log to confirm success. |
-| `reset` | The visitor or backend reset the connection. Check both applications for early disconnects. v0.3.0 also shows a `RESET` column in `rfrpc st`. |
+| `reset` | The visitor or backend reset the connection. Check both applications for early disconnects. v0.3.x also shows a `RESET` column in `rfrpc st`. |
 | `policy_closed` | Access or service settings changed. Review recent reloads and port permissions. |
 | `failed` | Forwarding failed or timed out. If `backend_errors` also increased, check that the private host can reach `target`. |
 
-With logging enabled, match `flow_id` across the gateway and client logs. The `reset` counter requires v0.3.0 on both ends, including the access client and provider for PTCP. v0.2.0 omits this counter.
+With logging enabled, match `flow_id` across the gateway and client logs. The `reset` counter requires v0.3.0 or later on both ends, including the access client and provider for PTCP. v0.2.0 omits this counter.
 
 ### Check connection and compression settings
 
-Use `rfrps ts` to check TLS and [TCP multiplexing](configuration.md#tcp-multiplexing) for each client. In v0.3.0, `WORK=mixed` means the client uses both multiplexed and dedicated connections. Compare `multiplex` on each service in `rfrpc info -j` with live connections in `rfrps conn -j`.
+Use `rfrps ts` to check TLS and [TCP multiplexing](configuration.md#tcp-multiplexing) for each client. In v0.3.x, `WORK=mixed` means the client uses both multiplexed and dedicated connections. Compare `multiplex` on each service in `rfrpc info -j` with live connections in `rfrps conn -j`.
 
 For [native compression](configuration.md#compression), compare a client's mappings with its live connections. Replace `studio` with the client ID.
 
@@ -449,7 +449,7 @@ role=rfrps
 sudo useradd --system --user-group --home-dir "/var/lib/$role" --shell /usr/sbin/nologin "$role"
 sudo install -d -o "$role" -g "$role" -m 0700 "/var/lib/$role"
 sudo install -o "$role" -g "$role" -m 0600 "$role.toml" "/var/lib/$role/$role.toml"
-curl -fsSLo rfrp@.service https://raw.githubusercontent.com/HuChengSheng/rfrp/v0.3.0/docs/examples/rfrp@.service
+curl -fsSLo rfrp@.service https://raw.githubusercontent.com/HuChengSheng/rfrp/v0.3.1/docs/examples/rfrp@.service
 # Review the unit and adjust the binary path before installing.
 sudo install -m 0644 rfrp@.service /etc/systemd/system/rfrp@.service
 sudo -u "$role" "/usr/bin/$role" verify -c "/var/lib/$role/$role.toml"
@@ -507,7 +507,7 @@ Restore into a new directory first. Supply any external files and environment va
 
 ## Upgrade and rollback
 
-**Native mode.** v0.3.0 cannot connect to native v0.2.0 or v0.1.1 peers. Back up configurations, credentials and Store data, drain traffic, then upgrade the gateway, clients, visitors and embedded applications together.
+**Native mode.** v0.3.1 cannot connect to native v0.2.0 or v0.1.1 peers. Back up configurations, credentials and Store data, drain traffic, then upgrade the gateway, clients, visitors and embedded applications together.
 
 **Rolling back to v0.2.0.** Restore the configuration backup for that release if possible. If you keep newer settings, remove `multiplex` from each `[[services]]` entry, remove `transport.pool_count` if set to `"auto"`, and drop `--codec-capacity` from startup commands. To enable multiplexing, set `multiplex = true` under `[transport]` in the client file.
 

@@ -1,4 +1,4 @@
-# Use matching 0.3.0 images for both native peers.
+# Use matching 0.3.1 images for both native peers.
 # The client reaches this listener as gateway:7443 on the tunnel network.
 mode = "native"
 listen = "0.0.0.0:7443"

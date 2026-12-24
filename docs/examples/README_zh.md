@@ -2,14 +2,14 @@
 
 [中文首页](../../README_zh.md) · [English](README.md) · [从源码构建](../usage_zh.md#从源码构建) · [配置参考](../configuration_zh.md)
 
-下载适合当前平台的 [v0.3.0 发行压缩包](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.0)。v0.3.0 与 v0.2.0、v0.1.1 的原生协议不兼容，请[同步升级两端](../usage_zh.md#升级与回退)。[frp 兼容模式](../frp_zh.md)使用单独的配置。将密钥和运行数据放在本目录以外的私有工作目录。
+下载适合当前平台的 [v0.3.1 发行压缩包](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.1)。v0.3.1 与 v0.2.0、v0.1.1 的原生协议不兼容，请[同步升级两端](../usage_zh.md#升级与回退)。[frp 兼容模式](../frp_zh.md)使用单独的配置。将密钥和运行数据放在本目录以外的私有工作目录。
 
 ## 运行本机演示
 
 使用 Python 3.9 或更高版本，无需安装第三方包、准备后端服务或预先生成密钥。解压后进入包含 `rfrps` 和 `rfrpc` 的目录，获取同版本示例并运行演示。
 
 ```sh
-git clone --depth 1 --branch v0.3.0 https://github.com/HuChengSheng/rfrp.git rfrp-examples
+git clone --depth 1 --branch v0.3.1 https://github.com/HuChengSheng/rfrp.git rfrp-examples
 python3 rfrp-examples/docs/examples/dual/demo.py --bin-dir .
 ```
 
@@ -28,7 +28,7 @@ Windows 将 `python3` 换成 `py -3`。若[从源码构建](../usage_zh.md#从�
 
 将 `dual/gateway.toml` 和 `dual/client.toml` 复制到新建的私有目录。安装 OpenSSL，将两端程序加入 `PATH`。客户端需要目录写入权限才能保存映射。
 
-**核对连接方式。** 在 v0.3.0 中，`web` 使用独立连接，UDP 服务使用复用连接。运行 `rfrps ts`，确认显示 `WORK=mixed`。
+**核对连接方式。** 在 v0.3.1 中，`web` 使用独立连接，UDP 服务使用复用连接。运行 `rfrps ts`，确认显示 `WORK=mixed`。
 
 在该目录的类 Unix 终端执行以下命令。
 
@@ -71,4 +71,4 @@ rfrpc store ls -c client.toml -j
 | SSH 反向转发 | [网关](ssh/gateway.toml) · [路由](ssh/routes.toml) · [访问端](ssh/access.toml) | [OpenSSH 和公钥](../configuration_zh.md#ssh-反向转发) |
 | Docker Compose | [单机](docker/compose.yaml) · [网关](docker/compose.gateway.yaml) · [客户端](docker/compose.client.yaml) | [镜像与持久化](../docker_zh.md) |
 | 替换现有 frp 的一端 | [frps.toml](frp/frps.toml) · [frpc.toml](frp/frpc.toml) | [frp v0.72.0 与 TLS](../frp_zh.md#在一台机器上试通) · [更多映射示例](../frp-examples_zh.md) |
-| 在 Rust 中嵌入客户端或网关 | [客户端](https://github.com/HuChengSheng/rfrp/tree/v0.3.0/sdk/rust/client/examples) · [网关](https://github.com/HuChengSheng/rfrp/tree/v0.3.0/sdk/rust/server/examples) | [运行 v0.3.0 SDK 示例](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/client/README_zh.md) |
+| 在 Rust 中嵌入客户端或网关 | [客户端](https://github.com/HuChengSheng/rfrp/tree/v0.3.1/sdk/rust/client/examples) · [网关](https://github.com/HuChengSheng/rfrp/tree/v0.3.1/sdk/rust/server/examples) | [运行 v0.3.1 SDK 示例](https://github.com/HuChengSheng/rfrp/blob/v0.3.1/sdk/rust/client/README_zh.md) |

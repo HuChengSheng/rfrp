@@ -2,14 +2,14 @@
 
 [Overview](../../README.md) · [简体中文](README_zh.md) · [Build](../usage.md#build-from-source) · [Configuration](../configuration.md)
 
-Use the [v0.3.0 release archive](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.0) for your platform. Native v0.3.0 cannot connect to v0.2.0 or v0.1.1. [Upgrade both endpoints together](../usage.md#upgrade-and-rollback). [frp mode](../frp.md) has its own configuration. Keep generated keys and writable state in a private working directory outside this tree.
+Use the [v0.3.1 release archive](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.1) for your platform. Native v0.3.1 cannot connect to v0.2.0 or v0.1.1. [Upgrade both endpoints together](../usage.md#upgrade-and-rollback). [frp mode](../frp.md) has its own configuration. Keep generated keys and writable state in a private working directory outside this tree.
 
 ## Run a local demo
 
 Use Python 3.9 or newer. The demo needs no third-party packages, external servers or persistent credentials. From the directory containing the extracted `rfrps` and `rfrpc`, fetch the examples for your version and run the demo.
 
 ```sh
-git clone --depth 1 --branch v0.3.0 https://github.com/HuChengSheng/rfrp.git rfrp-examples
+git clone --depth 1 --branch v0.3.1 https://github.com/HuChengSheng/rfrp.git rfrp-examples
 python3 rfrp-examples/docs/examples/dual/demo.py --bin-dir .
 ```
 
@@ -28,7 +28,7 @@ The [script](dual/demo.py) uses IPv4 loopback only. It needs free TCP ports 7443
 
 Copy `dual/gateway.toml` and `dual/client.toml` into a new private directory. Install OpenSSL and put both programs on `PATH`. The client needs write access to the directory to save mappings.
 
-**Check the connection modes.** In v0.3.0, `web` uses dedicated connections and the UDP service uses multiplexing. Run `rfrps ts` and look for `WORK=mixed`.
+**Check the connection modes.** In v0.3.1, `web` uses dedicated connections and the UDP service uses multiplexing. Run `rfrps ts` and look for `WORK=mixed`.
 
 Run these commands in a Unix-like shell from that directory.
 
@@ -71,4 +71,4 @@ For a repeat run, inspect `revision` in the last command and adjust both revisio
 | SSH reverse forwarding | [Gateway](ssh/gateway.toml) · [Routes](ssh/routes.toml) · [Access](ssh/access.toml) | [OpenSSH and public keys](../configuration.md#ssh-reverse-forwarding) |
 | Docker Compose | [One host](docker/compose.yaml) · [Gateway](docker/compose.gateway.yaml) · [Client](docker/compose.client.yaml) | [Images and volumes](../docker.md) |
 | Replace one frp endpoint | [frps.toml](frp/frps.toml) · [frpc.toml](frp/frpc.toml) | [frp v0.72.0 and TLS](../frp.md#try-it-on-one-machine) · [More mappings](../frp-examples.md) |
-| Embed the client or gateway in Rust | [Client](https://github.com/HuChengSheng/rfrp/tree/v0.3.0/sdk/rust/client/examples) · [Server](https://github.com/HuChengSheng/rfrp/tree/v0.3.0/sdk/rust/server/examples) | [Run the v0.3.0 SDK examples](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/client/README.md) |
+| Embed the client or gateway in Rust | [Client](https://github.com/HuChengSheng/rfrp/tree/v0.3.1/sdk/rust/client/examples) · [Server](https://github.com/HuChengSheng/rfrp/tree/v0.3.1/sdk/rust/server/examples) | [Run the v0.3.1 SDK examples](https://github.com/HuChengSheng/rfrp/blob/v0.3.1/sdk/rust/client/README.md) |
