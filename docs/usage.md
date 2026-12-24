@@ -314,6 +314,10 @@ The console uses your browser language and falls back to English. Use the langua
 | Data freshness | The dashboard and monitoring views refresh every five seconds while visible. Refresh other pages manually. |
 | Available updates | Click the version to see stable releases in the same major series. Green means up to date, amber means an update is available and gray means the check was inconclusive. |
 
+The current version is the running `rfrps` binary. While the console is visible, it checks for a new release every 15 minutes and retries after 5 minutes on failure. To check GitHub immediately, open the version menu and click the refresh icon next to **Latest**. This check does not install updates.
+
+On v0.3.0 and v0.3.1, the gateway caches a successful check for 6 hours. Reload the console after that period to see new releases.
+
 On the private host, run `rfrpc info -j` or `rfrpc status` from the client directory. Use `-c FILE` when you have a custom path. Run `rfrpc help map` to see the shortcut options.
 
 Use `rfrpc st` to find the mapping name. The [manual example](examples/rfrpc.toml) uses `web`. The quick start generates `tcp-6000`. In the two commands below, replace `web` with your mapping name. The CLI accepts the global options before or after the status command.

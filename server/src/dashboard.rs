@@ -172,7 +172,8 @@ async fn handle(req: Request<Incoming>, state: &State, info: &Arc<Value>, auth: 
         return Ok(page);
     }
     if uri.path() == "/console/api/release" && uri.query().is_none() {
-        return Ok(releases::status().await);
+        let refresh = req.headers().get("x-rfrp-check-release").is_some_and(|v| v == "1");
+        return Ok(releases::status(refresh).await);
     }
     if matches!(uri.path(), "/" | "/ui" | "/ui/" | "/console") || uri.path().starts_with("/console/") {
         return Ok(console::handle(uri, state, info, auth.is_some(), viewer, history));

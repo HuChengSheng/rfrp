@@ -1,8 +1,7 @@
 //! Public GitHub release metadata only. Never forward a console request or credentials.
 use super::*;
 use serde::Deserialize;
-use std::time::Instant;
-use tokio::sync::Mutex;
+use tokio::{sync::Mutex, time::Instant};
 
 type Version = [u64; 3];
 
@@ -65,38 +64,107 @@ async fn fetch(current: Version) -> Result<Option<Version>> {
     Ok(None)
 }
 
-static CACHE: Mutex<Option<(Instant, Value)>> = Mutex::const_new(None);
+const AUTO: Duration = Duration::from_secs(15 * 60);
+const RETRY: Duration = Duration::from_secs(5 * 60);
 
-pub(super) async fn status() -> Reply {
-    let mut cache = CACHE.lock().await;
-    if let Some((until, result)) = cache.as_ref() {
-        if *until > Instant::now() {
-            return reply(StatusCode::OK, result.to_string().into());
+#[derive(Clone, Copy)]
+struct Check {
+    at: Instant,
+    latest: Option<Version>,
+}
+
+impl Check {
+    fn interval(self) -> Duration {
+        if self.latest.is_some() { AUTO } else { RETRY }
+    }
+
+    fn data(self, current: Option<Version>) -> Value {
+        let state = match (current, self.latest) {
+            (Some(a), Some(b)) if b > a => "update",
+            (Some(a), Some(b)) if a == b => "current",
+            _ => "unknown",
+        };
+        // A newly opened tab only waits out the remaining gateway cache lifetime.
+        json!({
+            "state": state,
+            "latest": self.latest.map(|[a,b,c]| format!("{a}.{b}.{c}")),
+            "check_in_ms": self.interval().saturating_sub(self.at.elapsed()).as_millis(),
+        })
+    }
+}
+
+static CACHE: Mutex<Option<Check>> = Mutex::const_new(None);
+
+async fn check(
+    cache: &Mutex<Option<Check>>,
+    refresh: bool,
+    lookup: impl std::future::Future<Output = Option<Version>>,
+) -> Check {
+    let requested = Instant::now();
+    let mut cache = cache.lock().await;
+    if let Some(entry) = *cache {
+        // Manual checks bypass the cache but share a lookup that finished while waiting.
+        if entry.at > requested || (!refresh && entry.at.elapsed() < entry.interval()) {
+            return entry;
         }
     }
+    let latest = timeout(Duration::from_secs(7), lookup).await.ok().flatten();
+    let entry = Check { at: Instant::now(), latest };
+    *cache = Some(entry);
+    entry
+}
+
+pub(super) async fn status(refresh: bool) -> Reply {
     let current = parse(env!("CARGO_PKG_VERSION"));
-    let latest = match current {
-        Some(v) => timeout(Duration::from_secs(7), fetch(v))
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .flatten(),
-        None => None,
-    };
-    let state = match (current, latest) {
-        (Some(a), Some(b)) if b > a => "update",
-        (Some(a), Some(b)) if a == b => "current",
-        _ => "unknown",
-    };
-    let data = json!({"state":state, "latest":latest.map(|[a,b,c]| format!("{a}.{b}.{c}"))});
-    let ttl = if latest.is_some() { 6 * 3600 } else { 900 };
-    *cache = Some((Instant::now() + Duration::from_secs(ttl), data.clone()));
+    let entry = check(&CACHE, refresh, async {
+        fetch(current?).await.ok().flatten()
+    }).await;
+    let data = entry.data(current);
     reply(StatusCode::OK, data.to_string().into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn manual_refresh_bypasses_the_cache_and_shares_the_result() {
+        let cache = Mutex::new(None);
+        let current = Some([0, 3, 0]);
+        let next = Some([0, 3, 1]);
+        let first = check(&cache, false, async { current }).await;
+        assert_eq!(first.data(current)["state"], "current");
+        tokio::time::advance(Duration::from_secs(60)).await;
+        let cached = check(&cache, false, async { panic!("too soon") }).await;
+        assert_eq!(cached.data(current)["check_in_ms"], 840_000);
+        let (updated, other) = tokio::join!(
+            biased;
+            check(&cache, true, async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                next
+            }),
+            check(&cache, true, async { panic!("duplicate lookup") }),
+        );
+        assert_eq!(updated.data(current)["state"], "update");
+        assert_eq!(other.data(current)["latest"], "0.3.1");
+        let cached = check(&cache, false, async { panic!("not cached") }).await;
+        assert_eq!(cached.latest, next);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn automatic_expiry_and_retry_do_not_report_stale_success() {
+        let cache = Mutex::new(None);
+        let current = Some([0, 3, 0]);
+        check(&cache, false, async { current }).await;
+        tokio::time::advance(AUTO).await;
+        let failed = check(&cache, false, std::future::pending()).await;
+        assert_eq!(failed.data(current)["state"], "unknown");
+        assert_eq!(failed.data(current)["check_in_ms"], 300_000);
+        tokio::time::advance(RETRY).await;
+        let updated = check(&cache, false, async { Some([0, 3, 1]) }).await;
+        assert_eq!(updated.data(current)["state"], "update");
+    }
+
     #[test]
     fn selects_published_stable_tags_by_numeric_series() {
         let mut rows: Vec<_> = [
