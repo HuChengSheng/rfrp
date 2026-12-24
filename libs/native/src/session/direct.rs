@@ -1,4 +1,4 @@
-//! A private TCP flow keeps its existing gateway lease. Only its data path
+//! A private link keeps its existing gateway lease. Only its data path
 //! may change, exactly once, before either side consumes application bytes.
 mod discovery;
 mod lan;
@@ -232,10 +232,16 @@ pub(super) async fn hold(provider: &mut Wire, visitor: &mut Wire) -> Result<()> 
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Ptcp,
+    Vnet,
+}
+
 pub(super) struct Link {
     pub(super) lan: bool,
     pub(super) compression: Compression,
-    stream: peer::Stream,
+    streams: peer::Streams,
     lease: Wire,
     _transport: peer::Transport,
 }
@@ -250,7 +256,8 @@ impl Link {
         tokio::select! {
             biased;
             _ = self.lease.read_u8() => bail!("private network lease ended"),
-            result = net.link(&mut self.stream, peer, self.compression, limit) => result,
+            result = net.link_with_udp(&mut self.streams.main, self.streams.udp.as_deref_mut(),
+                peer, self.compression, limit) => result,
         }
     }
 
@@ -274,7 +281,7 @@ impl Link {
         let stats = tokio::select! {
             biased;
             _ = self.lease.read_u8() => bail!("private direct lease ended"),
-            result = crate::codec::transfer(socket, &mut self.stream, self.compression, progress, limit) => result,
+            result = crate::codec::transfer(socket, &mut self.streams.main, self.compression, progress, limit) => result,
         };
         // Reuse the lease barrier for an explicit RESET so dropping the
         // direct endpoint does not discard it before the peer can read it.
@@ -305,10 +312,11 @@ pub(super) async fn negotiate(
     cfg: &ClientConfig,
     gateway: Option<SocketAddr>,
     first: Message,
+    kind: Kind,
     requested: Option<Compression>,
 ) -> Result<Choice> {
     let addr = gateway.context("missing authenticated gateway address")?;
-    timeout(DEADLINE, decide(wire, cfg, addr, first, requested))
+    timeout(DEADLINE, decide(wire, cfg, addr, first, kind, requested))
         .await
         .context("private path negotiation timeout")?
 }
@@ -321,7 +329,7 @@ async fn connect(
     certificate: Vec<u8>,
     provider: bool,
     lan: bool,
-) -> Result<Option<(peer::Stream, peer::Transport)>> {
+) -> Result<Option<(peer::Streams, peer::Transport)>> {
     let budget = if lan {
         Duration::from_millis(700)
     } else {
@@ -349,6 +357,7 @@ async fn decide(
     cfg: &ClientConfig,
     gateway: SocketAddr,
     first: Message,
+    kind: Kind,
     requested: Option<Compression>,
 ) -> Result<Choice> {
     // Only the visitor made an Access request. The provider receives that
@@ -373,7 +382,7 @@ async fn decide(
         let mut sockets = interfaces.sockets().await;
         let candidates = sockets.iter().flatten().map(|s| s.candidate).collect();
         let identity = (!sockets.is_empty())
-            .then(peer::Identity::new)
+            .then(|| peer::Identity::new(kind))
             .transpose()?;
         send(
             &mut wire,
@@ -442,7 +451,7 @@ async fn decide(
             .iter()
             .map(|s| s.as_ref().map(|(_, r)| *r))
             .collect();
-        let identity = peer::Identity::new()?;
+        let identity = peer::Identity::new(kind)?;
         send(
             &mut wire,
             &Message::DirectObserved {
@@ -501,15 +510,20 @@ async fn decide(
     }
     match result {
         Message::DirectCommit { compression } => {
-            let (stream, transport) = candidate.context("unconfirmed private direct path")?;
+            let (streams, transport) = candidate.context("unconfirmed private direct path")?;
             ensure!(
                 requested.is_none_or(|mode| mode == compression),
                 "direct compression mismatch"
             );
+            if kind == Kind::Vnet {
+                use crate::diagnostics::{Fields, Level};
+                let code = if streams.udp.is_some() { "vnet_split" } else { "vnet_single" };
+                cfg.logger.event(Level::Debug, "vnet_transport", Fields::code(code));
+            }
             Ok(Choice::Direct(Link {
                 lan: used_lan,
                 compression,
-                stream,
+                streams,
                 lease: wire,
                 _transport: transport,
             }))

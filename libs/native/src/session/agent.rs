@@ -339,7 +339,7 @@ impl Agent {
             self.streams = Some(Streams::Yamux(streams));
         }
         if let Some(settings) = cfg.vnet {
-            self.network = Some(crate::vnet::Network::open(settings,gateway).await?);
+            self.network = Some(crate::vnet::Network::open(settings, gateway, &cfg).await?);
         }
         let session = Arc::new(self);
         // A denied login must not occupy a local port, even while retrying.
@@ -881,7 +881,8 @@ impl Agent {
         let mut prefix = match (service.proxy_protocol, response) {
             (None, Message::Begin {}) => None,
             (None, probe @ (Message::DirectLanRequest {} | Message::DirectProbe { .. })) if service.direct && service.kind.supports_direct() => {
-                match direct::negotiate(wire, &self.config, self.gateway, probe, None).await? {
+                let kind = if matches!(backend, Backend::Vnet(..)) { direct::Kind::Vnet } else { direct::Kind::Ptcp };
+                match direct::negotiate(wire, &self.config, self.gateway, probe, kind, None).await? {
                     direct::Choice::Direct(link) => {
                         if let Some(counter) = work.as_mut() { counter.begin(); }
                         let limit = service.limiter.as_ref();

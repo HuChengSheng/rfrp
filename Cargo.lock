@@ -4907,6 +4907,8 @@ dependencies = [
  "blocking",
  "bytes",
  "encoding_rs",
+ "futures",
+ "futures-core",
  "getifaddrs",
  "ipnet",
  "libc",
