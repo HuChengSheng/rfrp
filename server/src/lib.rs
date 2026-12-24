@@ -325,7 +325,7 @@ fn verify_frp(cfg: Config) -> Result<()> {
 }
 
 #[cfg(feature = "standalone")]
-async fn command(input: Vec<String>) -> Result<()> {
+async fn command(input: Vec<String>, auto_quic: bool) -> Result<()> {
     if dash::handle(&input).await? { return Ok(()); }
     if rfrp_native::identity::handle("rfrps", &input)? { return Ok(()); }
     let (args, options) = rfrp_config::compat::ConfigOptions::from_cli(input.iter().cloned())?;
@@ -412,7 +412,7 @@ async fn command(input: Vec<String>) -> Result<()> {
                     .map_err(|err| rfrp_config::diagnostic::bind(&path, "metrics.listen", m.listen, err))?),
                 None => None,
             };
-            let prepared = rfrp_native::session::PreparedServer::new(cfg)?;
+            let prepared = rfrp_native::session::PreparedServer::new(cfg)?.with_auto_quic(auto_quic);
             info["codecCapacity"] = json!(rfrp_native::codec::active_capacity());
             let events = prepared.logger();
             let mut log = rfrp_config::logging::Log::default();
@@ -513,9 +513,10 @@ async fn command(input: Vec<String>) -> Result<()> {
 #[doc(hidden)]
 pub fn run_cli() -> Result<()> {
     let mut args = std::env::args().skip(1).collect();
-    let (runtime, capacity) = rfrp_config::runtime::standalone(&mut args)?;
+    let (runtime, capacity, auto) = rfrp_config::runtime::standalone_with_policy(&mut args)?;
     rfrp_native::codec::configure(&runtime, capacity)?;
-    let result = runtime.block_on(command(args));
+    let auto_quic = auto && runtime.metrics().num_workers() > 1;
+    let result = runtime.block_on(command(args, auto_quic));
     drop(runtime);
     rfrp_config::logging::drain();
     result

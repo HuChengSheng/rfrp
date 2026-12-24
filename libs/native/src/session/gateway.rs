@@ -1,3 +1,4 @@
+pub(super) mod lane;
 mod pool;
 mod pending;
 mod grants;
@@ -61,6 +62,7 @@ pub struct PreparedServer {
     registry: Registry,
     writer: Arc<Semaphore>,
     certificate: Option<crate::tls::Certificate>,
+    auto_quic: bool,
 }
 
 impl PreparedServer {
@@ -77,7 +79,14 @@ impl PreparedServer {
             config.transport.pool_limit(), ingress);
         let discovery=config.direct_ports.map(direct::Broker::new);
         let private=Arc::new(private::Directory::new(&config.private_services,discovery.as_ref()));
-        Ok(Self { config: Arc::new(config), registry, writer: Arc::new(Semaphore::new(1)), certificate,private,discovery })
+        Ok(Self { config: Arc::new(config), registry, writer: Arc::new(Semaphore::new(1)), certificate, private, discovery, auto_quic: false })
+    }
+
+    /// Opt in only for the standalone CLI with automatic worker selection.
+    #[doc(hidden)]
+    pub fn with_auto_quic(mut self, auto: bool) -> Self {
+        self.auto_quic = auto;
+        self
     }
 
     pub fn ssh_routes(&self) -> SshRoutes { SshRoutes::new(self) }
@@ -121,9 +130,18 @@ impl PreparedServer {
         let frontends = self.registry.ingress().bind(self.config.proxy_bind).await?;
         let port = listener.local_addr()?.port();
         let discovery = direct::Discovery::bind(listener.local_addr()?.ip(), self.discovery).await?;
+        let lane = if self.auto_quic && matches!(&listener, NativeListener::Quic(_)) {
+            Some(lane::Lane::start().await?)
+        } else { None };
         let acceptor = match listener {
             NativeListener::Tcp(tcp) => Acceptor::Tcp(tcp),
-            NativeListener::Quic(udp) => Acceptor::Quic(quic::endpoint(udp, &self.registry.channel())?),
+            NativeListener::Quic(udp) => {
+                let create = || quic::endpoint(udp, &self.registry.channel());
+                Acceptor::Quic(match &lane {
+                    Some(lane) => lane.setup(create)?,
+                    None => create()?,
+                })
+            }
         };
         let gateway = Arc::new(Gateway {
             allocation: allocation::Allocator::new(port, &self.config),
@@ -136,7 +154,7 @@ impl PreparedServer {
         });
         gateway.cfg.logger.info("gateway_started", Fields { port: Some(port), ..Fields::default() });
         let result = tokio::select! {
-            result = listen(&acceptor, gateway.clone()) => result,
+            result = listen(&acceptor, gateway.clone(), lane.as_ref()) => result,
             result = frontends.run() => result,
             result = direct::Discovery::serve(discovery.as_ref()) => result,
             signal = stop => signal.map_err(Into::into),
@@ -148,6 +166,9 @@ impl PreparedServer {
             endpoint.close(0u8.into(), b"gateway stopping");
             // Bound notification time even if a peer has disappeared.
             let _ = timeout(Duration::from_secs(1), endpoint.wait_idle()).await;
+        }
+        if let Some(lane) = lane {
+            lane.shutdown().await?;
         }
         result
     }
@@ -173,7 +194,7 @@ impl NativeListener {
             Protocol::Quic => {
                 let socket = tokio::net::UdpSocket::bind(config.listen).await?;
                 #[cfg(target_os = "linux")]
-                quic::tune_listener(&socket);
+                quic::tune_receive_queue(&socket);
                 Ok(Self::Quic(socket))
             }
         }
@@ -214,7 +235,7 @@ impl Acceptor {
     }
 }
 
-async fn listen(listener: &Acceptor, gateway: Arc<Gateway>) -> Result<()> {
+async fn listen(listener: &Acceptor, gateway: Arc<Gateway>, lane: Option<&lane::Lane>) -> Result<()> {
     let handshakes = Arc::new(Semaphore::new(128));
     let mut tasks = JoinSet::new();
     loop {
@@ -222,7 +243,12 @@ async fn listen(listener: &Acceptor, gateway: Arc<Gateway>) -> Result<()> {
             result = listener.accept() => {
                 let (socket, peer) = result?;
                 let Ok(slot) = handshakes.clone().try_acquire_owned() else { continue };
-                tasks.spawn(gateway.clone().handle(socket, peer, slot));
+                let task = gateway.clone().handle(socket, peer, slot);
+                if let Some(lane) = lane {
+                    lane.spawn(&mut tasks, task);
+                } else {
+                    tasks.spawn(task);
+                }
             }
             Some(result) = tasks.join_next(), if !tasks.is_empty() => {
                 match result {
@@ -377,6 +403,7 @@ impl Gateway {
                         .then(|| wire.binding(true)).transpose()?;
                     lease.activate(&grant, &self.events, key)?;
                 }
+                let _active = tunnel.as_ref().and_then(|_| lane::registered());
                 let mut bindings = Bindings::new(self.cfg.transport.udp);
                 for route in routes {
                     bindings.publish(&self, &run, route);
@@ -1021,7 +1048,10 @@ impl Pending {
         };
         let log = log.clone();
         let mut accounting = Accounting { events: (!probe).then_some(events), progress };
-        relays.spawn(async move {
+        let local = if !compressed && wire.quic().is_some() {
+            lane::single_session()
+        } else { None };
+        let relay = async move {
             let _permit = self.permit;
             let _guard = guard;
             let _load = load;
@@ -1105,7 +1135,12 @@ impl Pending {
                 }
             }
             Ok(())
-        });
+        };
+        if let Some(local) = local {
+            relays.spawn_on(relay, &local);
+        } else {
+            relays.spawn(relay);
+        }
     }
 }
 
