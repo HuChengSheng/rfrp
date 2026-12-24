@@ -9,16 +9,16 @@
 | 网关 | [huchengsheng/rfrps](https://hub.docker.com/r/huchengsheng/rfrps) | [ghcr.io/huchengsheng/rfrps](https://github.com/HuChengSheng/rfrp/pkgs/container/rfrps) |
 | 客户端 | [huchengsheng/rfrpc](https://hub.docker.com/r/huchengsheng/rfrpc) | [ghcr.io/huchengsheng/rfrpc](https://github.com/HuChengSheng/rfrp/pkgs/container/rfrpc) |
 
-Compose 示例默认将两端都固定为 `:0.3.0`，标签省略开头的 `v`。两个仓库都提供 Linux AMD64、ARM64、ARMv7 和 RISC-V 64 镜像。镜像入口已是对应程序，镜像名后直接写参数。
+Compose 示例默认将两端都固定为 `:0.3.1`，标签省略开头的 `v`。两个仓库都提供 Linux AMD64、ARM64、ARMv7 和 RISC-V 64 镜像。镜像入口已是对应程序，镜像名后直接写参数。
 
-**两端都使用已发布的 v0.3.0 镜像即可。** 镜像已支持 TCP 演示、原生 UDP、持久化映射、具名账户和客户端压缩策略。Compose 会自动拉取缺少的镜像，[本地构建](#本地构建镜像)是可选步骤。
+**两端都使用已发布的 v0.3.1 镜像即可。** 镜像已支持 TCP 演示、原生 UDP、持久化映射、具名账户和客户端压缩策略。Compose 会自动拉取缺少的镜像，[本地构建](#本地构建镜像)是可选步骤。
 
 从 v0.2.0 或 v0.1.1 升级时，原生协议无法跨版本互通，请[同步升级两端](#维护与排查)。
 
 ```sh
-docker run --rm huchengsheng/rfrps:0.3.0 --version
-docker run --rm huchengsheng/rfrpc:0.3.0 --version
-docker run --rm huchengsheng/rfrpc:0.3.0 help map
+docker run --rm huchengsheng/rfrps:0.3.1 --version
+docker run --rm huchengsheng/rfrpc:0.3.1 --version
+docker run --rm huchengsheng/rfrpc:0.3.1 help map
 ```
 
 ## 单机演示
@@ -34,7 +34,7 @@ docker run --rm huchengsheng/rfrpc:0.3.0 help map
 
 ```sh
 mkdir rfrp-demo && cd rfrp-demo
-base=https://raw.githubusercontent.com/HuChengSheng/rfrp/v0.3.0/docs/examples/docker
+base=https://raw.githubusercontent.com/HuChengSheng/rfrp/v0.3.1/docs/examples/docker
 curl -fsSLO "$base/compose.yaml"
 curl -fsSLO "$base/rfrps.toml"
 curl -fsSLO "$base/rfrpc.toml"
@@ -74,7 +74,7 @@ docker compose down
 
 ```sh
 umask 077
-base=https://raw.githubusercontent.com/HuChengSheng/rfrp/v0.3.0/docs/examples/docker
+base=https://raw.githubusercontent.com/HuChengSheng/rfrp/v0.3.1/docs/examples/docker
 curl -fsSLo compose.yaml "$base/compose.gateway.yaml"
 curl -fsSLO "$base/rfrps.toml"
 python3 -c "import secrets; open('connection.key', 'x').write(secrets.token_urlsafe(32))"
@@ -88,7 +88,7 @@ docker compose ps
 docker compose exec gateway rfrps status
 ```
 
-上述 Python 命令生成 32 字节随机数，编码为 43 个字符的无填充 URL 安全 Base64 密钥。`openssl rand -base64 32` 生成的带填充密钥适用于 `0.3.0`，会被 `0.1.1` 拒绝。请将原始密钥保存在受保护的位置。
+上述 Python 命令生成 32 字节随机数，编码为 43 个字符的无填充 URL 安全 Base64 密钥。`openssl rand -base64 32` 生成的带填充密钥适用于 `0.3.1`，会被 `0.1.1` 拒绝。请将原始密钥保存在受保护的位置。
 
 容器只挂载 `gateway/`。修改下载的 TOML 文件后，按原属主和权限重新安装到该目录，再重建网关。若要直接对外提供应用，先配置业务认证和加密、限制访问来源，再把宿主机 6000 端口绑定到选定的接口。
 
@@ -98,7 +98,7 @@ docker compose exec gateway rfrps status
 
 ```sh
 umask 077
-base=https://raw.githubusercontent.com/HuChengSheng/rfrp/v0.3.0/docs/examples/docker
+base=https://raw.githubusercontent.com/HuChengSheng/rfrp/v0.3.1/docs/examples/docker
 curl -fsSLo compose.yaml "$base/compose.client.yaml"
 curl -fsSLO "$base/rfrpc.toml"
 ```
@@ -150,19 +150,19 @@ services:
 docker run -d --name rfrps --restart unless-stopped \
   --mount type=bind,src="$PWD/gateway",dst=/etc/rfrp,readonly \
   -p 7443:7443/tcp -p 127.0.0.1:6000:6000/tcp \
-  huchengsheng/rfrps:0.3.0 -c /etc/rfrp/rfrps.toml
+  huchengsheng/rfrps:0.3.1 -c /etc/rfrp/rfrps.toml
 
 # Private host. The client needs no published port.
 docker run -d --name rfrpc --restart unless-stopped \
   --mount type=bind,src="$PWD/client",dst=/etc/rfrp \
-  huchengsheng/rfrpc:0.3.0 -c /etc/rfrp/rfrpc.toml
+  huchengsheng/rfrpc:0.3.1 -c /etc/rfrp/rfrpc.toml
 ```
 
 希望自动初始化网关时，使用**新的可写命名卷**。手动配置的网关若已占用相同端口，请先停止它。自动配置的端口授权范围比示例更宽，只发布需要的端口。等首次启动完成后，在私有终端查看初始化文件，妥善保存凭据，领取后移除临时副本。
 
 ```sh
 docker run -d --name rfrps-auto -v rfrps-state:/etc/rfrp \
-  -p 7443:7443/tcp -p 127.0.0.1:6000:6000/tcp huchengsheng/rfrps:0.3.0
+  -p 7443:7443/tcp -p 127.0.0.1:6000:6000/tcp huchengsheng/rfrps:0.3.1
 docker exec rfrps-auto cat /etc/rfrp/.rfrps-bootstrap
 ```
 
@@ -235,7 +235,7 @@ curl -fsS http://127.0.0.1:6001/
 
 ## UDP 映射
 
-使用原生 UDP 时，两端请使用 `0.3.0`。在网关 Compose 的 `ports` 列表中加入以下条目，保留控制端口。根据实际访问范围调整宿主机 IP。
+使用原生 UDP 时，两端请使用 `0.3.1`。在网关 Compose 的 `ports` 列表中加入以下条目，保留控制端口。根据实际访问范围调整宿主机 IP。
 
 ```yaml
 # Only local callers can reach the forwarded UDP port.
@@ -256,7 +256,7 @@ docker compose run --rm --no-deps --entrypoint stat gateway -c '%u:%g %a %n' /et
 docker compose run --rm --no-deps gateway verify -c /etc/rfrp/rfrps.toml
 ```
 
-建议使用服务用户拥有的 `0600` 文件。也可以使用 `0640` 文件和 `0750` 目录，并确保服务用户属于对应的可信用户组。已发布的 `0.1.1` 会拒绝同组或其他用户可写的连接密钥文件。`0.3.0` 对不安全的密钥权限给出警告，不自动修改挂载。系统仍需允许进程读取文件和进入目录。首次初始化需要目录可写。详见[连接密钥权限](configuration_zh.md#连接密钥与-tls)。
+建议使用服务用户拥有的 `0600` 文件。也可以使用 `0640` 文件和 `0750` 目录，并确保服务用户属于对应的可信用户组。已发布的 `0.1.1` 会拒绝同组或其他用户可写的连接密钥文件。`0.3.1` 对不安全的密钥权限给出警告，不自动修改挂载。系统仍需允许进程读取文件和进入目录。首次初始化需要目录可写。详见[连接密钥权限](configuration_zh.md#连接密钥与-tls)。
 
 ## 本地构建镜像
 
@@ -295,7 +295,7 @@ docker compose exec client rfrpc -c /etc/rfrp/rfrpc.toml st -n web
 
 ## 维护与排查
 
-使用[具名隧道账户](configuration_zh.md#隧道账户)时，两端请使用 `0.3.0`。每个账户的密钥仅保存到对应客户端和网关。在分机示例中，将 `office.token` 放在各自 TOML 文件旁，分别用下列配置替换原有 `[auth]` 表。网关端口发布和客户端映射保持不变。
+使用[具名隧道账户](configuration_zh.md#隧道账户)时，两端请使用 `0.3.1`。每个账户的密钥仅保存到对应客户端和网关。在分机示例中，将 `office.token` 放在各自 TOML 文件旁，分别用下列配置替换原有 `[auth]` 表。网关端口发布和客户端映射保持不变。
 
 ```toml
 # Gateway /etc/rfrp/rfrps.toml
@@ -318,7 +318,7 @@ docker compose exec gateway rfrps client -u office
 ```
 
 - **管理页。** 自动生成的管理页只监听容器内 `127.0.0.1:7500`，仅映射端口无法访问。需要浏览器管理时，在网关容器内监听 `0.0.0.0:7500`，配置[账号与 HTTPS](configuration_zh.md#管理页面与凭据)，挂载匹配的证书和私钥，在网关端口列表加入 `"127.0.0.1:7500:7500/tcp"`。通过宿主机本地绑定或 SSH 隧道访问与证书匹配的域名。
-- **原生模式升级。** 从 v0.2.0 或 v0.1.1 升级时，先备份配置和数据，停止全部原生客户端。将两端镜像标签都更新至 `0.3.0`，再依次启动网关和客户端。
-- **压缩。** 更新镜像前请检查[配置变更](usage_zh.md#升级与回退)。`0.3.0` 只在客户端 `/etc/rfrp/rfrpc.toml` 设置[压缩策略](configuration_zh.md#压缩)，省略时默认为 `auto`。使用单机示例时，执行 `docker compose exec gateway rfrps client --comp` 可查看各映射的策略。
+- **原生模式升级。** 从 v0.2.0 或 v0.1.1 升级时，先备份配置和数据，停止全部原生客户端。将两端镜像标签都更新至 `0.3.1`，再依次启动网关和客户端。
+- **压缩。** 更新镜像前请检查[配置变更](usage_zh.md#升级与回退)。`0.3.1` 只在客户端 `/etc/rfrp/rfrpc.toml` 设置[压缩策略](configuration_zh.md#压缩)，省略时默认为 `auto`。使用单机示例时，执行 `docker compose exec gateway rfrps client --comp` 可查看各映射的策略。
 - **升级。** 保存配置、密钥和旧镜像版本。调整两端镜像标签，先在网关、再在内网主机运行 `docker compose pull` 和 `docker compose up -d`。检查 `rfrps proxies` 和实际请求。如需回退，恢复原标签及对应配置，保留命名卷。
 - **启动异常。** 先看 `docker compose logs --tail 50`。权限报错检查挂载目录属主、文件权限和容器 UID。只读挂载需要预先准备配置，也会阻止自动写入设备续签证书。连接异常时依次检查客户端到网关的 7443、网关授权、Docker 端口发布和客户端到 `target` 的可达性。

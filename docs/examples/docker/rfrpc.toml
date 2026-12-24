@@ -1,4 +1,4 @@
-# Use matching 0.3.0 images for both native peers.
+# Use matching 0.3.1 images for both native peers.
 mode = "native"
 # Use the gateway service name inside Compose. For two hosts, use its real DNS name or IP.
 server = "gateway:7443"

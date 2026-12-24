@@ -296,4 +296,4 @@ HTTP 见[转发头](frp-examples_zh.md#http-路由)。后端 TCP 服务支持 PR
 
 ## 嵌入式 SDK
 
-使用 `rfrp-client` 的 `Client::start_frp` 或 `rfrp-server` 的 `Gateway::load_frp` 读取兼容配置。网关加载后还要运行 `gateway.serve_network()` 才会接受连接。参见[客户端示例](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/client/README_zh.md#运行-frp-兼容示例)和[网关示例](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/server/README_zh.md#运行-frp-兼容示例)。两者都要求 TLS 和非空 Token 或 OIDC，客户端还要验证网关证书。请使用不含 Web 与监控监听的配置副本。嵌入客户端不启用 Store 和 VirtualNet，嵌入网关不启用 SSH 入口。需要这些功能时使用独立进程。
+使用 `rfrp-client` 的 `Client::start_frp` 或 `rfrp-server` 的 `Gateway::load_frp` 读取兼容配置。网关加载后还要运行 `gateway.serve_network()` 才会接受连接。参见[客户端示例](https://github.com/HuChengSheng/rfrp/blob/v0.3.1/sdk/rust/client/README_zh.md#运行-frp-兼容示例)和[网关示例](https://github.com/HuChengSheng/rfrp/blob/v0.3.1/sdk/rust/server/README_zh.md#运行-frp-兼容示例)。两者都要求 TLS 和非空 Token 或 OIDC，客户端还要验证网关证书。请使用不含 Web 与监控监听的配置副本。嵌入客户端不启用 Store 和 VirtualNet，嵌入网关不启用 SSH 入口。需要这些功能时使用独立进程。

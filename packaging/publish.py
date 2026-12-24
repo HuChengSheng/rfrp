@@ -51,6 +51,19 @@ def image_notes(owner, v):
 
 
 def highlights(v):
+    if v == "0.3.1":
+        return """## What's new · 主要改进
+
+- **Native QUIC** improves single-client uploads with automatic worker selection. In [paired Docker tests](https://github.com/HuChengSheng/rfrp/pull/9), single-stream uploads rose from 347 to 725 MiB/s with compression off. Two simultaneous sessions saw 3.5% lower aggregate download throughput.
+- **VNET** separates UDP from other traffic on direct links when both clients support it. Upgrade both clients to use the faster path.
+- **Multi-IP gateways** now send UDP replies from the address that received the request where packet information is available.
+- **Traffic totals** in the gateway CLI, dashboard and Prometheus include open connections. If your scripts add live bytes to these totals, remove that step to avoid double counting.
+
+原生 QUIC 优化了自动线程模式下的单客户端上传。[Docker 配对测试](https://github.com/HuChengSheng/rfrp/pull/9)中，关闭压缩时单流上传从 347 提升到 725 MiB/s，双会话并发下载总吞吐下降 3.5%。VNET 直连会将 UDP 与其他流量分开转发，请升级两端客户端以启用该优化。多 IP 网关在系统支持获取数据包目的地址时，使用收到请求的 IP 回复 UDP。网关 CLI、仪表盘和 Prometheus 的累计流量已包含活动连接，请移除脚本中重复累加实时流量的步骤。
+
+**Upgrade** · [English](https://github.com/HuChengSheng/rfrp/blob/v0.3.1/docs/usage.md#upgrade-and-rollback) · [中文](https://github.com/HuChengSheng/rfrp/blob/v0.3.1/docs/usage_zh.md#升级与回退)
+
+"""
     if v != "0.3.0":
         return ""
     return """## What's new · 主要改进

@@ -1,6 +1,6 @@
 //! Run an rfrp gateway on the host application's Tokio runtime.
 //!
-//! See the [v0.3.0 gateway guide](https://github.com/HuChengSheng/rfrp/tree/v0.3.0/sdk/rust/server)
+//! See the [v0.3.1 gateway guide](https://github.com/HuChengSheng/rfrp/tree/v0.3.1/sdk/rust/server)
 //! for a runnable example and a loopback configuration.
 //!
 //! Use [`NativeGateway::load`] with a native configuration and the dashboard disabled. TLS 1.3 is the default.

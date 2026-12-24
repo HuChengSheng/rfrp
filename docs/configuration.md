@@ -4,7 +4,7 @@
 
 Edit **`rfrps.toml`** on the gateway and **`rfrpc.toml`** on the host running your application. New to rfrp? [Run the local example](#run-the-sample-pair). To connect to an official frp endpoint, use the [frp configuration guide](frp.md).
 
-**Check your version first.** This page covers v0.3.0. If you installed the [v0.2.0 release](https://github.com/HuChengSheng/rfrp/releases/tag/v0.2.0), use the [v0.2.0 configuration reference](https://github.com/HuChengSheng/rfrp/blob/v0.2.0/docs/configuration.md). Use matching gateway and client versions in native mode. Back up your configuration before [upgrading or rolling back](usage.md#upgrade-and-rollback).
+**Check your version first.** This page covers v0.3.1. If you installed the [v0.2.0 release](https://github.com/HuChengSheng/rfrp/releases/tag/v0.2.0), use the [v0.2.0 configuration reference](https://github.com/HuChengSheng/rfrp/blob/v0.2.0/docs/configuration.md). Use matching gateway and client versions in native mode. Back up your configuration before [upgrading or rolling back](usage.md#upgrade-and-rollback).
 
 | Goal | Settings |
 |---|---|
@@ -21,11 +21,11 @@ Edit **`rfrps.toml`** on the gateway and **`rfrpc.toml`** on the host running yo
 
 For automatic setup see [Quick start](../README.md#quick-start). To try TCP and UDP together, run the [self-contained local demo](examples/README.md#run-a-local-demo). The manual TCP example below binds to loopback. It assumes `rfrps` and `rfrpc` are on your `PATH` in each terminal.
 
-If you built from source, copy [rfrps.toml](examples/rfrps.toml) and [rfrpc.toml](examples/rfrpc.toml) into a new private directory and change into it. If you installed v0.3.0, run these commands to get the matching examples.
+If you built from source, copy [rfrps.toml](examples/rfrps.toml) and [rfrpc.toml](examples/rfrpc.toml) into a new private directory and change into it. If you installed v0.3.1, run these commands to get the matching examples.
 
 ```sh
 mkdir -m 700 rfrp-local && cd rfrp-local
-base=https://raw.githubusercontent.com/HuChengSheng/rfrp/v0.3.0/docs/examples
+base=https://raw.githubusercontent.com/HuChengSheng/rfrp/v0.3.1/docs/examples
 curl -fsSLO "$base/rfrps.toml"
 curl -fsSLO "$base/rfrpc.toml"
 ```
@@ -421,7 +421,7 @@ Run `rfrpc st` after reconnecting to check the assigned port. Choose a fixed por
 
 Set `type = "udp"` for a UDP service. Keep TCP 7443 open for the default tunnel or UDP 7443 for [QUIC](#quic). Also allow UDP 6000 for the example below. Packets may be empty or carry up to 65,507 bytes. Each mapping supports up to 128 associations, subject to the client's 128 concurrent transfers. An association expires after 30 seconds of inactivity.
 
-On gateways with multiple IPs, builds after v0.3.0 use the local unicast IP that received a UDP request to send the reply. Keep the wildcard `proxy_bind` to accept traffic on all addresses of the selected family. A caller using the same source IP and port to reach two gateway IPs uses two associations, each counting toward `max_sources`.
+On gateways with multiple IPs, v0.3.1 uses the local unicast IP that received a UDP request to send the reply. Keep the wildcard `proxy_bind` to accept traffic on all addresses of the selected family. A caller using the same source IP and port to reach two gateway IPs uses two associations, each counting toward `max_sources`.
 
 If rfrps warns that UDP packet information is unavailable, or you run v0.3.0, set `proxy_bind` to one local IP for mappings and `listen` to a specific address and port for PTCP and VNET discovery. This limits which addresses accept traffic. In Docker, use addresses available inside the container. If address translation maps several public IPs to one container IP, the gateway sees only that container IP.
 
@@ -1077,7 +1077,7 @@ Set these fields under `[transport]`. For example, to set `transport.protocol`, 
 | File | Accepted values | If omitted |
 |---|---|---|
 | `rfrps.toml` | Integer `0`–`16`, the maximum per client. | Limit of `4`. |
-| `rfrpc.toml`, v0.3.0 | `"auto"` or an integer from `0` to `16`. | `"auto"` adjusts the number of spares as needed. Fully multiplexed services open streams on demand. |
+| `rfrpc.toml`, v0.3.x | `"auto"` or an integer from `0` to `16`. | `"auto"` adjusts the number of spares as needed. Fully multiplexed services open streams on demand. |
 | `rfrpc.toml`, v0.2.0 | Integer `0`–`16` only. | `1` for dedicated connections, `0` for multiplexing. |
 
 Set `0` to disable prewarming. The gateway's limit takes precedence. For example, with the default gateway limit of `4`, add this to `rfrpc.toml` to keep two spares.
@@ -1087,13 +1087,13 @@ Set `0` to disable prewarming. The gateway's limit takes precedence. For example
 pool_count = 2
 ```
 
-Run `rfrps pool -d` on the gateway to see the limit, target and idle count. On the client, run `rfrpc info -c rfrpc.toml -j` to compare `pool_requested` with `pool_target`. v0.3.0 also shows `pool_mode` and the number of spares being opened in `pool_connecting`.
+Run `rfrps pool -d` on the gateway to see the limit, target and idle count. On the client, run `rfrpc info -c rfrpc.toml -j` to compare `pool_requested` with `pool_target`. v0.3.x also shows `pool_mode` and the number of spares being opened in `pool_connecting`.
 
 Automatic sizing needs no extra switches. To [reload](#reload) the client setting, enable `local_reload` and `dynamic_pool` at startup. To change the gateway limit online, enable `dynamic_pool_limit` on every client still accepting new requests.
 
 ### Codec capacity
 
-Use `--codec-capacity` at startup to limit how many compression and decompression jobs can run at once. Leave it on `auto` for most deployments. This command-line flag applies to native mode in v0.3.0. Omit it on v0.2.0 and keep it out of TOML files.
+Use `--codec-capacity` at startup to limit how many compression and decompression jobs can run at once. Leave it on `auto` for most deployments. This command-line flag applies to native mode in v0.3.x. Omit it on v0.2.0 and keep it out of TOML files.
 
 | Value | Effect |
 |---|---|
@@ -1119,7 +1119,7 @@ multiplex = true
 
 Gateways allow multiplexing by default. If you set `multiplex = false` under `[transport]` in `rfrps.toml`, disable multiplexing on the client as well or registration will fail.
 
-**Per-service settings (v0.3.0).** A `multiplex` value in `[[services]]` overrides the client default. This example multiplexes SSH and uses dedicated connections for files. On v0.2.0, set `multiplex` only under `[transport]`.
+**Per-service settings (v0.3.x).** A `multiplex` value in `[[services]]` overrides the client default. This example multiplexes SSH and uses dedicated connections for files. On v0.2.0, set `multiplex` only under `[transport]`.
 
 ```toml
 [transport]
@@ -1327,7 +1327,7 @@ Custom keys require at least 16 characters and at most 512 bytes. Avoid all digi
 
 **Unix permissions**  The programs create private files (`0600`). When reading an existing configuration containing the key or a referenced `auth.token_file`, they warn about shared write access and continue. The service user still needs permission to read the file.
 
-| Example modes | v0.3.0 |
+| Example modes | v0.3.x |
 |---|---|
 | `0600`, `0400` | Recommended for private credentials. |
 | `0640`, `0440` | Accepted silently. Grant access only to a trusted group. |
@@ -1645,7 +1645,7 @@ With Docker Compose, run a trusted collector with `network_mode: "service:gatewa
 | `rfrp_native_mappings`, `rfrp_native_connections` | Mappings and active connections or UDP associations grouped by `type`. |
 | `rfrp_native_payload_bytes_total`, `rfrp_native_framed_bytes_total` | Application bytes and bytes including framing overhead, respectively. Filter by `direction` using `to_client` or `from_client`. |
 
-In builds after v0.3.0, each scrape includes bytes already forwarded on open connections and excludes idle shared HTTP streams from the active count. In v0.3.0, the byte counters advance when a work stream closes. `to_client` means the gateway sent data to rfrpc. `from_client` means rfrpc sent data to the gateway. Frame totals include rfrp headers and exclude the underlying transport overhead. Neither byte counter includes SSH or direct peer-to-peer traffic.
+In v0.3.1, each scrape includes bytes already forwarded on open connections and excludes idle shared HTTP streams from the active count. In v0.3.0, the byte counters advance when a work stream closes. `to_client` means the gateway sent data to rfrpc. `from_client` means rfrpc sent data to the gateway. Frame totals include rfrp headers and exclude the underlying transport overhead. Neither byte counter includes SSH or direct peer-to-peer traffic.
 
 Counters reset when the gateway restarts. Reconnecting a client preserves the totals. For traffic by port, open the [gateway dashboard](usage.md#check-a-running-service).
 

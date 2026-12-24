@@ -1,4 +1,4 @@
-# For frps v0.72.0 or rfrps v0.3.0. Run beside frp.token and the TLS files.
+# For frps v0.72.0 or rfrps v0.3.1. Run beside frp.token and the TLS files.
 # Rust gateway: rfrps --mode frp -c frps.toml
 bindAddr = "127.0.0.1"
 bindPort = 7000

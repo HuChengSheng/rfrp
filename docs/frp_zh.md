@@ -2,7 +2,7 @@
 
 [中文首页](../README_zh.md) · [English](frp.md) · [映射示例](frp-examples_zh.md) · [配置与运维](frp-settings_zh.md) · [功能兼容对照表](#frp-功能兼容对照表) · [原生配置参考](configuration_zh.md)
 
-本指南使用 **rfrp v0.3.0** 对接 **官方 frp v0.72.0**。只给 Rust 程序加 `--mode frp`，沿用 frp 配置文件，并保持两端的认证、传输和端口设置一致。frp 默认控制端口为 7000。原生模式默认使用 7443，以及独立的 Connection Key、自动证书和 `[[services]]` 配置。
+本指南使用 **rfrp v0.3.1** 对接 **官方 frp v0.72.0**。只给 Rust 程序加 `--mode frp`，沿用 frp 配置文件，并保持两端的认证、传输和端口设置一致。frp 默认控制端口为 7000。原生模式默认使用 7443，以及独立的 Connection Key、自动证书和 `[[services]]` 配置。
 
 | 计划 | 网关命令 | 客户端命令 |
 |---|---|---|

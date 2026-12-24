@@ -4,7 +4,7 @@
 
 **rfrp 是一款使用 Rust 编写、兼容 frp 的高性能反向代理与内网穿透工具。**
 
-[下载 v0.3.0](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.0) · [升级指南](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage_zh.md#升级与回退) · [运行本机演示](https://github.com/HuChengSheng/rfrp/blob/main/docs/examples/README_zh.md#运行本机演示)
+[下载 v0.3.1](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.1) · [升级指南](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage_zh.md#升级与回退) · [运行本机演示](https://github.com/HuChengSheng/rfrp/blob/main/docs/examples/README_zh.md#运行本机演示)
 
 在可达的网关上运行 `rfrps`，在内网主机上运行 `rfrpc`。客户端主动建立反向隧道，内网主机无需公网 IP 或路由器端口转发规则。你可以转发 TCP 和 UDP、按域名分流 HTTP 和 HTTPS，也可以只允许指定客户端访问私有服务。例如，把网关的 TCP 端口 `6000` 映射到笔记本上的 `127.0.0.1:8080`，让同事通过网关访问开发中的 Web 应用。
 
@@ -20,9 +20,9 @@
 
 使用 **rfrp v0.3.0 原生模式**和 **frp v0.72.1** 的 Linux amd64 正式发布包。双方启用 TLS，逐项匹配复用设置。在同一台 Docker 主机上交替测试三轮，百分比为每轮相对变化的中位数。[测试方法、完整对比与程序哈希](https://github.com/HuChengSheng/rfrp/blob/main/docs/performance_zh.md) · [逐轮数据（CSV）](https://github.com/HuChengSheng/rfrp/blob/main/docs/benchmark.csv)
 
-## v0.3.0 主要改进
+## v0.3.1 主要改进
 
-同一客户端可以为不同服务[单独选择复用或独立连接](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration_zh.md#tcp-多路复用)。HTTP 请求可复用空闲上游连接，网关仍按每次请求匹配路由。客户端会根据负载自动调整预热连接数量。[查看发布说明](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.0)
+原生 QUIC 优化了单客户端的上传速度，VNET 直连将 UDP 流量与其他流量分开转发。多 IP 网关修复了 UDP 回包源地址错误，网关流量统计现在会计入活动连接。[查看发布说明](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.1)
 
 ## 仪表盘
 
@@ -52,14 +52,14 @@
 
 | 部署方式 | 使用入口 |
 |---|---|
-| 下载可执行文件 | [v0.3.0 压缩包](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.0) · [选择平台和 CPU 架构、校验 SHA-256](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage_zh.md#选择压缩包) |
+| 下载可执行文件 | [v0.3.1 压缩包](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.1) · [选择平台和 CPU 架构、校验 SHA-256](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage_zh.md#选择压缩包) |
 | Linux 软件包 | [DEB 与 RPM](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage_zh.md#deb-与-rpm) · [APT 与 DNF 签名软件源](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage_zh.md#签名软件源) |
 | Docker | [网关镜像](https://hub.docker.com/r/huchengsheng/rfrps) · [客户端镜像](https://hub.docker.com/r/huchengsheng/rfrpc) · [Compose 单机体验与分机部署](https://github.com/HuChengSheng/rfrp/blob/main/docs/docker_zh.md) |
 | 从源码编译 | [Cargo、Make 与 Docker 构建](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage_zh.md#从源码构建) |
 
 ## 快速开始
 
-**原生模式请两端都使用 v0.3.0。** v0.2.0 和 v0.1.1 的原生协议与 v0.3.0 不兼容，已有部署请[同时升级网关和全部客户端](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage_zh.md#升级与回退)。想先试用原生 UDP、具名授权和 Store 在线增删映射，可运行[本机 TCP 与 UDP 演示](https://github.com/HuChengSheng/rfrp/blob/main/docs/examples/README_zh.md#运行本机演示)。
+**原生模式请两端都使用 v0.3.1。** v0.2.0 和 v0.1.1 的原生协议与 v0.3.1 不兼容，已有部署请[同时升级网关和全部客户端](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage_zh.md#升级与回退)。想先试用原生 UDP、具名授权和 Store 在线增删映射，可运行[本机 TCP 与 UDP 演示](https://github.com/HuChengSheng/rfrp/blob/main/docs/examples/README_zh.md#运行本机演示)。
 
 在网关上安装 `rfrps`，在内网主机上安装 `rfrpc`，并分别加入 `PATH`。在两端各选一个仅自己可读写的空目录。想先在一台电脑上试用，可以运行[自带 HTTP 服务的 Docker Compose 示例](https://github.com/HuChengSheng/rfrp/blob/main/docs/docker_zh.md#单机演示)。
 
@@ -118,7 +118,7 @@ rfrps conn -p 6000 -j
 | 停机维护 | [排空客户端](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage_zh.md#排空与停止客户端) · [备份与恢复](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage_zh.md#linux-离线备份) · [版本回退](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage_zh.md#升级与回退) |
 | 接入现有 frp 部署，使用 UDP、HTTP、STCP 和 XTCP | [frp 兼容模式](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp_zh.md) · [混合部署配置示例](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp-examples_zh.md) |
 | 对照吞吐、延迟、CPU 和内存 | [性能说明](https://github.com/HuChengSheng/rfrp/blob/main/docs/performance_zh.md) · [CSV 数据](https://github.com/HuChengSheng/rfrp/blob/main/docs/benchmark.csv) |
-| 在 Rust 应用中嵌入客户端或网关 | [客户端 SDK 与示例](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/client/README_zh.md) · [服务端 SDK 与示例](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/server/README_zh.md) · [rfrp-client 0.3.0](https://crates.io/crates/rfrp-client/0.3.0) · [rfrp-server 0.3.0](https://crates.io/crates/rfrp-server/0.3.0) |
+| 在 Rust 应用中嵌入客户端或网关 | [客户端 SDK 与示例](https://github.com/HuChengSheng/rfrp/blob/v0.3.1/sdk/rust/client/README_zh.md) · [服务端 SDK 与示例](https://github.com/HuChengSheng/rfrp/blob/v0.3.1/sdk/rust/server/README_zh.md) · [rfrp-client 0.3.1](https://crates.io/crates/rfrp-client/0.3.1) · [rfrp-server 0.3.1](https://crates.io/crates/rfrp-server/0.3.1) |
 
 ## 参与贡献
 

@@ -1,6 +1,6 @@
 //! Embed an rfrp client using the host application's Tokio runtime.
 //!
-//! See the [v0.3.0 client guide](https://github.com/HuChengSheng/rfrp/tree/v0.3.0/sdk/rust/client)
+//! See the [v0.3.1 client guide](https://github.com/HuChengSheng/rfrp/tree/v0.3.1/sdk/rust/client)
 //! for a runnable example and a loopback configuration.
 //!
 //! Use [`NativeClient::start`] with an existing native configuration. TLS 1.3 is the default.

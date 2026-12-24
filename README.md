@@ -4,7 +4,7 @@ English · [简体中文](https://github.com/HuChengSheng/rfrp/blob/main/README_
 
 **rfrp — A high-performance, frp-compatible reverse proxy written in Rust.**
 
-[Download v0.3.0](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.0) · [Upgrade guide](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#upgrade-and-rollback) · [Run the local demo](https://github.com/HuChengSheng/rfrp/blob/main/docs/examples/README.md#run-a-local-demo)
+[Download v0.3.1](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.1) · [Upgrade guide](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#upgrade-and-rollback) · [Run the local demo](https://github.com/HuChengSheng/rfrp/blob/main/docs/examples/README.md#run-a-local-demo)
 
 Run `rfrps` on a reachable gateway and `rfrpc` on the private host. The client opens an outbound tunnel, so the private host needs no public IP or inbound router rule. Forward TCP or UDP, route HTTP and HTTPS by hostname, or give selected clients access to private services. For example, you can share a web app running on your laptop at `127.0.0.1:8080` through port `6000` on the gateway.
 
@@ -20,9 +20,9 @@ Already running [frp](https://github.com/fatedier/frp)? Use `--mode frp` to conn
 
 We tested the Linux amd64 releases of **rfrp v0.3.0 in native mode** and **frp v0.72.1** on one Docker host. Both used TLS and matching multiplexing settings. Percentages are median changes across three alternating pairs of runs. [Method, full comparison and binary hashes](https://github.com/HuChengSheng/rfrp/blob/main/docs/performance.md) · [Per-round data (CSV)](https://github.com/HuChengSheng/rfrp/blob/main/docs/benchmark.csv)
 
-## What's new in v0.3.0
+## What's new in v0.3.1
 
-[Choose multiplexed or dedicated connections per service](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#tcp-multiplexing) on the same client. HTTP requests can reuse idle upstream connections while the gateway checks each request's route. The client adjusts spare connections as demand changes. [Read the release notes](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.0)
+Native QUIC speeds up single-client uploads. Direct VNET links carry UDP separately from other traffic. Gateways with multiple IPs now reply from the IP that received each UDP request, and gateway traffic totals include active connections. [Read the release notes](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.1)
 
 ## Dashboard
 
@@ -52,14 +52,14 @@ The screenshots use sample data in compatibility mode, including five online cli
 
 | Deployment | Resources |
 |---|---|
-| Prebuilt binaries | [v0.3.0 archives](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.0) · [Choose an OS and CPU architecture and verify SHA-256](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#choose-an-archive) |
+| Prebuilt binaries | [v0.3.1 archives](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.1) · [Choose an OS and CPU architecture and verify SHA-256](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#choose-an-archive) |
 | Linux packages | [DEB and RPM](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#deb-and-rpm) · [Signed APT and DNF repositories](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#signed-linux-repositories) |
 | Docker | [Gateway image](https://hub.docker.com/r/huchengsheng/rfrps) · [Client image](https://hub.docker.com/r/huchengsheng/rfrpc) · [Compose demo and two-host deployment](https://github.com/HuChengSheng/rfrp/blob/main/docs/docker.md) |
 | Build from source | [Cargo, Make and Docker builds](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#build-from-source) |
 
 ## Quick start
 
-**Use v0.3.0 on both ends in native mode.** Native v0.2.0 and v0.1.1 peers cannot connect to v0.3.0. [Upgrade the gateway and all native clients together](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#upgrade-and-rollback). Try the [local TCP and UDP demo](https://github.com/HuChengSheng/rfrp/blob/main/docs/examples/README.md#run-a-local-demo) to see named accounts and live Store updates.
+**Use v0.3.1 on both ends in native mode.** Native v0.2.0 and v0.1.1 peers cannot connect to v0.3.1. [Upgrade the gateway and all native clients together](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#upgrade-and-rollback). Try the [local TCP and UDP demo](https://github.com/HuChengSheng/rfrp/blob/main/docs/examples/README.md#run-a-local-demo) to see named accounts and live Store updates.
 
 Install `rfrps` on the gateway and `rfrpc` on the private host. Put each program on its host's `PATH` and start in an empty directory accessible only to you. To try it on one machine, use the [Docker Compose demo with a sample HTTP server](https://github.com/HuChengSheng/rfrp/blob/main/docs/docker.md#single-host-demo).
 
@@ -118,7 +118,7 @@ Native clients use [automatic Zstandard compression](https://github.com/HuChengS
 | Prepare for maintenance | [Drain a client](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#drain-and-stop-a-client) · [Backup and restore](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#offline-backup-on-linux) · [Rollback](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#upgrade-and-rollback) |
 | Keep an existing frp endpoint or use UDP, HTTP, STCP and XTCP | [frp compatibility](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp.md) · [Configuration examples for mixed deployments](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp-examples.md) |
 | Compare throughput, latency, CPU time and memory | [Benchmarks](https://github.com/HuChengSheng/rfrp/blob/main/docs/performance.md) · [CSV](https://github.com/HuChengSheng/rfrp/blob/main/docs/benchmark.csv) |
-| Embed either endpoint in Rust | [Client SDK and examples](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/client/README.md) · [Server SDK and examples](https://github.com/HuChengSheng/rfrp/blob/v0.3.0/sdk/rust/server/README.md) · [rfrp-client 0.3.0](https://crates.io/crates/rfrp-client/0.3.0) · [rfrp-server 0.3.0](https://crates.io/crates/rfrp-server/0.3.0) |
+| Embed either endpoint in Rust | [Client SDK and examples](https://github.com/HuChengSheng/rfrp/blob/v0.3.1/sdk/rust/client/README.md) · [Server SDK and examples](https://github.com/HuChengSheng/rfrp/blob/v0.3.1/sdk/rust/server/README.md) · [rfrp-client 0.3.1](https://crates.io/crates/rfrp-client/0.3.1) · [rfrp-server 0.3.1](https://crates.io/crates/rfrp-server/0.3.1) |
 
 ## Contributing
 
