@@ -60,10 +60,10 @@ fn server_config(channel: &GatewayChannel) -> Result<quinn::ServerConfig> {
     Ok(config)
 }
 
-// One receive queue serves every connection on this listener. Leave
-// externally supplied sockets and per-dial client sockets untouched.
+// Allow bursts in both directions on sockets we bind ourselves. The kernel
+// still sets the upper bound. Leave externally supplied sockets untouched.
 #[cfg(target_os = "linux")]
-pub(super) fn tune_listener(socket: &tokio::net::UdpSocket) {
+pub(super) fn tune_receive_queue(socket: &impl std::os::fd::AsFd) {
     let socket = socket2::SockRef::from(socket);
     let _ = grow_receive_queue(|| socket.recv_buffer_size(), |n| socket.set_recv_buffer_size(n));
 }
@@ -108,7 +108,7 @@ pub(super) fn endpoint(
         Default::default(),
         Some(server_config(channel)?),
         socket.into_std()?,
-        Arc::new(quinn::TokioRuntime),
+        Arc::new(super::gateway::lane::GatewayRuntime),
     )?)
 }
 
@@ -148,6 +148,24 @@ pub(super) async fn accept(
     Ok((Box::new(control), id))
 }
 
+#[cfg(not(target_os = "linux"))]
+fn client_endpoint(local: SocketAddr) -> io::Result<Endpoint> {
+    Endpoint::client(local)
+}
+
+#[cfg(target_os = "linux")]
+fn client_endpoint(local: SocketAddr) -> io::Result<Endpoint> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let socket = Socket::new(Domain::for_address(local), Type::DGRAM, Some(Protocol::UDP))?;
+    // Match Quinn's best-effort dual-stack client binding.
+    if local.is_ipv6() {
+        let _ = socket.set_only_v6(false);
+    }
+    socket.bind(&local.into())?;
+    tune_receive_queue(&socket);
+    Endpoint::new(Default::default(), None, socket.into(), Arc::new(quinn::TokioRuntime))
+}
+
 pub(super) async fn connect(channel: &AgentChannel, cfg: &ClientConfig) -> Result<(Wire, SocketAddr)> {
     let (mut tls, name) = channel.tls_config()?;
     let alpn = protocol(&tls.alpn_protocols)?;
@@ -167,7 +185,7 @@ pub(super) async fn connect(channel: &AgentChannel, cfg: &ClientConfig) -> Resul
                 } else {
                     SocketAddr::from(([0; 8], 0))
                 });
-            let endpoint = Endpoint::client(local).context(Failure::new("quic_bind",
+            let endpoint = client_endpoint(local).context(Failure::new("quic_bind",
                 "Cannot bind the local QUIC socket. Check transport.source_ip and UDP availability"))?;
             let conn = endpoint.connect_with(client, addr, name)?.await?;
             Ok::<_, anyhow::Error>((endpoint, conn))

@@ -220,7 +220,9 @@ rfrps --workers auto -c rfrps.toml
 | v0.2.0 release | `1` | `1`–`64`, or `auto` to use the available CPU count up to 64. |
 | v0.3.0 | `auto` | Defaults to the available logical CPU count. A positive integer overrides it, up to twice that count. The program warns if it reduces the value or falls back to `1` when CPU detection fails. |
 
-For a single native QUIC configuration with at least one published service and compression disabled on all services and visitors, keep `auto`. Set a number if you need a fixed worker count. Restart the client after reloading compression settings to reapply automatic selection.
+For native QUIC, keep `--workers auto` on both ends. On a gateway with multiple CPUs, `rfrps` uses one additional I/O thread to speed up uncompressed transfers for a single connected client. New transfers use the shared workers when compression is enabled or multiple clients are online. Set a numeric worker count to disable this automatic selection.
+
+For `rfrpc`, automatic selection also depends on using one configuration with at least one published service and compression disabled on all services and visitors. Restart the client after changing compression settings to reapply automatic selection.
 
 To limit concurrent compression and decompression jobs, see [`--codec-capacity`](configuration.md#codec-capacity).
 
