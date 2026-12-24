@@ -1,133 +1,151 @@
 # rfrp
 
-English · [简体中文](https://github.com/HuChengSheng/rfrp/blob/main/README_zh.md) · [Install](https://github.com/HuChengSheng/rfrp/blob/main/README.md#installation) · [Quick start](https://github.com/HuChengSheng/rfrp/blob/main/README.md#quick-start) · [Examples](https://github.com/HuChengSheng/rfrp/blob/main/docs/examples/README.md) · [Docker](https://github.com/HuChengSheng/rfrp/blob/main/docs/docker.md) · [Configuration](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md)
+English · [简体中文](https://github.com/HuChengSheng/rfrp/blob/main/README_zh.md) · [Quick start](https://github.com/HuChengSheng/rfrp/blob/main/README.md#quick-start) · [Install](https://github.com/HuChengSheng/rfrp/blob/main/README.md#installation) · [Examples](https://github.com/HuChengSheng/rfrp/blob/main/docs/examples/README.md) · [Docker](https://github.com/HuChengSheng/rfrp/blob/main/docs/docker.md) · [Configuration](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md) · [frp mode](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp.md) · [Wiki](https://github.com/HuChengSheng/rfrp/wiki)
 
 **rfrp — A high-performance, frp-compatible reverse proxy written in Rust.**
 
-[Download v0.3.1](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.1) · [Upgrade guide](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#upgrade-and-rollback) · [Run the local demo](https://github.com/HuChengSheng/rfrp/blob/main/docs/examples/README.md#run-a-local-demo)
+Run `rfrps` on a publicly reachable gateway and `rfrpc` beside your application. The client opens an outbound tunnel for TCP, UDP, HTTP or HTTPS traffic. The private host needs no public IP or inbound router rule.
 
-Run `rfrps` on a reachable gateway and `rfrpc` on the private host. The client opens an outbound tunnel, so the private host needs no public IP or inbound router rule. Forward TCP or UDP, route HTTP and HTTPS by hostname, or give selected clients access to private services. For example, you can share a web app running on your laptop at `127.0.0.1:8080` through port `6000` on the gateway.
+[Download v0.3.1](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.1) · [Local demo script](https://github.com/HuChengSheng/rfrp/blob/main/docs/examples/README.md#run-a-local-demo) · [Upgrade guide](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#upgrade-and-rollback)
 
-When you follow the [quick start](https://github.com/HuChengSheng/rfrp/blob/main/README.md#quick-start), rfrp runs in native mode, sets up TLS 1.3, generates a connection key, and saves the configuration on each host. Use the CLI or the built-in dashboard to find a client's port mappings and inspect the active connections for each mapping.
+## Highlights
 
-Already running [frp](https://github.com/fatedier/frp)? Use `--mode frp` to connect **rfrpc to frps** or **frpc to rfrps**. The compatibility baseline is **frp v0.72.0**. [Replace one endpoint](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp.md), [review the migration checklist](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp.md#before-you-switch) or [look up a tested feature](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp.md#frp-feature-compatibility).
-
-## Performance compared with frp
-
-**519.7% more HTTP requests per second** on short connections with tunnel multiplexing off and **184.9% more with it on**. At a fixed TCP download rate of 1 Gbit/s, the gateway and client together used **49.6% less CPU**.
-
-![Paired bars comparing rfrp and frp. Eight concurrent TCP downloads delivered 41.4% higher throughput. TCP short connections saw 56.9% lower P99 time to first byte. Tunnel traffic per MiB of logs fell by 47.1%.](https://raw.githubusercontent.com/HuChengSheng/rfrp/main/docs/assets/performance.svg)
-
-We tested the Linux amd64 releases of **rfrp v0.3.0 in native mode** and **frp v0.72.1** on one Docker host. Both used TLS and matching multiplexing settings. Percentages are median changes across three alternating pairs of runs. [Method, full comparison and binary hashes](https://github.com/HuChengSheng/rfrp/blob/main/docs/performance.md) · [Per-round data (CSV)](https://github.com/HuChengSheng/rfrp/blob/main/docs/benchmark.csv)
-
-## What's new in v0.3.1
-
-Native QUIC speeds up single-client uploads. Direct VNET links carry UDP separately from other traffic. Gateways with multiple IPs now reply from the IP that received each UDP request, and gateway traffic totals include active connections. [Read the release notes](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.1)
-
-## Dashboard
-
-Open [127.0.0.1:7500](http://127.0.0.1:7500/) in a browser on the gateway. Select a client to see its port mappings, then select a mapping to inspect its active connections. The dashboard and monitoring views refresh every five seconds. Other views refresh on demand. [Port traffic and release checks](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#check-a-running-service) are available in the console.
-
-The screenshots use sample data in compatibility mode, including five online clients, 50 mappings and 186 active connections. Select a mapping type in the chart to filter the list.
-
-![Gateway dashboard showing TCP, HTTPS, HTTP, UDP, STCP and XTCP mappings, a 15-minute connection history, online clients and recent events.](https://raw.githubusercontent.com/HuChengSheng/rfrp/main/docs/assets/dashboard.png)
-
-<details>
-<summary>See active connections, protocols, public ports and traffic</summary>
-
-![Active connections showing peer addresses, ports, protocols, clients, bytes transferred in each direction, and when each connection opened.](https://raw.githubusercontent.com/HuChengSheng/rfrp/main/docs/assets/connections.png)
-
-</details>
-
-<details>
-<summary>Check traffic after connections close</summary>
-
-**Port traffic** includes completed connections since the gateway started. In this example UDP port 5353 has no active connections and still shows 26.1 MiB of traffic.
-
-![Gateway traffic by port, protocol, active and completed connections, uploads and downloads](https://raw.githubusercontent.com/HuChengSheng/rfrp/main/docs/assets/traffic.png)
-
-</details>
-
-## Installation
-
-| Deployment | Resources |
-|---|---|
-| Prebuilt binaries | [v0.3.1 archives](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.1) · [Choose an OS and CPU architecture and verify SHA-256](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#choose-an-archive) |
-| Linux packages | [DEB and RPM](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#deb-and-rpm) · [Signed APT and DNF repositories](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#signed-linux-repositories) |
-| Docker | [Gateway image](https://hub.docker.com/r/huchengsheng/rfrps) · [Client image](https://hub.docker.com/r/huchengsheng/rfrpc) · [Compose demo and two-host deployment](https://github.com/HuChengSheng/rfrp/blob/main/docs/docker.md) |
-| Build from source | [Cargo, Make and Docker builds](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#build-from-source) |
+- **Two-command setup**: Native mode enables TLS 1.3, automatic certificates, and automatic Zstandard compression out of the box, saving config files on first run.
+- **frp compatibility** — Use `--mode frp` for `rfrpc` with official `frps` or official `frpc` with `rfrps`. See the [migration checklist](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp.md#before-you-switch) for differences from [frp v0.72.0](https://github.com/fatedier/frp/releases/tag/v0.72.0).
+- **Performance** — In the [v0.3.0 benchmarks](https://github.com/HuChengSheng/rfrp/blob/main/docs/performance.md), rfrp served **519.7% more HTTP requests/s** on short connections with multiplexing off and used **49.6% less combined CPU** at a fixed TCP download rate of 1 Gbit/s.
+- **Full-featured**: TCP/UDP port forwarding, HTTP/HTTPS host routing, private services (PTCP/PUDP), virtual networking (VNET), OpenSSH `ssh -R` forwarding, and a built-in web dashboard.
 
 ## Quick start
 
-**Use v0.3.1 on both ends in native mode.** Native v0.2.0 and v0.1.1 peers cannot connect to v0.3.1. [Upgrade the gateway and all native clients together](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#upgrade-and-rollback). Try the [local TCP and UDP demo](https://github.com/HuChengSheng/rfrp/blob/main/docs/examples/README.md#run-a-local-demo) to see named accounts and live Store updates.
+Suppose your public server is `203.0.113.10` (with TCP `7443` open for the tunnel and `6000` for your service) and you want to expose a local app running on `127.0.0.1:8080`:
 
-Install `rfrps` on the gateway and `rfrpc` on the private host. Put each program on its host's `PATH` and start in an empty directory accessible only to you. To try it on one machine, use the [Docker Compose demo with a sample HTTP server](https://github.com/HuChengSheng/rfrp/blob/main/docs/docker.md#single-host-demo).
-
-### 1. Start the gateway
-
-Run this command on a machine the client can reach on TCP port 7443.
+### 1. Start the server (gateway)
 
 ```sh
 rfrps
 ```
 
-On the first run, `rfrps` creates `rfrps.toml`. Send the **Connection Key** to the client over a trusted channel. Keep the dashboard password on the gateway. If you run `rfrps` in Docker or in a non-interactive session, retrieve both credentials from the private `.rfrps-bootstrap` file.
+On first run, `rfrps` creates `rfrps.toml` and prints a **Connection Key** for clients plus a dashboard password (in Docker or non-interactive runs, read them from `.rfrps-bootstrap`). Use a private working directory. Remove the temporary file after securely collecting the credentials.
 
-### 2. Publish a local service
+### 2. Start the client on the private machine
 
-By default, the gateway listens for connections to mapped ports on **all IPv4 interfaces**. Anyone who can reach port 6000 on the gateway can connect to the service. The Connection Key authenticates the tunnel client. Before publishing the service, configure access controls for your app and [restrict the mapping](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#gateway) as needed.
-
-On the machine running your app, replace `192.168.1.3` with the gateway's address and run the following command. Enter the Connection Key when prompted. The terminal hides your input.
+Replace `203.0.113.10` with your server address and paste the **Connection Key** when prompted (input is hidden):
 
 ```sh
-rfrpc -s 192.168.1.3 -m 6000:8080
+rfrpc -s 203.0.113.10 -m 6000:8080
 ```
 
-After the first successful registration, `rfrpc` saves its configuration in `rfrpc.toml`. To reconnect later, run `rfrps` and `rfrpc` from their original working directories.
+Once connected, `rfrpc` saves `rfrpc.toml` so future runs only need `rfrpc`. Use `-m 0:8080` to request an automatically assigned port and run `rfrpc st` in a second terminal in the same directory to check the port number.
 
-Use `-m 0:8080` to request a [free gateway port](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#automatic-port-assignment). Run `rfrpc st` to find the assigned number and use it in place of 6000 below.
+### 3. Test and inspect
 
-### 3. Check the tunnel
-
-If the app serves HTTP, open `http://192.168.1.3:6000/` in a browser on another machine, using your gateway's address. Run the following commands on the gateway to check its status, the mapping, and any active connections.
+Open `http://203.0.113.10:6000/` to reach your local app on port `8080`. On the server, inspect active clients and mappings at any time:
 
 ```sh
 rfrps status
 rfrps proxies -p 6000
-rfrps conn -p 6000 -j
 ```
 
-Native clients use [automatic Zstandard compression](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#compression) by default. Set `compression = "off"` on a service in `rfrpc.toml` to disable it. Use `rfrps client --comp` to see the policy for each mapping.
+> Use **v0.3.1** on both native endpoints. Native v0.2.0 and v0.1.1 peers cannot connect to this release. Mappings listen on all IPv4 interfaces by default. [`allow_ports`](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#connection-key-and-tls) limits which ports clients can register. Protect public services with their own authentication and use HTTPS where needed.
+
+## Common setups
+
+### Using config files
+
+For manual setup, generate the shared key once with `(umask 077 && openssl rand -base64 32 > connection.key)`. Securely place the same file beside each configuration. Replace `203.0.113.10` with the gateway IP or hostname.
+
+**Server `rfrps.toml`**
+
+```toml
+schema_version = 1
+listen = "0.0.0.0:7443"
+
+[auth]
+token_file = "connection.key"
+allow_ports = ["6000"]
+```
+
+**Client `rfrpc.toml`**
+
+```toml
+schema_version = 1
+server = "203.0.113.10:7443"
+
+[auth]
+token_file = "connection.key"
+
+[[services]]
+name = "web"
+type = "tcp"          # Or "udp"
+port = 6000
+target = "127.0.0.1:8080"
+```
+
+Run `rfrps -c rfrps.toml` and `rfrpc -c rfrpc.toml`. See more templates in the [examples index](https://github.com/HuChengSheng/rfrp/blob/main/docs/examples/README.md).
+
+### Working with official frp (`--mode frp`)
+
+Check the TLS, authentication and plugin settings in your existing configuration. Keep the frp file format and use `--mode frp` on each endpoint you replace.
+
+```sh
+# Connect rfrpc to an existing frps
+rfrpc --mode frp -c frpc.toml
+
+# Accept existing frpc clients on rfrps
+rfrps --mode frp -c frps.toml
+```
+
+See the [frp compatibility guide](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp.md), [migration checklist](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp.md#before-you-switch), and [proxy examples](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp-examples.md).
+
+## Installation
+
+| Method | Resources |
+|---|---|
+| Prebuilt binaries | [v0.3.1 archives](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.1) (Linux, Windows, macOS, BSD, Android) · [Platform matrix & SHA-256](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#choose-an-archive) |
+| Linux packages | [DEB & RPM packages](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#deb-and-rpm) · [Signed APT & DNF repositories](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#signed-linux-repositories) |
+| Docker | [Server `huchengsheng/rfrps`](https://hub.docker.com/r/huchengsheng/rfrps) · [Client `huchengsheng/rfrpc`](https://hub.docker.com/r/huchengsheng/rfrpc) · [Docker & Compose guide](https://github.com/HuChengSheng/rfrp/blob/main/docs/docker.md) |
+| Build from source | `cargo build --locked --release --workspace --bins` · [Source build instructions](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#build-from-source) |
+
+## Built-in dashboard
+
+Starting `rfrps` without a configuration enables the dashboard on first run. The minimal files above leave it off. To enable it, add [`[web]`](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#dashboard-and-credentials) and restart the gateway. Open [http://127.0.0.1:7500/](http://127.0.0.1:7500/) on the gateway and sign in with the dashboard password to view clients, mappings, active connections and port traffic since startup. The screenshots show sample data in frp mode.
+
+![Gateway dashboard overview](https://raw.githubusercontent.com/HuChengSheng/rfrp/main/docs/assets/dashboard.png)
+
+<details>
+<summary>More screenshots: active connections and cumulative port traffic</summary>
+
+![Active connections view](https://raw.githubusercontent.com/HuChengSheng/rfrp/main/docs/assets/connections.png)
+
+![Cumulative traffic by gateway port](https://raw.githubusercontent.com/HuChengSheng/rfrp/main/docs/assets/traffic.png)
+
+</details>
+
+## Performance compared with frp
+
+We tested the Linux amd64 releases of **rfrp v0.3.0 in native mode** and **frp v0.72.1** on one Docker host with TLS enabled and matching multiplexing settings. Percentages are medians of three paired changes.
+
+- **HTTP short connections** — Requests per second increased by **519.7%** with multiplexing off and **184.9%** with it on.
+- **TCP downloads at a fixed 1 Gbit/s** — Combined gateway and client CPU usage fell by **49.6%**.
+- **Eight concurrent TCP downloads** — Aggregate throughput increased by **41.4%** with multiplexing enabled.
+
+![Paired bar chart comparing rfrp and frp](https://raw.githubusercontent.com/HuChengSheng/rfrp/main/docs/assets/performance.svg)
+
+[Methodology & full results](https://github.com/HuChengSheng/rfrp/blob/main/docs/performance.md) · [Raw CSV](https://github.com/HuChengSheng/rfrp/blob/main/docs/benchmark.csv) · [v0.3.1 release notes](https://github.com/HuChengSheng/rfrp/releases/tag/v0.3.1)
 
 ## Documentation
 
-| Task | Guide |
+| Topic | Guides |
 |---|---|
-| Choose a working example or run a local end-to-end demo | [Examples by use case](https://github.com/HuChengSheng/rfrp/blob/main/docs/examples/README.md) · [TCP and UDP demo](https://github.com/HuChengSheng/rfrp/blob/main/docs/examples/dual/demo.py) |
-| Map ports, reload services, run under systemd or troubleshoot | [Usage and CLI](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md) |
-| Start with annotated configuration files | [Gateway rfrps.toml](https://github.com/HuChengSheng/rfrp/blob/main/docs/examples/rfrps.toml) · [Client rfrpc.toml](https://github.com/HuChengSheng/rfrp/blob/main/docs/examples/rfrpc.toml) · [Run the pair](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#run-the-sample-pair) |
-| Configure TLS, credentials, allowed ports, compression or the dashboard | [Native configuration](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md) |
-| Give clients separate credentials and ports | [Tunnel accounts](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#tunnel-accounts) · [Token and mTLS on one gateway](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#mixed-token-and-mtls-example) |
-| Forward UDP or use both TCP and UDP on one port | [Native UDP](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#udp-forwarding) · [Docker ports](https://github.com/HuChengSheng/rfrp/blob/main/docs/docker.md#udp-mappings) |
-| Share a port by hostname and path, pass TLS through or terminate HTTPS | [Native HTTP and HTTPS](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#shared-http-and-https-ports) |
-| Route TCP by CONNECT destination or limit traffic | [Shared TCP listener](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#shared-tcp-over-connect) · [Bandwidth limits](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#bandwidth-limits) |
-| Balance backend traffic, check health and forward visitor addresses | [Load balancing and health checks](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#load-balancing-and-health-checks) · [PROXY protocol](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#forwarding-source-addresses) |
-| Let authorized devices connect without a public application port | [Native PTCP and PUDP](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#private-tcp-and-udp) |
-| Connect virtual hosts or use an existing SSH client | [Virtual network](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#virtual-network) · [SSH reverse forwarding](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#ssh-reverse-forwarding) |
-| Inspect quotas and change mappings while running | [Gateway API](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#read-only-gateway-api) · [Store](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#persistent-mappings) · [Reload](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#reload) |
-| Prepare for maintenance | [Drain a client](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#drain-and-stop-a-client) · [Backup and restore](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#offline-backup-on-linux) · [Rollback](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#upgrade-and-rollback) |
-| Keep an existing frp endpoint or use UDP, HTTP, STCP and XTCP | [frp compatibility](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp.md) · [Configuration examples for mixed deployments](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp-examples.md) |
-| Compare throughput, latency, CPU time and memory | [Benchmarks](https://github.com/HuChengSheng/rfrp/blob/main/docs/performance.md) · [CSV](https://github.com/HuChengSheng/rfrp/blob/main/docs/benchmark.csv) |
-| Embed either endpoint in Rust | [Client SDK and examples](https://github.com/HuChengSheng/rfrp/blob/v0.3.1/sdk/rust/client/README.md) · [Server SDK and examples](https://github.com/HuChengSheng/rfrp/blob/v0.3.1/sdk/rust/server/README.md) · [rfrp-client 0.3.1](https://crates.io/crates/rfrp-client/0.3.1) · [rfrp-server 0.3.1](https://crates.io/crates/rfrp-server/0.3.1) |
+| Install, CLI & operations | [Usage & CLI guide](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md) (CLI port flags, systemd service, [live reload](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#add-a-service-without-restarting), [backups](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#offline-backup-on-linux), [troubleshooting](https://github.com/HuChengSheng/rfrp/blob/main/docs/usage.md#troubleshooting)) |
+| Ready-to-use examples | [Examples by scenario](https://github.com/HuChengSheng/rfrp/blob/main/docs/examples/README.md) · [Starter `rfrps.toml`](https://github.com/HuChengSheng/rfrp/blob/main/docs/examples/rfrps.toml) · [Starter `rfrpc.toml`](https://github.com/HuChengSheng/rfrp/blob/main/docs/examples/rfrpc.toml) |
+| Docker & Compose | [Docker deployment guide](https://github.com/HuChengSheng/rfrp/blob/main/docs/docker.md) ([single-host demo](https://github.com/HuChengSheng/rfrp/blob/main/docs/docker.md#single-host-demo), [two-host setup](https://github.com/HuChengSheng/rfrp/blob/main/docs/docker.md#two-hosts), [UDP ports](https://github.com/HuChengSheng/rfrp/blob/main/docs/docker.md#udp-mappings)) |
+| Native configuration reference | [Native configuration](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md) ([accounts](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#tunnel-accounts), [UDP](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#udp-forwarding), [HTTP/HTTPS routing](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#shared-http-and-https-ports), [load balancing](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#load-balancing-and-health-checks), [private services](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#private-tcp-and-udp), [virtual network](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#virtual-network), [SSH forwarding](https://github.com/HuChengSheng/rfrp/blob/main/docs/configuration.md#ssh-reverse-forwarding)) |
+| Migrate or mix with frp | [frp compatibility](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp.md) · [58-feature matrix](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp.md#frp-feature-compatibility) · [frp proxy examples](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp-examples.md) · [frp settings](https://github.com/HuChengSheng/rfrp/blob/main/docs/frp-settings.md) |
+| Embed in Rust applications | [Client SDK](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/client/README.md) ([crates.io](https://crates.io/crates/rfrp-client/0.3.1)) · [Server SDK](https://github.com/HuChengSheng/rfrp/blob/main/sdk/rust/server/README.md) ([crates.io](https://crates.io/crates/rfrp-server/0.3.1)) |
 
-## Contributing
+## Contributing, security & license
 
-[Report a bug, suggest a feature or ask a question](https://github.com/HuChengSheng/rfrp/issues/new/choose). We welcome issues and pull requests in English or Chinese. See the [contribution guide](https://github.com/HuChengSheng/rfrp/blob/main/CONTRIBUTING.md) and [code of conduct](https://github.com/HuChengSheng/rfrp/blob/main/CODE_OF_CONDUCT.md).
-
-## Security
-
-See the [security policy](https://github.com/HuChengSheng/rfrp/blob/main/SECURITY.md) for supported versions and how to report a vulnerability privately.
-
-## License
-
-rfrp is available under the [MIT License](https://github.com/HuChengSheng/rfrp/blob/main/LICENSE).
+- **Contributing**: Issues and pull requests are welcome in English or Chinese—[open an issue](https://github.com/HuChengSheng/rfrp/issues/new/choose), or read the [contribution guide](https://github.com/HuChengSheng/rfrp/blob/main/CONTRIBUTING.md) and [code of conduct](https://github.com/HuChengSheng/rfrp/blob/main/CODE_OF_CONDUCT.md).
+- **Security**: Report vulnerabilities privately following the [security policy](https://github.com/HuChengSheng/rfrp/blob/main/SECURITY.md).
+- **License**: [MIT License](https://github.com/HuChengSheng/rfrp/blob/main/LICENSE).

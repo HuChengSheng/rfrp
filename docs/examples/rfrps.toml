@@ -1,77 +1,45 @@
-# Native gateway for v0.3.1. Generate connection.key once in a
-# private directory and use the same key on the client. See configuration.md.
-# Check with rfrps verify -c rfrps.toml, then run rfrps -c rfrps.toml.
-# This pair is safe for a single-host test. Use dedicated copies for deployment.
-schema_version = 1 # Configuration schema, independent of the rfrp release.
+# Minimal native server config (v0.3.1).
+# In a private directory, run once: (umask 077 && openssl rand -base64 32 > connection.key)
+# Validate: rfrps verify -c rfrps.toml   |   Start: rfrps -c rfrps.toml
+schema_version = 1
 mode = "native"
 
-# Choose an address reachable by the clients. TCP is the default transport.
+# Tunnel port for rfrpc clients (use "0.0.0.0:7443" when deploying on a public server).
 listen = "127.0.0.1:7443"
-# Visitors reach forwarded ports on this IP. Change it independently of listen.
+# IP where mapped service ports listen (use "0.0.0.0" to accept external visitors).
 proxy_bind = "127.0.0.1"
 
 [auth]
 method = "token"
-# Omit the direct method and token_file to run with named accounts only.
-# This token grants global access within the port policy below.
 token_file = "connection.key"
-# The policy covers both TCP and UDP. Ranges such as "6010-6015" are inclusive.
-# Preview policy edits with rfrps reload users --dry-run -j.
+# Public ports are limited to this list, including for named accounts.
+# For the Store demo, replace this value with ["6000-6001"] before starting.
 allow_ports = ["6000"]
 
-# Optional named account. Use an independent token. The effective grant is
-# the intersection of both allowlists. Set auth.name = "office" on the client.
+# Optional named account. Generate a separate office.token and give only
+# that token to office. For named access only, set enabled = false in [auth].
+# If office also needs port 6001, extend BOTH allowlists to ["6000-6001"].
 # [auth.users.office]
 # token_file = "office.token"
 # allow_ports = ["6000"]
 
 [transport]
-# For QUIC, set "quic" on both peers and allow UDP 7443.
-# Or select "websocket" or "wss" on both peers and keep TCP 7443.
-protocol = "tcp"
-# websocket_path = "/rfrp"  # WS and WSS only. Match the client path.
-# Keep TLS enabled for token login. Omit [tls] to generate certificates automatically.
-encryption = "required"
-# Set compression only in rfrpc.toml. Each client controls its own link.
-# TCP, WS and WSS gateways accept independent and multiplexed sessions.
-# Uncomment to reject clients requesting multiplexing.
-# multiplex = false
-# Allow up to four spare connections per client. Use 0 to disable prewarming.
-# The gateway accepts integers from 0 to 16.
-pool_count = 4
-
-# Optional UDP limits. Set per-source limits here and totals below.
-# New packets are dropped when any limit is reached.
-# [transport.udp]
-# source_packets = 16
-# source_bytes = 131072
-# [transport.udp.mapping]
-# max_sources = 32
-# max_queued_packets = 256
-# max_queued_bytes = 1048576
-# [transport.udp.session]
-# max_sources = 96
-# max_queued_packets = 512
-# max_queued_bytes = 4194304
+protocol = "tcp"          # "tcp" (default), "quic", "websocket", or "wss"
+encryption = "required"   # TLS 1.3 with automatic certificate when [tls] is omitted
+pool_count = 4            # Max prewarmed idle work connections per client (0-16)
 
 [log]
 to = "console"
 level = "info"
 format = "json"
-# For a file destination, the path is relative to the working directory.
-# max_days = 7
 
-# Optional, anonymous Prometheus endpoint, independent of the dashboard.
-# Keep it on loopback. Restart the gateway after changing these settings.
-# [metrics]
-# enabled = true
-# listen = "127.0.0.1:9091"
-
-# Optional dashboard. Set a unique password before enabling this section.
-# Keep it separate from the tunnel token. Without this section use rfrps status.
-# An address outside loopback also requires web.cert_file and web.key_file.
+# Optional built-in dashboard (open http://127.0.0.1:7500/).
 # [web]
 # listen = "127.0.0.1:7500"
 # user = "admin"
-# password = "REPLACE_WITH_A_UNIQUE_DASHBOARD_PASSWORD"
-# session_minutes = 720
+# password = "REPLACE_WITH_A_UNIQUE_PASSWORD"
+
+# Optional Prometheus metrics endpoint on loopback.
+# [metrics]
+# enabled = true
+# listen = "127.0.0.1:9091"
