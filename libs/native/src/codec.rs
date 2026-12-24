@@ -28,7 +28,7 @@ const RAW: u8 = 0;
 const ZSTD: u8 = 1;
 const FIN: u8 = 2;
 const RESET: u8 = 3;
-const HEADER_LEN: usize = 9;
+pub(crate) const HEADER_LEN: usize = 9;
 const BLOCK_LIMIT: usize = 64 * 1024;
 const HTTP_READ_BUFFER: usize = 16 * 1024;
 pub(crate) const MIN_COMPRESS: usize = 1024;
@@ -230,6 +230,12 @@ fn header(kind: u8, encoded: usize, plain: usize) -> [u8; HEADER_LEN] {
     bytes
 }
 
+/// Append one complete, uncompressed frame without changing packet boundaries.
+pub(crate) fn append_raw_frame(batch: &mut Vec<u8>, packet: &[u8]) {
+    batch.extend_from_slice(&header(RAW, packet.len(), packet.len()));
+    batch.extend_from_slice(packet);
+}
+
 fn encode_block(input: &[u8]) -> Result<Option<Vec<u8>>> {
     let mut codec = match ENCODERS.take() {
         Some(codec) => codec,
@@ -413,6 +419,14 @@ fn frame_lengths(
         _ => bail!("unknown work frame kind"),
     }
     Ok(Some((encoded_len, plain_len)))
+}
+
+/// Peek only at a complete, valid raw packet. Let read_block handle all other
+/// headers, including FIN, reset, compression, fragmentation and malformed input.
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+pub(crate) fn buffered_raw_packet(data: &[u8], mtu: usize) -> bool {
+    let Some(head) = data.first_chunk::<HEADER_LEN>() else { return false };
+    matches!(frame_lengths(head, false, 20..=mtu), Ok(Some((len, _))) if data.len() >= HEADER_LEN + len)
 }
 
 enum Frame {
@@ -803,6 +817,43 @@ mod tests {
             -> std::task::Poll<std::io::Result<()>> {
             unreachable!()
         }
+    }
+
+    #[tokio::test]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    async fn raw_batch_lookahead_stops_at_a_partial_or_control_frame() {
+        let mut frame = Vec::new();
+        append_raw_frame(&mut frame, &[0; 40]);
+        for n in 0..frame.len() {
+            assert!(!buffered_raw_packet(&frame[..n], 1420));
+        }
+        assert!(buffered_raw_packet(&frame, 1420));
+        assert!(!buffered_raw_packet(&frame, 39));
+        for kind in [ZSTD, FIN, RESET, 255] {
+            frame[0] = kind;
+            assert!(!buffered_raw_packet(&frame, 1420));
+        }
+        let mut writer = FrameWriter { fail_at: Some(51), ..Default::default() };
+        frame[0] = RAW;
+        append_raw_frame(&mut frame, &[1; 20]);
+        assert!(writer.write_all(&frame).await.is_err());
+        assert_eq!(writer.bytes, frame[..51]);
+    }
+
+    #[tokio::test]
+    async fn batched_raw_frames_keep_independent_packet_boundaries() -> Result<()> {
+        let mut batch = Vec::new();
+        for n in [20, 1420, 40] {
+            append_raw_frame(&mut batch, &vec![n as u8; n]);
+        }
+        let mut input = batch.as_slice();
+        let mut packet = Vec::new();
+        for n in [20, 1420, 40] {
+            assert_eq!(read_block(&mut input, &mut packet, false, 20..=1420).await?, Some(n + HEADER_LEN));
+            assert_eq!(packet, vec![n as u8; n]);
+        }
+        assert!(input.is_empty());
+        Ok(())
     }
 
     #[tokio::test]

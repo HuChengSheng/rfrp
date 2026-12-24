@@ -7,6 +7,9 @@ use std::net::IpAddr;
 
 pub const MTU: usize = 1420;
 
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+pub(crate) mod linux;
+
 pub struct Device {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     inner: tun_rs::AsyncDevice,
@@ -15,7 +18,12 @@ pub struct Device {
 impl Device {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn open(network: IpNet) -> Result<Self> {
-        let builder = tun_rs::DeviceBuilder::new().mtu(MTU as u16);
+        Self::build(network, tun_rs::DeviceBuilder::new())
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn build(network: IpNet, builder: tun_rs::DeviceBuilder) -> Result<Self> {
+        let builder = builder.mtu(MTU as u16);
         let builder = match network {
             IpNet::V4(n) => builder.ipv4(n.addr(), n.prefix_len(), None),
             IpNet::V6(n) => builder.ipv6(n.addr(), n.prefix_len()),
@@ -27,6 +35,13 @@ impl Device {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub fn open(_: IpNet) -> Result<Self> {
         anyhow::bail!("VirtualNet requires Linux or macOS")
+    }
+
+    pub(crate) fn native(network: IpNet) -> Result<Self> {
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+        return linux::open(network);
+        #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+        Self::open(network)
     }
 
     pub async fn recv(&self, buf: &mut [u8]) -> Result<usize> {
@@ -44,6 +59,10 @@ impl Device {
     pub async fn send(&self, buf: &[u8]) -> Result<usize> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
+            #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+            if self.inner.tcp_gso() {
+                return linux::send_one(&self.inner, buf).await;
+            }
             Ok(self.inner.send(buf).await?)
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]

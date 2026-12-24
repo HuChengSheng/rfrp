@@ -647,6 +647,8 @@ Linux clients need a TUN device and network administration privileges. In Docker
 
 Each client uses one virtual interface with MTU 1420. Pick one private IPv4 subnet or one IPv6 unique-local subnet, for example `fd62:624::1/64` and `fd62:624::2/64`. Enter peer addresses without a prefix and use each peer only once. TLS 1.3 is required. The access client defaults to `auto`. The examples use relay until you enable direct connections on the gateway and provider as described in [PTCP direct setup](#optional-direct-private-tcp). Set `path = "direct"` to forbid relay or `path = "relay"` to skip direct probes. Only packets between the exact configured local and peer addresses can cross a link. The clients do not route traffic for other hosts.
 
+Upgrade both clients to use separate streams for TCP and UDP on a direct VNET link. This can reduce delays for small UDP packets during large downloads. No extra port or setting is needed. If one client only supports a single stream, the link automatically uses that mode. Relay connections keep their existing behavior.
+
 The local `vnet` status reports sent and received IP bytes, dropped packets and online peers for the current session. A peer address mismatch leaves the link offline. Check both files before restarting. Address and peer changes require a client restart. Stopping a client or losing its gateway session removes the interface and connected route.
 
 ## Shared HTTP and HTTPS ports

@@ -437,6 +437,7 @@ async fn transfer(
             &agent.config,
             agent.gateway,
             response,
+            if matches!(peer, Peer::Vnet(..)) { direct::Kind::Vnet } else { direct::Kind::Ptcp },
             Some(compression),
         )
         .await?;

@@ -1,5 +1,7 @@
 //! Native host-to-host IP links. A route belongs to one configured peer
-//! for one authenticated work stream. Never learn addresses from traffic.
+//! for one authenticated link. Never learn addresses from traffic.
+mod io;
+use self::io::Link;
 use crate::{
     codec::{read_block, write_block, Compression, Encoder, RelayStats},
     config::{ClientConfig, Encryption, Field, ServiceKind},
@@ -127,9 +129,69 @@ pub(crate) fn validate(cfg: &ClientConfig) -> Result<()> {
     check().with_context(|| Field("vnet.address".into()))
 }
 
+const SINGLE_QUEUE: usize = 32;
+const MAIN_QUEUE: usize = 128;
+const UDP_QUEUE: usize = 32;
+const BATCH: usize = 16;
+const READ_AHEAD: usize = 16 * 1024;
+// Admission budget for a burst, not a guarantee of timer resolution.
+const WAIT_BUDGET: Duration = Duration::from_micros(250);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lane {
+    Single,
+    Main,
+    Udp,
+}
+
+// Called after the IP length and endpoint checks. Keep all fragments (including
+// the first) and all IPv6 extension headers on the same ordinary path.
+fn is_udp(packet: &[u8]) -> bool {
+    let offset = match packet.first().map(|b| b >> 4) {
+        Some(4)
+            if packet.len() >= 20 && packet[9] == 17 && packet[6] & 0x3f == 0 && packet[7] == 0 =>
+        {
+            let len = usize::from(packet[0] & 15) * 4;
+            if len < 20 {
+                return false;
+            }
+            len
+        }
+        Some(6) if packet.len() >= 40 && packet[6] == 17 => 40,
+        _ => return false,
+    };
+    packet.get(offset..).is_some_and(|udp| {
+        udp.len() >= 8 && usize::from(u16::from_be_bytes([udp[4], udp[5]])) == udp.len()
+    })
+}
+
+impl Lane {
+    fn accepts(self, packet: &[u8]) -> bool {
+        self == Self::Single || is_udp(packet) == (self == Self::Udp)
+    }
+}
+
+struct RouteTx {
+    main: mpsc::Sender<Vec<u8>>,
+    udp: Option<mpsc::Sender<Vec<u8>>>,
+}
+
+impl RouteTx {
+    fn select(&self, packet: &[u8]) -> (&mpsc::Sender<Vec<u8>>, Lane) {
+        if let Some(udp) = &self.udp {
+            if is_udp(packet) {
+                return (udp, Lane::Udp);
+            }
+            return (&self.main, Lane::Main);
+        }
+        (&self.main, Lane::Single)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Stats {
-    online: Mutex<HashMap<IpAddr, mpsc::Sender<Vec<u8>>>>,
+    sole_peer: bool,
+    online: Mutex<HashMap<IpAddr, RouteTx>>,
     failures: Mutex<std::collections::BTreeMap<IpAddr, &'static str>>,
     sent: AtomicU64,
     received: AtomicU64,
@@ -153,34 +215,61 @@ impl Stats {
         self.dropped.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn forward(&self, local: IpAddr, packet: &[u8]) {
+    fn forward(&self, local: IpAddr, packet: &[u8]) -> Option<mpsc::Sender<Vec<u8>>> {
         if let Some((src, dst)) = tun::endpoints(packet) {
             if src == local && packet.len() <= MTU {
                 let routes = self.online.lock().unwrap();
                 if let Some(tx) = routes.get(&dst) {
-                    if let Ok(slot) = tx.try_reserve() {
-                        slot.send(packet.to_vec());
-                        return;
+                    let (sender, lane) = tx.select(packet);
+                    match sender.try_reserve() {
+                        Ok(slot) => {
+                            slot.send(packet.to_vec());
+                            return None;
+                        }
+                        Err(mpsc::error::TrySendError::Full(_))
+                            if self.sole_peer && lane == Lane::Main =>
+                        {
+                            return Some(sender.clone());
+                        }
+                        Err(_) => {}
                     }
                 }
             }
         }
         self.discard();
+        None
     }
 
-    fn claim(&self, peer: IpAddr) -> Result<Route<'_>> {
-        let (tx, rx) = mpsc::channel(32);
+    async fn wait_for_slot(
+        &self,
+        tx: mpsc::Sender<Vec<u8>>,
+        packet: &[u8],
+        until: tokio::time::Instant,
+    ) {
+        // Keep the original sender. A new route to the same IP cannot inherit a pending packet.
+        match tokio::time::timeout_at(until, tx.reserve()).await {
+            Ok(Ok(slot)) => {
+                slot.send(packet.to_vec());
+            }
+            _ => self.discard(),
+        }
+    }
+
+    fn claim(&self, peer: IpAddr, split: bool) -> Result<Route<'_>> {
+        let (main, rx) = mpsc::channel(if split { MAIN_QUEUE } else { SINGLE_QUEUE });
+        let (udp, udp_rx) = split.then(|| mpsc::channel(UDP_QUEUE)).unzip();
         let mut entries = self.online.lock().unwrap();
         ensure!(
             !entries.contains_key(&peer),
             "virtual peer already has an active link"
         );
-        entries.insert(peer, tx);
+        entries.insert(peer, RouteTx { main, udp });
         self.failures.lock().unwrap().remove(&peer);
         Ok(Route {
             stats: self,
             peer,
             rx,
+            udp: udp_rx,
         })
     }
 }
@@ -189,6 +278,7 @@ struct Route<'a> {
     stats: &'a Stats,
     peer: IpAddr,
     rx: mpsc::Receiver<Vec<u8>>,
+    udp: Option<mpsc::Receiver<Vec<u8>>>,
 }
 
 impl Drop for Route<'_> {
@@ -215,7 +305,24 @@ impl std::fmt::Display for OpenFailed {
 impl std::error::Error for OpenFailed {}
 
 impl Network {
-    pub async fn open(settings: Settings, gateway: std::net::SocketAddr) -> Result<Arc<Self>> {
+    pub async fn open(
+        settings: Settings,
+        gateway: std::net::SocketAddr,
+        cfg: &ClientConfig,
+    ) -> Result<Arc<Self>> {
+        // VNET peers are fixed until restart. Never wait on a shared device,
+        // even if its other configured peers happen to be offline.
+        let sole_peer = cfg
+            .services
+            .iter()
+            .filter(|s| s.kind == ServiceKind::Vnet)
+            .count()
+            + cfg
+                .access
+                .iter()
+                .filter(|a| a.protocol == Protocol::Vnet)
+                .count()
+            == 1;
         let net = settings.address;
         let prepare = move || -> Result<_> {
             ensure!(
@@ -240,18 +347,62 @@ impl Network {
                 }
             }
             Ok(Arc::new(Self {
-                device: Device::open(net)?,
+                device: Device::native(net)?,
                 local: net.addr(),
-                stats: Arc::default(),
+                stats: Arc::new(Stats {
+                    sole_peer,
+                    ..Stats::default()
+                }),
             }))
         };
-        tokio::task::spawn_blocking(prepare)
+        let network = tokio::task::spawn_blocking(prepare)
             .await
             .context("virtual network setup stopped")?
-            .context(OpenFailed)
+            .context(OpenFailed)?;
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+        {
+            use crate::diagnostics::{Fields, Level};
+            let mode = if network.device.offload().is_some() {
+                "tun_offload"
+            } else {
+                "tun_plain"
+            };
+            cfg.logger
+                .event(Level::Debug, "vnet_interface", Fields::code(mode));
+        }
+        Ok(network)
     }
 
     pub async fn pump(&self) -> Result<()> {
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+        if let Some(device) = self.device.offload() {
+            use futures::StreamExt;
+            use tun_rs::async_framed::{BytesCodec, DeviceFramedRead};
+            // The framed reader expands the current GSO record when very
+            // small segments exceed the normal 128-slot split buffer.
+            let mut packets = DeviceFramedRead::new(device, BytesCodec::new());
+            let mut deadline = None;
+            let mut remaining = 0;
+            while let Some(packet) = packets.next().await {
+                let packet = packet.context("read VNET TUN segments")?;
+                if remaining == 0 {
+                    deadline = None;
+                    remaining = tun_rs::IDEAL_BATCH_SIZE;
+                    tokio::task::consume_budget().await;
+                }
+                remaining -= 1;
+                if let Some(tx) = self.stats.forward(self.local, &packet) {
+                    let until =
+                        *deadline.get_or_insert_with(|| tokio::time::Instant::now() + WAIT_BUDGET);
+                    if tokio::time::Instant::now() < until {
+                        self.stats.wait_for_slot(tx, &packet, until).await;
+                    } else {
+                        self.stats.discard();
+                    }
+                }
+            }
+            anyhow::bail!("virtual interface closed");
+        }
         let mut packet = vec![0u8; 65536];
         loop {
             let len = self
@@ -260,13 +411,28 @@ impl Network {
                 .await
                 .context("read vnet TUN")?;
             ensure!(len > 0, "virtual interface closed");
-            self.stats.forward(self.local, &packet[..len]);
+            if let Some(tx) = self.stats.forward(self.local, &packet[..len]) {
+                let until = tokio::time::Instant::now() + WAIT_BUDGET;
+                self.stats.wait_for_slot(tx, &packet[..len], until).await;
+            }
         }
     }
 
     pub async fn link(
         &self,
-        mut stream: impl AsyncRead + AsyncWrite + Unpin,
+        stream: impl AsyncRead + AsyncWrite + Unpin,
+        peer: IpAddr,
+        compression: Compression,
+        limit: Option<&Limiter>,
+    ) -> Result<RelayStats> {
+        self.link_with_udp(stream, None, peer, compression, limit)
+            .await
+    }
+
+    pub async fn link_with_udp<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        mut stream: S,
+        udp: Option<S>,
         peer: IpAddr,
         compression: Compression,
         limit: Option<&Limiter>,
@@ -283,59 +449,31 @@ impl Network {
             self.stats.failures.lock().unwrap().insert(peer, reason);
             return Err(error.context(reason));
         }
-        let mut route = self.stats.claim(peer)?;
-        let (mut reader, mut writer) = tokio::io::split(stream);
-        let mut sent_plain = 0;
-        let mut sent_framed = 0;
-        let mut received_plain = 0;
-        let mut received_framed = 0;
-        let outgoing = async {
-            let mut encoder = Encoder::new(compression);
-            while let Some(packet) = route.rx.recv().await {
-                let n = packet.len();
-                if limit.is_some_and(|bucket| !bucket.try_packet(n)) {
-                    self.stats.discard();
-                    continue;
-                }
-                let (_, size) = timeout(
-                    Duration::from_secs(10),
-                    write_block(&mut writer, packet, n, &mut encoder),
-                )
-                .await??;
-                sent_plain += n as u64;
-                sent_framed += size as u64;
-                self.stats.sent.fetch_add(n as u64, Ordering::Relaxed);
-            }
-            Ok::<_, anyhow::Error>(())
+        let mut route = self.stats.claim(peer, udp.is_some())?;
+        let link = Link {
+            net: self,
+            peer,
+            compression,
+            limit,
         };
-        let incoming = async {
-            let mut packet = Vec::with_capacity(MTU);
-            while let Some(size) =
-                read_block(&mut reader, &mut packet, compression.enabled(), 20..=MTU).await?
-            {
-                received_framed += size as u64;
-                if !accepts(&packet, peer, self.local)
-                    || limit.is_some_and(|b| !b.try_packet(packet.len()))
-                {
-                    self.stats.discard();
-                    continue;
-                }
-                let written = self.device.send(&packet).await.context("write vnet TUN")?;
-                ensure!(written == packet.len(), "short virtual packet write");
-                received_plain += written as u64;
-                self.stats
-                    .received
-                    .fetch_add(written as u64, Ordering::Relaxed);
+        let mut main_stats = RelayStats::default();
+        if let (Some(stream_udp), Some(rx)) = (udp, route.udp.as_mut()) {
+            let mut udp_stats = RelayStats::default();
+            // A single lease owns both streams. Poll entire loops so a blocked
+            // main write cannot stall UDP, or restart a partially consumed frame.
+            tokio::select! {
+                result = link.run(stream, &mut route.rx, Lane::Main, &mut main_stats) => result?,
+                result = link.run(stream_udp, rx, Lane::Udp, &mut udp_stats) => result?,
             }
-            Ok::<_, anyhow::Error>(())
-        };
-        tokio::select! {result=outgoing=>result?,result=incoming=>result?}
-        Ok(RelayStats {
-            sent_plain,
-            sent_framed,
-            received_plain,
-            received_framed,
-        })
+            main_stats.sent_plain += udp_stats.sent_plain;
+            main_stats.sent_framed += udp_stats.sent_framed;
+            main_stats.received_plain += udp_stats.received_plain;
+            main_stats.received_framed += udp_stats.received_framed;
+        } else {
+            link.run(stream, &mut route.rx, Lane::Single, &mut main_stats)
+                .await?;
+        }
+        Ok(main_stats)
     }
 }
 
@@ -361,7 +499,13 @@ async fn confirm(
 ) -> Result<()> {
     let expected = hello(peer, local);
     let request = hello(local, peer);
-    write_block(stream, request, expected.len(), &mut Encoder::new(Compression::Off)).await?;
+    write_block(
+        stream,
+        request,
+        expected.len(),
+        &mut Encoder::new(Compression::Off),
+    )
+    .await?;
     let mut reply = Vec::new();
     read_block(stream, &mut reply, false, expected.len()..=expected.len()).await?;
     ensure!(
@@ -409,12 +553,80 @@ mod tests {
     }
 
     #[test]
+    fn udp_classification_is_symmetric_and_keeps_fragments_together() {
+        let mut p = packet(1, 2);
+        p.resize(28, 0);
+        p[3] = 28;
+        p[9] = 17;
+        p[25] = 8;
+        assert!(is_udp(&p));
+        assert!(Lane::Udp.accepts(&p) && !Lane::Main.accepts(&p));
+        assert!(Lane::Single.accepts(&p));
+        p[6] = 0x40;
+        assert!(is_udp(&p));
+        p[6] = 0x20;
+        assert!(!is_udp(&p));
+        p[6] = 0;
+        p[7] = 1;
+        assert!(!is_udp(&p));
+        p[7] = 0;
+        p[0] = 0x46;
+        p.splice(20..20, [1, 1, 1, 1]);
+        p[3] = 32;
+        assert!(is_udp(&p));
+        for end in 0..p.len() {
+            assert!(!is_udp(&p[..end]));
+        }
+        p[29] = 10;
+        assert!(!is_udp(&p));
+        let mut v6 = [0u8; 48];
+        v6[0] = 0x60;
+        v6[5] = 8;
+        v6[6] = 17;
+        v6[45] = 8;
+        assert!(is_udp(&v6));
+        for kind in [0, 6, 43, 44, 58, 60] {
+            v6[6] = kind;
+            assert!(Lane::Main.accepts(&v6) && !Lane::Udp.accepts(&v6));
+        }
+    }
+
+    #[test]
+    fn split_queues_do_not_borrow_slots_or_survive_revocation() {
+        let stats = Stats::default();
+        let mut route = stats.claim(ip(2), true).unwrap();
+        let ordinary = packet(1, 2);
+        let mut udp = ordinary.clone();
+        udp.resize(28, 0);
+        udp[3] = 28;
+        udp[9] = 17;
+        udp[25] = 8;
+        for _ in 0..=MAIN_QUEUE {
+            stats.forward(ip(1), &ordinary);
+        }
+        for _ in 0..=UDP_QUEUE {
+            stats.forward(ip(1), &udp);
+        }
+        assert_eq!(route.rx.len(), MAIN_QUEUE);
+        assert_eq!(route.udp.as_ref().unwrap().len(), UDP_QUEUE);
+        assert_eq!(route.udp.as_mut().unwrap().try_recv().unwrap(), udp);
+        assert_eq!(route.rx.try_recv().unwrap(), ordinary);
+        assert_eq!(stats.dropped.load(Ordering::Relaxed), 2);
+        let old = stats.online.lock().unwrap()[&ip(2)].main.clone();
+        drop(route);
+        let mut replacement = stats.claim(ip(2), false).unwrap();
+        assert!(old.try_send(ordinary).is_err());
+        stats.forward(ip(1), &udp);
+        assert_eq!(replacement.rx.try_recv().unwrap(), udp);
+    }
+
+    #[test]
     fn full_queue_and_stale_routes_are_isolated() {
         let stats = Stats::default();
-        let first = stats.claim(ip(2)).unwrap();
-        assert!(stats.claim(ip(2)).is_err());
-        let mut other = stats.claim(ip(3)).unwrap();
-        for _ in 0..33 {
+        let first = stats.claim(ip(2), false).unwrap();
+        assert!(stats.claim(ip(2), false).is_err());
+        let mut other = stats.claim(ip(3), false).unwrap();
+        for _ in 0..=SINGLE_QUEUE {
             stats.forward(ip(1), &packet(1, 2));
         }
         stats.forward(ip(1), &packet(9, 3));
@@ -426,6 +638,45 @@ mod tests {
         assert_eq!(stats.dropped.load(Ordering::Relaxed), 3);
         assert!(!stats.connected(ip(2)));
         assert!(stats.connected(ip(3)));
+    }
+
+    #[tokio::test]
+    async fn waiting_packet_does_not_follow_a_replaced_route() {
+        let stats = Stats {
+            sole_peer: true,
+            ..Stats::default()
+        };
+        let route = stats.claim(ip(2), true).unwrap();
+        let data = packet(1, 2);
+        for _ in 0..MAIN_QUEUE {
+            assert!(stats.forward(ip(1), &data).is_none());
+        }
+        let pending = stats.forward(ip(1), &data).unwrap();
+        drop(route);
+        let mut new = stats.claim(ip(2), true).unwrap();
+        stats
+            .wait_for_slot(
+                pending,
+                &data,
+                tokio::time::Instant::now() + Duration::from_secs(1),
+            )
+            .await;
+        assert!(new.rx.try_recv().is_err());
+        assert_eq!(stats.dropped.load(Ordering::Relaxed), 1);
+        for _ in 0..MAIN_QUEUE {
+            assert!(stats.forward(ip(1), &data).is_none());
+        }
+        let pending = stats.forward(ip(1), &data).unwrap();
+        new.rx.try_recv().unwrap();
+        stats
+            .wait_for_slot(
+                pending,
+                &data,
+                tokio::time::Instant::now() + Duration::from_secs(1),
+            )
+            .await;
+        assert_eq!(new.rx.len(), MAIN_QUEUE);
+        assert_eq!(stats.dropped.load(Ordering::Relaxed), 1);
     }
 
     #[tokio::test]
