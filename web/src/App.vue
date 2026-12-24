@@ -103,7 +103,7 @@ function more(first=false){
         </template>
       </nav>
       <div class="rail-footer">
-        <ReleaseBadge v-if="summary" :version="summary.version"/>
+        <ReleaseBadge v-if="summary" :key="summary.instance_id" :version="summary.version"/>
       </div>
     </aside>
     <main>
