@@ -1,100 +1,55 @@
-# Native TCP client for v0.3.1. Pair with the adjacent rfrps.toml.
-# Check with rfrpc verify -c rfrpc.toml, then run rfrpc -c rfrpc.toml.
-# Test with a local HTTP app on 127.0.0.1:8080 and curl http://127.0.0.1:6000/.
-schema_version = 1 # Configuration schema, independent of the rfrp release.
+# Minimal native client config (v0.3.1), paired with rfrps.toml.
+# Validate: rfrpc verify -c rfrpc.toml   |   Start: rfrpc -c rfrpc.toml
+schema_version = 1
 mode = "native"
-# Replace the loopback address with the gateway DNS name or IP on a second host.
+
+# Replace 127.0.0.1 with your public server IP or hostname.
 server = "127.0.0.1:7443"
-# This stable label identifies the instance. Only auth.name selects an account.
 client_id = "studio"
 
-# Allow same-user status checks and target changes. Enable only the permissions you need.
+# Allow same-user CLI status (`rfrpc st`) and live config reloads (`rfrpc reload`).
 local_status = true
 local_reload = true
 dynamic_services = true
-# Optional: save CLI-managed mappings separately. The directory containing
-# routes.store must be writable. For a working example see dual/client.toml.
+# For Store writes, uncomment the next line and restart with a writable directory.
+# Authorize any new port on the gateway first.
 # store_file = "routes.store"
-# Enable only the changes you need while this client is running.
-dynamic_pool = false       # Reload the number of spare connections.
-dynamic_backends = false   # Reload backend types and settings.
-dynamic_pool_limit = false # Allow the gateway to change the pool limit.
-dynamic_ports = false      # Pause unauthorized ports instead of rejecting all mappings.
+dynamic_pool = false
+dynamic_backends = false
+dynamic_pool_limit = false
+dynamic_ports = false
 
 [auth]
 method = "token"
-# For named access, also enable auth.users.office on the gateway, uncomment
-# name below and REPLACE connection.key with the independent office.token.
-# name = "office"
-# The file must contain the gateway Connection Key, not the dashboard password.
+# For global access, use the gateway's connection.key.
 token_file = "connection.key"
+# For named access, remove the token_file line above and uncomment BOTH lines.
+# Use the matching office.token from [auth.users.office] on the gateway.
+# name = "office"
+# token_file = "office.token"
 
 [transport]
-# Set "quic" on both peers for a UDP tunnel.
-# For an HTTP reverse proxy, use "websocket" and forward Upgrade headers.
-# Use "wss" only if the proxy passes TLS through to the gateway.
-protocol = "tcp"
-# websocket_path = "/rfrp"  # WS and WSS only. Match the gateway path.
-# dial_timeout_ms = 10000    # Wait up to 10 seconds to connect to the gateway.
-# source_ip = "192.0.2.10"   # Only use an IP assigned to this client.
-# dns_server = "192.168.1.1" # Optional first-hop resolver. Default port is 53.
-# proxy_from_env = true      # Read proxy variables at startup. Disabled by default.
+protocol = "tcp"                # Match the server ("tcp", "quic", "websocket", or "wss")
 encryption = "required"
-# Omit compression for automatic Zstandard. Set "off" to disable it for this client.
-# compression = "auto"
-# Try multiplexing for frequent short connections. QUIC and OIDC require it.
-# multiplex = true
-# Keep two spare connections ready, or set 0 to disable prewarming.
-# Keep "auto" to scale idle connections as needed, or set an integer from 0 to 16.
-# pool_count = 2
-
-# Optional outbound proxy. Use a protected connection
-# when sending proxy credentials. This table overrides environment proxies and NO_PROXY.
-# [transport.proxy]
-# type = "https"
-# address = "proxy.example.com:8443"
-# user = "edge"
-# password_file = "proxy.pass"
+# compression = "auto"          # "auto" (default), "on", or "off"
+# multiplex = true              # Optional: share one connection across many short streams
 
 [log]
 to = "console"
 level = "info"
 format = "json"
 
-# Repeat this table for each mapping. Use a unique name within this client.
+# Forward server TCP port 6000 -> local 127.0.0.1:8080.
+# Repeat [[services]] to expose additional ports.
 [[services]]
 name = "web"
-type = "tcp"
-# Port requested on the gateway. The alternative spelling is port = 6000.
-# Use ":0" for automatic TCP/UDP allocation within the gateway's allowlist.
-# Run rfrpc st in the same directory to see the assigned port.
-listen = ":6000"
-# This address is resolved and dialed from the client.
+type = "tcp"                    # "tcp", "udp", "http", "https", "tcpmux", "ptcp", "pudp", or "vnet"
+listen = ":6000"                # Or `port = 6000` (use ":0" for an auto-assigned port)
 target = "127.0.0.1:8080"
-# Omit to inherit. Use "off" for encrypted or precompressed traffic, or for
-# data that mixes secrets with untrusted input. Use "on" to try every eligible block.
-# compression = "off"
-# For large file transfers, try a dedicated connection.
-# multiplex = false
 
-# To add a second service, grant 6001 on the gateway and apply the account
-# policy first. Then preview this edit with rfrpc reload --dry-run -j.
-# [[services]]
-# name = "docs"
-# listen = ":6001"
-# target = "127.0.0.1:8081"
-
-# Alternatively, add UDP on the SAME gateway port as TCP. Use a UDP
-# backend on 127.0.0.1:8080 and publish 6000/udp separately in Docker.
+# Example: forward UDP on port 6000 as well.
 # [[services]]
 # name = "echo"
 # type = "udp"
 # port = 6000
 # target = "127.0.0.1:8080"
-# compression = "off"
-# Override multiplexing for this service only.
-# multiplex = false
-
-# Linux TCP only: replace the web service's target with ONE of these values.
-# target = "unix:@echo"    # Abstract socket in the client's network namespace.
-# target = "unix:./@echo"  # File named @echo beside this configuration.
