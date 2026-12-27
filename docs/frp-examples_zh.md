@@ -222,7 +222,9 @@ ops = ["NewProxy"]
 
 ## SSH 网关
 
-让未安装 `frpc` 的机器直接用系统 `ssh -R` 注册映射。在 `frps.toml` 添加：
+在 `rfrps --mode frp` 上启用 SSH 网关后，内网机器可直接用 OpenSSH 注册映射。SSH 的用户名固定为 `v0`。普通 `frpc` 的 Token 登录和[原生 SSH 公钥转发](configuration_zh.md#ssh-反向转发)不受影响。
+
+**使用公钥。** 在网关生成主机密钥 `ssh-keygen -t ed25519 -N '' -f ssh_host`，已有主机密钥请继续使用。在内网机器生成 `ssh-keygen -t ed25519 -C team -f guide_id`，只把 `guide_id.pub` 交给网关。把以下字段加到 `frps.toml` 顶层，确认 `allowPorts` 允许 `6000`，再启动或重启网关。
 
 ```toml
 sshTunnelGateway.bindPort = 6022
@@ -230,11 +232,19 @@ sshTunnelGateway.privateKeyFile = "ssh_host"
 sshTunnelGateway.authorizedKeysFile = "guide_id.pub"   # 使用不含附加选项的标准公钥行
 ```
 
-在客户端机器发起反向映射：
+一旦配置 `authorizedKeysFile`，SSH 只接受授权公钥，不能回退到密码。每个公钥单独一行，非空注释决定映射归属。首次连接时，用可信渠道取得的 `rfrps ssh` 主机指纹与 OpenSSH 显示的指纹核对。将下方地址换成实际网关地址。
 
 ```sh
-ssh -T -i guide_id -p 6022 -R :80:127.0.0.1:8080 v0@203.0.113.10 tcp --proxy_name via-ssh --remote_port 6000
+ssh -T -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes -i guide_id -p 6022 -R :80:127.0.0.1:8080 v0@203.0.113.10 tcp --proxy_name via-ssh --remote_port 6000
 ```
+
+**使用 Token（v0.3.1 之后的源码版本）。** 如果不使用公钥，省略 `sshTunnelGateway.authorizedKeysFile`，配置[非空 frp Token](frp-settings_zh.md#token)并重启网关。核对主机指纹后，在 SSH 密码提示中输入该 Token。SSH 密码上限为 4096 字节。旧脚本要移除代理声明中的 `-t` 或 `--token`，无人值守部署推荐改用公钥。此登录方式不适用于官方 `frps` 或已发布的 rfrp v0.3.1。
+
+```sh
+ssh -T -o PreferredAuthentications=password -o ExitOnForwardFailure=yes -p 6022 -R :80:127.0.0.1:8080 v0@203.0.113.10 tcp --proxy_name via-ssh --remote_port 6000
+```
+
+两种方式选一种。`-R` 中的 `80` 标识 SSH 转发通道，实际映射端口由 `--remote_port 6000` 指定。看到 `RemoteAddress` 后再访问服务。
 
 ## VirtualNet
 

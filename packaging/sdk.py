@@ -29,7 +29,7 @@ def check_consumers(folder):
 
     cli = {"clap", "rfrp-management", "rfrpc", "rfrps", "prometheus-client"}
     client_only = {"s2n-quic", "negotiate-auth"}
-    server_only = {"rfrp-server", "russh"}
+    server_only = {"rfrp-server", "rfssh"}
     check_tree("rfrp-client", cli | server_only)
     check_tree("rfrp-server", cli | client_only)
     # Both engines compile the shared DNS resolver. The server's in-process
@@ -74,12 +74,8 @@ def audit(folder, v, output):
             required(info["package"]["documentation"] == f"https://docs.rs/{name}", name)
             for lib in ("gtmpl_ng", "gtmpl_value_ng"):
                 required(read(f"licenses/{lib}.LICENSE"), "Missing template library license")
-            if role == "server":
-                required("russh" not in info["dependencies"] and read("licenses/russh.LICENSE"),
-                         "Expected a bundled SSH transport with its license")
-                for file in ("session.rs", "encrypted.rs"):
-                    path = "src/russh/server/" + file
-                    required(read(path) == (folder / name / path).read_bytes(), f"Stale SDK module {path}")
+            required(("rfssh" in info["dependencies"]) == (role == "server"),
+                     "Only the server SDK should depend on rfssh")
             for sample in (f"native_{role}.rs", f"native_{role}.toml"):
                 required(read("examples/" + sample) == (ROOT / "sdk/rust" / role / "examples" / sample).read_bytes(),
                          f"Stale {name}/{sample}")

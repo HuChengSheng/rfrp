@@ -5,53 +5,129 @@ mod keys;
 pub(crate) mod native;
 use super::*;
 pub(crate) use keys::Settings;
-use russh::{
-    server::{self, Auth, Handle, Session},
-    Channel, ChannelId, MethodKind, MethodSet,
+use rfssh::{
+    forwarding::{ForwardLease, ForwardRequest, ForwardTable},
+    identity::KeyPair,
+    Capacity, Channel, ChannelEvent, ChannelKind, Connection, Incoming, Limits, Policy, Request,
+    Server, ServerAuth, SourceLimits,
 };
 use std::{net::SocketAddr, path::PathBuf};
-use tokio::net::{TcpListener, TcpStream};
+use subtle::ConstantTimeEq;
+use tokio::{
+    io::AsyncWriteExt,
+    net::{TcpListener, TcpStream},
+};
 use tokio_util::{compat::TokioAsyncReadCompatExt, sync::CancellationToken};
+use zeroize::Zeroizing;
+
+type Lease = ForwardLease<()>;
+const MAX_SESSIONS: usize = 32;
 
 pub(crate) struct Listener {
     listener: TcpListener,
-    server: Arc<server::Config>,
+    host: Value,
+    login: Login,
 }
 
-fn transport(key: russh::keys::PrivateKey, methods: MethodSet) -> Arc<server::Config> {
-    Arc::new(server::Config {
-        keys: vec![key],
-        methods,
-        max_auth_attempts: 4,
-        auth_rejection_time_initial: Some(Duration::ZERO),
-        inactivity_timeout: Some(Duration::from_secs(120)),
-        keepalive_interval: Some(Duration::from_secs(30)),
-        keepalive_max: 3,
-        window_size: 256 * 1024,
-        channel_buffer_size: 16,
-        ..Default::default()
-    })
+fn transport(
+    host: &KeyPair,
+    auth: ServerAuth,
+    capacity: Capacity,
+    handshake: Duration,
+) -> rfssh::server::ServerBuilder {
+    let limits = Limits {
+        // A healthy idle reverse tunnel stays open. Keepalives detect dead peers.
+        idle: None,
+        handshake,
+        max_channels: MAX_FLOWS + 1,
+        max_opening: MAX_FLOWS,
+        ..Limits::gateway()
+    };
+    Server::builder()
+        .host_key(host)
+        .authentication(auth.attempts(4))
+        .policy(Policy::modern().with_rsa(true).with_ecdsa(true))
+        .limits(limits)
+        .capacity(capacity)
+}
+
+#[derive(Clone)]
+enum Login {
+    Keys {
+        host: KeyPair,
+        path: PathBuf,
+        capacity: Capacity,
+    },
+    Token(Server),
+}
+
+impl Login {
+    async fn accept(self, stream: TcpStream) -> Result<(Connection, Option<Authorized>)> {
+        match self {
+            Self::Token(server) => {
+                let peer = stream.peer_addr()?;
+                Ok((server.for_source(peer.ip()).accept(stream).await?, None))
+            }
+            Self::Keys {
+                host,
+                path,
+                capacity,
+            } => {
+                // Each login sees one complete snapshot. Rotation never changes
+                // the identity of an already authenticated session.
+                let (auth, mut entries) =
+                    tokio::task::spawn_blocking(move || keys::authorized(&path)).await??;
+                let conn = transport(&host, auth, capacity, TIMEOUT)
+                    .build()?
+                    .accept(stream)
+                    .await?;
+                let fingerprint = conn
+                    .principal()
+                    .and_then(|p| p.fingerprint.as_deref())
+                    .context("SSH public key required")?;
+                let entry = entries
+                    .remove(fingerprint)
+                    .context("unregistered SSH public key")?;
+                let assigned = Authorized {
+                    user: entry.user,
+                    key: keys::client_identity(&entry.algorithm, fingerprint),
+                };
+                Ok((conn, Some(assigned)))
+            }
+        }
+    }
 }
 
 impl Listener {
     pub(crate) fn host_identity(&self) -> Value {
-        keys::public_identity(self.server.keys[0].public_key())
+        self.host.clone()
     }
 
     pub(crate) async fn bind(cfg: &Config) -> Result<Self> {
         let settings = cfg.ssh_tunnel_gateway.clone();
-        let mut methods = MethodSet::empty();
-        if settings.authorized().is_some() {
-            methods.push(MethodKind::PublicKey);
-        } else {
-            ensure!(
-                cfg.auth.method() == "token" && !cfg.auth.token.is_empty(),
-                "SSH gateway requires a nonempty token or authorizedKeysFile"
-            );
-            methods.push(MethodKind::None);
-        }
         let key = tokio::task::spawn_blocking(move || settings.host_key()).await??;
-        let server = transport(key, methods);
+        let host = keys::public_identity(&key.public_identity());
+        let capacity = Capacity::new(MAX_SESSIONS, MAX_SESSIONS, MAX_SESSIONS * (MAX_FLOWS + 1))?;
+        let login = if let Some(path) = cfg.ssh_tunnel_gateway.authorized() {
+            Login::Keys {
+                host: key,
+                path: path.to_owned(),
+                capacity,
+            }
+        } else {
+            let token = Zeroizing::new(cfg.auth.token.clone());
+            let auth = ServerAuth::password_fn(move |user, supplied| {
+                user == "v0" && bool::from(token.as_slice().ct_eq(supplied))
+            })
+            .banner(
+                "Enter the frp token at the SSH password prompt. Do not pass -t or --token.\r\n",
+            );
+            // Interactive users need time to check the fingerprint and paste the token.
+            let server = transport(&key, auth, capacity, Duration::from_secs(60))
+                .source_limits(SourceLimits::default())
+                .build()?;
+            Login::Token(server)
+        };
         let listener = TcpListener::bind((cfg.bind_addr, cfg.ssh_tunnel_gateway.bind_port))
             .await
             .context("bind sshTunnelGateway.bindPort")?;
@@ -61,7 +137,8 @@ impl Listener {
         ));
         Ok(Self {
             listener,
-            server,
+            host,
+            login,
         })
     }
 
@@ -71,7 +148,7 @@ impl Listener {
         services: Services,
         capacity: Arc<Semaphore>,
     ) -> Result<()> {
-        let slots = Arc::new(Semaphore::new(32));
+        let slots = Arc::new(Semaphore::new(MAX_SESSIONS));
         let mut tasks = JoinSet::new();
         loop {
             tokio::select! {
@@ -81,11 +158,11 @@ impl Listener {
                 pair = crate::accept_tcp(&self.listener, &cfg.log) => {
                     let (stream, peer) = pair?;
                     let Ok(slot) = slots.clone().try_acquire_owned() else { continue };
-                    let (server, cfg, services, capacity) =
-                        (self.server.clone(), cfg.clone(), services.clone(), capacity.clone());
+                    let (login, cfg, services, capacity) =
+                        (self.login.clone(), cfg.clone(), services.clone(), capacity.clone());
                     tasks.spawn(async move {
                         let _slot = slot;
-                        if connection(stream, peer, server, &cfg, services, capacity).await.is_err() {
+                        if connection(stream, peer, login, &cfg, services, capacity).await.is_err() {
                             // Keep SSH payloads and plugin rejection text out of logs.
                             cfg.log.debug(format_args!("SSH connection ended from {peer}"));
                         }
@@ -102,238 +179,132 @@ struct Authorized {
 }
 
 struct Start {
-    channel: ChannelId,
-    forward: (String, u32),
+    forward: Lease,
     declaration: String,
     assigned: Option<Authorized>,
 }
 
-struct Handler {
-    keys: Option<PathBuf>,
-    assigned: Option<Authorized>,
-    start: Option<oneshot::Sender<Start>>,
-    session: Option<ChannelId>,
-    forward: Option<(String, u32)>,
-    declaration: Option<String>,
-    done: CancellationToken,
-}
-
-impl Handler {
-    fn ready(&mut self) {
-        if let (Some(channel), Some(forward), Some(_)) =
-            (self.session, &self.forward, &self.declaration)
-        {
-            if let Some(tx) = self.start.take() {
-                let _ = tx.send(Start {
-                    channel,
-                    forward: forward.clone(),
-                    declaration: self.declaration.take().unwrap(),
-                    assigned: self.assigned.take(),
-                });
+// SSH permits the session and remote forward to arrive in either order.
+// The exec payload is a bounded frp declaration, never a shell command.
+async fn declaration(
+    conn: &mut Connection,
+    table: &mut ForwardTable,
+) -> Result<(Channel, Lease, String)> {
+    let mut control: Option<Channel> = None;
+    let mut forward = None;
+    let mut command = None;
+    while forward.is_none() || command.is_none() {
+        tokio::select! {
+            incoming = conn.incoming() => match incoming.context("SSH connection closed")? {
+                Incoming::Channel(open) if open.kind == ChannelKind::Session && control.is_none() => {
+                    control = Some(open.accept()?);
+                }
+                Incoming::Channel(open) => open.reject()?,
+                Incoming::Global(global) => {
+                    let Ok(request) = ForwardRequest::parse(global) else { continue };
+                    if request.is_cancel() {
+                        if table.cancel(request).is_ok() { bail!("SSH forwarding cancelled"); }
+                        continue;
+                    }
+                    let Some(port) = request.endpoint().port() else { continue };
+                    if forward.is_some() || port == 0 {
+                        request.reject()?;
+                        continue;
+                    }
+                    forward = Some(table.approve(request, port, ())?);
+                }
+            },
+            event = async { control.as_mut()?.next_event().await }, if control.is_some() => {
+                match event {
+                    Some(ChannelEvent::Request(req)) => {
+                        if let Request::Exec(data) = &req.request {
+                            if command.is_none() && data.len() <= 10_240 {
+                                command = Some(std::str::from_utf8(data)?.to_owned());
+                                req.respond(true)?;
+                                continue;
+                            }
+                        }
+                        req.respond(false)?;
+                    }
+                    None | Some(ChannelEvent::Closed) => bail!("SSH command channel closed"),
+                    _ => {}
+                }
             }
         }
     }
+    Ok((
+        control.context("SSH session required")?,
+        forward.context("SSH forward required")?,
+        command.context("SSH declaration required")?,
+    ))
 }
 
-impl server::Handler for Handler {
-    type Error = anyhow::Error;
-
-    async fn auth_none(&mut self, _: &str) -> Result<Auth> {
-        Ok(if self.keys.is_none() {
-            Auth::Accept
-        } else {
-            Auth::reject()
-        })
-    }
-
-    async fn auth_publickey(
-        &mut self,
-        _: &str,
-        key: server::VerifiedPublicKey<'_>,
-    ) -> Result<Auth> {
-        let Some(path) = self.keys.clone() else {
-            return Ok(Auth::reject());
-        };
-        let offered = key.public_key.clone();
-        let user = tokio::task::spawn_blocking(move || keys::authorized(&path, Some(&offered))).await??;
-        self.assigned = user.map(|user| {
-            let mut identity = keys::public_identity(key.public_key);
-            identity["signature"] = key.algorithm.as_str().into();
-            Authorized { user, key: identity }
-        });
-        Ok(if self.assigned.is_some() {
-            Auth::Accept
-        } else {
-            Auth::reject()
-        })
-    }
-
-    async fn tcpip_forward(&mut self, host: &str, port: &mut u32, _: &mut Session) -> Result<bool> {
-        if self.forward.is_some()
-            || host.len() > 255
-            || !host.chars().all(printable)
-            || !(1..=65535).contains(port)
-        {
-            return Ok(false);
+async fn wait_for_cancel(conn: &mut Connection, table: &mut ForwardTable) -> Result<()> {
+    while let Some(input) = conn.incoming().await {
+        match input {
+            Incoming::Channel(open) => open.reject()?,
+            Incoming::Global(global) => {
+                let Ok(request) = ForwardRequest::parse(global) else {
+                    continue;
+                };
+                if request.is_cancel() && table.cancel(request).is_ok() {
+                    break;
+                }
+            }
         }
-        self.forward = Some((host.to_owned(), *port));
-        self.ready();
-        Ok(true)
     }
-
-    async fn cancel_tcpip_forward(
-        &mut self,
-        host: &str,
-        port: u32,
-        _: &mut Session,
-    ) -> Result<bool> {
-        let matched = self
-            .forward
-            .as_ref()
-            .is_some_and(|(h, p)| h == host && *p == port);
-        if matched {
-            self.done.cancel();
-        }
-        Ok(matched)
-    }
-
-    async fn channel_open_session(
-        &mut self,
-        channel: Channel<server::Msg>,
-        reply: server::ChannelOpenHandle,
-        _: &mut Session,
-    ) -> Result<()> {
-        if self.session.is_none() {
-            self.session = Some(channel.id());
-            reply.accept().await;
-        }
-        Ok(())
-    }
-
-    async fn exec_request(
-        &mut self,
-        id: ChannelId,
-        data: &[u8],
-        session: &mut Session,
-    ) -> Result<()> {
-        if self.session != Some(id)
-            || self.start.is_none()
-            || self.declaration.is_some()
-            || data.len() > 10_240
-        {
-            session.channel_failure(id)?;
-            return Ok(());
-        }
-        self.declaration = Some(std::str::from_utf8(data)?.to_owned());
-        session.channel_success(id)?;
-        self.ready();
-        Ok(())
-    }
-
-    async fn shell_request(&mut self, id: ChannelId, session: &mut Session) -> Result<()> {
-        session.channel_failure(id)?;
-        Ok(())
-    }
-
-    async fn subsystem_request(
-        &mut self,
-        id: ChannelId,
-        _: &str,
-        session: &mut Session,
-    ) -> Result<()> {
-        session.channel_failure(id)?;
-        Ok(())
-    }
-
-    async fn channel_close(&mut self, id: ChannelId, _: &mut Session) -> Result<()> {
-        if self.session == Some(id) {
-            self.done.cancel();
-        }
-        Ok(())
-    }
+    Ok(())
 }
 
 async fn connection(
     stream: TcpStream,
     peer: SocketAddr,
-    server: Arc<server::Config>,
+    login: Login,
     cfg: &Config,
     services: Services,
     capacity: Arc<Semaphore>,
 ) -> Result<()> {
     stream.set_nodelay(true)?;
-    let done = CancellationToken::new();
-    let (tx, rx) = oneshot::channel();
-    let handler = Handler {
-        keys: cfg.ssh_tunnel_gateway.authorized().map(PathBuf::from),
-        assigned: None,
-        start: Some(tx),
-        session: None,
-        forward: None,
-        declaration: None,
-        done: done.clone(),
+    let (mut conn, assigned) = login.accept(stream).await?;
+    let mut table = ForwardTable::new(&conn)?.with_limit(1);
+    let (mut control, forward, declaration) =
+        timeout(TIMEOUT, declaration(&mut conn, &mut table)).await??;
+    let start = Start {
+        forward,
+        declaration,
+        assigned,
     };
-    let deadline = tokio::time::Instant::now() + TIMEOUT;
-    let (handle, driver) =
-        tokio::time::timeout_at(deadline, server::start_stream(server, stream, handler)).await??;
-    tokio::pin!(driver);
-    let start = tokio::select! {
-        biased;
-        _ = done.cancelled() => return Ok(()),
-        result = &mut driver => return result,
-        request = tokio::time::timeout_at(deadline, rx) => request??,
-    };
-    let channel = start.channel;
     let result = tokio::select! {
-        biased;
-        _ = done.cancelled() => return Ok(()),
-        result = &mut driver => return result,
-        result = publish(start, peer, cfg, services, &handle, capacity) => result,
+        stopped = wait_for_cancel(&mut conn, &mut table) => return stopped,
+        result = publish(start, peer, cfg, services, &mut control, capacity) => result,
     };
-    let (status, message) = if result.is_ok() {
-        (0, command::HELP)
-    } else {
-        (
-            1,
-            "SSH proxy request rejected. Check credentials, options and port policy.\n",
-        )
-    };
-    // Drive the transport until the client receives the final status or leaves.
-    let finish = async {
-        let _ = handle.data(channel, message.as_bytes()).await;
-        let _ = handle.exit_status_request(channel, status).await;
-        let _ = handle.eof(channel).await;
-        let _ = handle.close(channel).await;
-        done.cancelled().await;
-    };
-    tokio::select! {
-        _ = &mut driver => {}
-        _ = timeout(Duration::from_secs(1), finish) => {}
+    if !conn.is_closed() {
+        let (status, message) = if result.is_ok() {
+            (0, command::HELP)
+        } else {
+            (1, "SSH proxy rejected. Check options and port policy. Supply credentials at SSH login only.\n")
+        };
+        let finish = async {
+            control.write_all(message.as_bytes()).await?;
+            control.notify(Request::ExitStatus(status))?;
+            control.shutdown().await?;
+            control.close().await
+        };
+        let _ = timeout(Duration::from_secs(1), finish).await;
     }
     result
 }
 
 pub(crate) struct Forward {
-    handle: Handle,
-    host: String,
-    port: u32,
+    lease: Lease,
     pub(crate) stopped: CancellationToken,
-    pub(crate) work_token: Option<Vec<u8>>,
+    pub(crate) work_token: Option<Zeroizing<Vec<u8>>>,
 }
 
 impl Forward {
     pub(crate) async fn open(&self, peer: Option<SocketAddr>) -> Result<Stream> {
         let peer = peer.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 0)));
-        let channel = self
-            .handle
-            .channel_open_forwarded_tcpip(
-                self.host.clone(),
-                self.port,
-                peer.ip().to_string(),
-                u32::from(peer.port()),
-            )
-            .await?;
-        let io: frp_wire::websocket::BoxedIo = Box::new(channel.into_stream());
+        let io: frp_wire::websocket::BoxedIo = Box::new(self.lease.open(peer).await?);
         Ok(Stream::Right(io.compat()))
     }
 }
@@ -343,7 +314,7 @@ async fn publish(
     peer: SocketAddr,
     cfg: &Config,
     services: Services,
-    handle: &Handle,
+    control: &mut Channel,
     capacity: Arc<Semaphore>,
 ) -> Result<()> {
     let user = start.assigned.as_ref().map(|a| a.user.as_str());
@@ -355,15 +326,6 @@ async fn publish(
         key_auth == cfg.ssh_tunnel_gateway.authorized().is_some(),
         "SSH auth method mismatch"
     );
-    if !key_auth {
-        use subtle::ConstantTimeEq;
-        ensure!(
-            cfg.auth.method() == "token"
-                && !cfg.auth.token.is_empty()
-                && bool::from(cfg.auth.token.as_slice().ct_eq(command.token.as_bytes())),
-            "invalid token"
-        );
-    }
     let _slot = capacity.try_acquire_owned()?;
     let mut login = json!({"version":VERSION, "user":command.user,"client_id":command.client,
         "client_address":peer.to_string(), "client_spec":{"type":"ssh-tunnel","always_auth_pass":key_auth}});
@@ -401,7 +363,10 @@ async fn publish(
             .acquire(&run, &command.user, &client, None, controls::Origin::Ssh),
     )
     .await??;
-    let _session = services.state.ssh_session(&run, &client, &login, peer, start.assigned.map(|a| a.key));
+    let _session =
+        services
+            .state
+            .ssh_session(&run, &client, &login, peer, start.assigned.map(|a| a.key));
     let lifecycle = crate::embedded::Lifecycle::default();
     let _cancel = lifecycle.stopped.clone().drop_guard();
     let hooks = cfg
@@ -427,11 +392,9 @@ async fn publish(
             .additional_scopes
             .contains(&rfrp_config::compat::AuthScope::NewWorkConns);
     let link = Forward {
-        handle: handle.clone(),
-        host: start.forward.0,
-        port: start.forward.1,
+        lease: start.forward,
         stopped: lifecycle.stopped.clone(),
-        work_token: sign_work.then(|| command.token.into_bytes()),
+        work_token: sign_work.then(|| Zeroizing::new(cfg.auth.token.clone())),
     };
     let (tcp, mut accepted) = mpsc::channel(MAX_FLOWS);
     let mut proxies = Proxies {
@@ -465,13 +428,16 @@ async fn publish(
     };
     let remote = timeout(TIMEOUT, proxies.register(&proxy)).await??;
     let text = format!("\nfrp (via SSH) (Ctrl+C to quit)\n\nUser: {}\nProxyName: {name}\nType: {kind}\nRemoteAddress: {remote}\n", command.user);
-    timeout(TIMEOUT, handle.data(start.channel, text.into_bytes()))
-        .await?
-        .map_err(|_| anyhow::anyhow!("SSH command channel closed"))?;
+    timeout(TIMEOUT, control.write_all(text.as_bytes())).await??;
     let mut flows = JoinSet::new();
     loop {
         tokio::select! {
-            _ = lifecycle.stopped.cancelled() => bail!("SSH channel open timeout"),
+            event = control.next_event() => match event {
+                None | Some(ChannelEvent::Closed) => return Ok(()),
+                Some(ChannelEvent::Request(req)) => req.respond(false)?,
+                _ => {}
+            },
+            _ = lifecycle.stopped.cancelled() => return Ok(()),
             Some(request) = accepted.recv() => {
                 while flows.len() >= MAX_FLOWS && flows.try_join_next().is_some() {}
                 if flows.len() < MAX_FLOWS { flows.spawn(request.relay(owner.clone(), false)); }

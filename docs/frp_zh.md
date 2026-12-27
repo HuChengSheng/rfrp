@@ -219,6 +219,7 @@ rfrps --mode frp verify --upstream -c frps.toml
 | `A09` | XTCP IPv6 直连打洞 | 当前仅使用 IPv4 打洞候选，IPv6 环境请配 STCP 回退。 |
 | `A10` | Windows VirtualNet | Windows 客户端暂无 TUN 虚拟网卡支持。 |
 | `A11` | 带附加限制选项的 SSH 公钥行 | `rfrps` 要求干净的标准公钥行，请为 SSH 网关准备独立公钥文件。 |
+| `A11` | 在 SSH 代理命令中传 `-t` 或 `--token`（v0.3.1 之后的源码版本） | [使用公钥或在 SSH 密码提示中输入 Token](frp-examples_zh.md#ssh-网关)。配置公钥后不允许密码登录。 |
 | `A17` | SOCKS5 `BIND` 与 `UDP ASSOCIATE` | 两端实现都只支持 TCP `CONNECT`。转发 UDP 请用 `udp` 或 `sudp`。 |
 | `D06` | Go 运行时 `pprof`（`heap`/`goroutine`/`trace`） | Rust 进程分别返回 `404` / `501`。 |
 | `D08` | frp 模式 SDK 的 Web、监控、Store 和 SSH 网关 | 这些功能需使用独立程序。原生 SDK 另有客户端 Store 接口和可选的服务端 SSH 监听。 |

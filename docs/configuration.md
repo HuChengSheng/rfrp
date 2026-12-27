@@ -571,6 +571,8 @@ When you do not want to install `rfrpc` on a private host, enable `[ssh]` on `rf
 ssh -NT -i ./studio -p 2222 -o ExitOnForwardFailure=yes -R 6000:127.0.0.1:8080 studio@203.0.113.10
 ```
 
+On first use, check the host fingerprint against `rfrps ssh` on the gateway. In source builds after v0.3.1, `-R 0:127.0.0.1:8080` selects the first free entry in `ports` at or above 1024. Request lower ports explicitly and grant the gateway permission to bind them. RSA logins show `rsa-sha2` without distinguishing SHA-256 and SHA-512.
+
 ### Shared routes and private access over SSH
 
 Map service names to virtual `-R` numbers in `[ssh.users.services]` (e.g., `site = 10080`, which does not open port `10080` publicly), then route traffic to `ssh:studio` via `[[routes]]` (HTTP/HTTPS/TCPMUX) or `[[private_services]]` (relay-only PTCP).

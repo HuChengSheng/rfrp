@@ -7,13 +7,13 @@ use std::collections::BTreeMap;
 pub(super) struct Command {
     pub user: String,
     pub client: String,
-    pub token: String,
     pub proxy: Value,
 }
 
 pub(super) const HELP: &str = "frp (via SSH)\n\
 Usage: ssh -R :80:HOST:PORT v0@GATEWAY TYPE [OPTIONS]\n\
-  --proxy_name NAME (-n)  --user USER (-u)  --client-id ID  --token TOKEN (-t)\n\
+  --proxy_name NAME (-n)  --user USER (-u)  --client-id ID\n\
+  Authenticate with a public key or enter the token at the SSH password prompt.\n\
   --metadatas key=value  --annotations key=value\n\
   Repeat list options to append entries. Each map key must be unique.\n\
   tcp      --remote_port PORT (-r)\n\
@@ -47,15 +47,18 @@ pub(super) fn parse(input: &str, assigned: Option<&str>) -> Result<Option<Comman
             return Ok(None);
         }
         let (name, inline) = if let Some(long) = flag.strip_prefix("--") {
-            let (key, value) = long.split_once('=').map_or((long, None), |(k, v)| (k, Some(v)));
+            let (key, value) = long
+                .split_once('=')
+                .map_or((long, None), |(k, v)| (k, Some(v)));
             (key.replace('-', "_"), value)
         } else {
             let short = flag.strip_prefix('-').context("invalid SSH flag")?;
-            let (key, rest) = short.split_at_checked(1).context("invalid short SSH flag")?;
+            let (key, rest) = short
+                .split_at_checked(1)
+                .context("invalid short SSH flag")?;
             let name = match key {
                 "n" => "proxy_name",
                 "u" => "user",
-                "t" => "token",
                 "r" => "remote_port",
                 "d" => "custom_domain",
                 _ => bail!("unsupported short SSH option"),
@@ -63,24 +66,42 @@ pub(super) fn parse(input: &str, assigned: Option<&str>) -> Result<Option<Comman
             let value = (!rest.is_empty()).then(|| rest.strip_prefix('=').unwrap_or(rest));
             (name.to_owned(), value)
         };
-        let value = inline.or_else(|| args.next()).context("missing flag value")?;
+        let value = inline
+            .or_else(|| args.next())
+            .context("missing flag value")?;
         match name.as_str() {
-            "custom_domain" if domain => lists.entry("custom_domains").or_default().extend(flag_list(value)?),
-            "locations" if kind == "http" => lists.entry("locations").or_default().extend(flag_list(value)?),
-            "allow_users" if kind == "stcp" => lists.entry("allow_users").or_default().extend(flag_list(value)?),
+            "custom_domain" if domain => lists
+                .entry("custom_domains")
+                .or_default()
+                .extend(flag_list(value)?),
+            "locations" if kind == "http" => lists
+                .entry("locations")
+                .or_default()
+                .extend(flag_list(value)?),
+            "allow_users" if kind == "stcp" => lists
+                .entry("allow_users")
+                .or_default()
+                .extend(flag_list(value)?),
             "metadatas" | "annotations" => {
-                let field = if name == "metadatas" { "metas" } else { "annotations" };
+                let field = if name == "metadatas" {
+                    "metas"
+                } else {
+                    "annotations"
+                };
                 let map = maps.entry(field).or_default();
                 for item in flag_pairs(value)? {
-                    let (key, entry) = item.split_once('=').context("invalid SSH key=value option")?;
-                    ensure!(!key.is_empty() && map.insert(key.to_owned(), entry.to_owned()).is_none(),
-                        "invalid or duplicate SSH map key");
+                    let (key, entry) = item
+                        .split_once('=')
+                        .context("invalid SSH key=value option")?;
+                    ensure!(
+                        !key.is_empty() && map.insert(key.to_owned(), entry.to_owned()).is_none(),
+                        "invalid or duplicate SSH map key"
+                    );
                 }
             }
             _ => ensure!(values.insert(name, value).is_none(), "duplicate SSH flag"),
         }
     }
-    let token = values.remove("token").unwrap_or_default().to_owned();
     let requested = values.remove("user").unwrap_or_default();
     let user = assigned
         .filter(|s| !s.is_empty())
@@ -110,14 +131,40 @@ pub(super) fn parse(input: &str, assigned: Option<&str>) -> Result<Option<Comman
     }
     for (field, value) in values {
         match field.as_str() {
-            "remote_port" if kind == "tcp" => proxy["remote_port"] = json!(u16::try_from(go_integer(value)?)?),
+            "remote_port" if kind == "tcp" => {
+                proxy["remote_port"] = json!(u16::try_from(go_integer(value)?)?)
+            }
             "sd" if domain => proxy["subdomain"] = json!(value),
             "host_header_rewrite" if kind == "http" => proxy[field] = json!(value),
-            "http_user" | "http_pwd" if matches!(kind, "http" | "tcpmux") => proxy[field] = json!(value),
+            "http_user" | "http_pwd" if matches!(kind, "http" | "tcpmux") => {
+                proxy[field] = json!(value)
+            }
             "mux" if kind == "tcpmux" => proxy["multiplexer"] = json!(value),
             "sk" if kind == "stcp" => proxy["sk"] = json!(value),
             _ => bail!("unsupported SSH option"),
         }
     }
-    Ok(Some(Command { user, client, token, proxy }))
+    Ok(Some(Command {
+        user,
+        client,
+        proxy,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tunnel_declarations_never_take_login_credentials() {
+        for option in ["-t demo", "-tdemo", "--token demo", "--token=demo"] {
+            let declaration = format!("tcp -r 6000 {option}");
+            assert!(parse(&declaration, None).is_err());
+            assert!(parse(&declaration, Some("team")).is_err());
+        }
+        let cmd = parse("tcp -n web -r 6000 -u other", Some("team"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(cmd.proxy["proxy_name"], "team.web");
+    }
 }

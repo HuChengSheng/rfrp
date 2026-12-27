@@ -1,13 +1,13 @@
 [workspace]
 members = ["client", "server", "sdk/rust/client", "sdk/rust/server", "libs/*"]
-exclude = ["vendor/gtmpl-ng", "vendor/gtmpl_value_ng", "vendor/russh"]
+exclude = ["vendor/gtmpl-ng", "vendor/gtmpl_value_ng"]
 resolver = "2"
 
 [workspace.package]
 license = "MIT"
 
 [workspace.dependencies]
-russh = { path = "vendor/russh", default-features = false, features = ["ring", "cipher-aes-gcm", "key-rsa", "key-ecdsa"] }
+rfssh = { version = "0.1.0", default-features = false, features = ["server", "forward", "key-formats", "hybrid", "password"] }
 jiff = "1.1.1"
 portable-atomic = "1.15"
 prometheus-client = { version = "0.26.0", default-features = false }

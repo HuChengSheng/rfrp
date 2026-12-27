@@ -1,9 +1,7 @@
 use anyhow::{ensure, Context, Result};
-use rand::{rngs::OsRng, RngCore};
-use russh::keys::{
-    self,
-    ssh_key::{private::Ed25519Keypair, LineEnding},
-    HashAlg, PrivateKey, PublicKey,
+use rfssh::{
+    identity::{KeyPair, PublicIdentity},
+    ServerAuth,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -42,38 +40,61 @@ fn read(path: &Path, limit: u64) -> Result<Zeroizing<String>> {
     Ok(text)
 }
 
-pub(super) fn public_identity(key: &PublicKey) -> Value {
-    json!({"algorithm": key.algorithm().as_str(), "fingerprint": key.fingerprint(HashAlg::Sha256).to_string()})
+pub(super) fn public_identity(key: &PublicIdentity) -> Value {
+    json!({"algorithm": key.algorithm(), "fingerprint": key.fingerprint()})
+}
+
+pub(super) fn client_identity(algorithm: &str, fingerprint: &str) -> Value {
+    // rfssh verifies SHA-2 for RSA but does not expose which digest was used.
+    // ssh-rsa identifies the key format, never a SHA-1 login signature.
+    let signature = if algorithm == "ssh-rsa" {
+        "rsa-sha2"
+    } else {
+        algorithm
+    };
+    json!({"algorithm": algorithm, "fingerprint": fingerprint, "signature": signature})
 }
 
 // Normalize only the two separators. The complete trailing comment is the
 // assigned identity. Never skip an options field to find a key further in.
-fn parse_entry(line: &str) -> Result<(PublicKey, &str)> {
+fn parse_entry(line: &str) -> Result<(PublicIdentity, &str)> {
     let separator = [' ', '\t'];
     let (algorithm, rest) = line.split_once(separator).context("missing SSH key data")?;
     let rest = rest.trim_start_matches(separator);
     let (encoded, comment) = rest.split_once(separator).unwrap_or((rest, ""));
-    let entry = PublicKey::from_openssh(&format!("{algorithm} {encoded}"))
+    let entry = PublicIdentity::parse(format!("{algorithm} {encoded}").as_bytes())
         .map_err(|_| anyhow::anyhow!("invalid SSH public key"))?;
     Ok((entry, comment.trim()))
 }
 
-pub(super) fn single_key(path: &Path) -> Result<PublicKey> {
+pub(super) fn single_key(path: &Path) -> Result<PublicIdentity> {
     let contents = read(path, 16 * 1024)?;
-    let mut lines = contents.lines().map(str::trim).filter(|s| !s.is_empty() && !s.starts_with('#'));
+    let mut lines = contents
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('#'));
     let line = lines.next().context("missing public key")?;
-    ensure!(lines.next().is_none(), "expected exactly one plain OpenSSH public key");
+    ensure!(
+        lines.next().is_none(),
+        "expected exactly one plain OpenSSH public key"
+    );
     Ok(parse_entry(line)?.0)
 }
 
-pub(super) fn host(path:&Path) -> Result<PrivateKey> {
+pub(super) fn host(path: &Path) -> Result<KeyPair> {
     let text = read(path, 128 * 1024).context("reading SSH host key")?;
-    keys::decode_secret_key(&text, None).context("invalid or encrypted SSH host key")
+    KeyPair::parse(text.as_bytes(), None).context("invalid or encrypted SSH host key")
 }
 
-pub(super) fn authorized(path: &Path, offered: Option<&PublicKey>) -> Result<Option<String>> {
+pub(super) struct Entry {
+    line: usize,
+    pub user: String,
+    pub algorithm: String,
+}
+
+pub(super) fn authorized(path: &Path) -> Result<(ServerAuth, HashMap<String, Entry>)> {
     let contents = read(path, 1024 * 1024).context("reading SSH authorizedKeysFile")?;
-    let mut user = None;
+    let mut auth = ServerAuth::default();
     let mut identities = HashMap::new();
     for (index, raw) in contents.lines().enumerate() {
         let line = raw.trim();
@@ -82,23 +103,30 @@ pub(super) fn authorized(path: &Path, offered: Option<&PublicKey>) -> Result<Opt
         }
         let number = index + 1;
         // Never strip options such as restrict or no-port-forwarding.
-        let (entry, comment) = parse_entry(line)
-            .with_context(|| format!("expected a plain SSH public key and optional user on line {number}"))?;
-        // Compare decoded keys, independent of spacing and the identity in
-        // the comment. Validate the whole file even when no key was offered.
-        if let Some(first) = identities.insert(entry.key_data().clone(), number) {
-            anyhow::bail!("duplicate SSH public key on lines {first} and {number}");
-        }
+        let (entry, comment) = parse_entry(line).with_context(|| {
+            format!("expected a plain SSH public key and optional user on line {number}")
+        })?;
         ensure!(
             comment.len() <= 128 && comment.chars().all(super::super::printable),
             "invalid SSH key comment on line {number}"
         );
-        if offered.is_some_and(|key| entry.key_data() == key.key_data()) {
-            user = Some(comment.to_owned());
+        let identity = Entry {
+            line: number,
+            user: comment.to_owned(),
+            algorithm: entry.algorithm(),
+        };
+        if let Some(first) = identities.insert(entry.fingerprint(), identity) {
+            anyhow::bail!(
+                "duplicate SSH public key on lines {} and {number}",
+                first.line
+            );
         }
+        // v0 selects the frp SSH command protocol. The verified key's comment
+        // determines the proxy owner, independently of the SSH login name.
+        auth = auth.authorize("v0", entry);
     }
     ensure!(!identities.is_empty(), "empty SSH authorizedKeysFile");
-    Ok(user)
+    Ok((auth, identities))
 }
 
 impl Settings {
@@ -109,7 +137,13 @@ impl Settings {
         if self.bind_port != 0 && self.authorized().is_none() {
             ensure!(
                 auth.method() == "token" && auth.has_startup_token(),
-                "sshTunnelGateway requires authorizedKeysFile or a nonempty token"
+                "sshTunnelGateway requires sshTunnelGateway.authorizedKeysFile or a nonempty frp token for SSH password login"
+            );
+            // rfssh bounds the SSH password field independently of frp's
+            // larger token files. Key-only gateways never send this token.
+            ensure!(
+                auth.token.len() <= 4096,
+                "frp token exceeds the SSH password limit of 4096 bytes. Configure sshTunnelGateway.authorizedKeysFile or use a shorter token"
             );
         }
         Ok(())
@@ -133,9 +167,9 @@ impl Settings {
         }
     }
 
-    fn load(&self) -> Result<Option<PrivateKey>> {
+    fn load(&self) -> Result<Option<KeyPair>> {
         if let Some(path) = self.authorized() {
-            authorized(path, None)?;
+            authorized(path)?;
         }
         let (path, auto) = self.path();
         if auto && !path.try_exists()? {
@@ -151,14 +185,12 @@ impl Settings {
         Ok(())
     }
 
-    pub(super) fn host_key(&self) -> Result<PrivateKey> {
+    pub(super) fn host_key(&self) -> Result<KeyPair> {
         if let Some(key) = self.load()? {
             return Ok(key);
         }
-        let mut seed = Zeroizing::new([0; 32]);
-        OsRng.try_fill_bytes(seed.as_mut())?;
-        let key = PrivateKey::from(Ed25519Keypair::from_seed(&seed));
-        let encoded = key.to_openssh(LineEnding::LF)?;
+        let key = KeyPair::generate_ed25519()?;
+        let encoded = key.to_openssh(None)?;
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -172,5 +204,26 @@ impl Settings {
         file.write_all(encoded.as_bytes())?;
         file.sync_all()?;
         Ok(key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ssh_password_limit_only_applies_to_token_logins() {
+        let mut auth = rfrp_config::compat::AuthConfig::default();
+        let mut settings = Settings {
+            bind_port: 6022,
+            ..Default::default()
+        };
+        assert!(settings.validate(&auth).is_err());
+        auth.token = vec![b'x'; 4096];
+        assert!(settings.validate(&auth).is_ok());
+        auth.token.push(b'y');
+        assert!(settings.validate(&auth).is_err());
+        settings.authorized_keys_file = "authorized_keys".into();
+        assert!(settings.validate(&auth).is_ok());
     }
 }

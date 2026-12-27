@@ -317,10 +317,10 @@ impl Dialer {
                     }
                     // SSH carries the application directly. A StartWorkConn
                     // frame here would become part of the backend payload.
-                    // A timed-out channel can still be pending inside the SSH
-                    // driver. Retire the transport if its confirmation stalls.
+                    // Dropping this opener retires any late confirmation without
+                    // disconnecting other channels on the same SSH transport.
                     let stream = timeout(self.pool.wait.min(TIMEOUT), link.open(src)).await
-                        .inspect_err(|_| link.stopped.cancel()).context("SSH channel open timeout")??;
+                        .context("SSH channel open timeout")??;
                     return Ok((stream, permit, None));
                 }
             };

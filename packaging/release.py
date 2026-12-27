@@ -47,7 +47,7 @@ OUT = Path(os.environ.get("RFRP_DIST", "dist"))
 LICENSES = {
     "LICENSE": "LICENSE",
     "vendor/gtmpl-ng/LICENSE": "licenses/gtmpl-ng.LICENSE",
-    "vendor/russh/LICENSE": "licenses/russh.LICENSE",
+    "vendor/rfssh.LICENSE": "licenses/rfssh.LICENSE",
     "vendor/gtmpl_value_ng/LICENSE": "licenses/gtmpl_value_ng.LICENSE",
     "server/src/dashboard/assets/vue-license.txt": "licenses/vue.LICENSE",
 }

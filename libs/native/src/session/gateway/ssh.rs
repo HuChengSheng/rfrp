@@ -59,7 +59,9 @@ impl SshRoutes {
         }
         ensure!(matches_bind(host, user.bind), "SSH bind address denied");
         for &port in &user.ports {
-            if selector != 0 && selector != port {
+            // SSH dynamic allocations must be unprivileged. An explicitly
+            // requested low port is still eligible when the user owns it.
+            if (selector == 0 && port < 1024) || (selector != 0 && selector != port) {
                 continue;
             }
             if let Ok(listener) = Listener::direct(user.bind, port, ServiceKind::Tcp).await {

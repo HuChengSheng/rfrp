@@ -19,5 +19,5 @@ name = "studio"
 public_key_file = "studio.pub"
 # An omitted bind defaults to IPv4 loopback. Only this address is permitted.
 bind = "127.0.0.1"
-# -R 0 chooses the first available port in this list.
+# -R 0 chooses the first available port >= 1024. Request lower ports explicitly.
 ports = [6000, 6001]

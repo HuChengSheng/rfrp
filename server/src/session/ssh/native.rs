@@ -1,6 +1,6 @@
 //! OpenSSH -N -R. No shell or exec session is required or accepted.
-//! The SSH driver supervises one forwarding task per authenticated session.
-use super::{keys, transport};
+//! A session owns its forwarding leases, bindings and active relays.
+use super::{keys, transport, Lease, MAX_FLOWS};
 use crate::admin;
 use anyhow::{ensure, Context, Result};
 use futures::{stream::FuturesUnordered, StreamExt};
@@ -10,10 +10,9 @@ use rfrp_native::{
     diagnostics::Fields,
     session::{SshBinding, SshRequest, SshRoutes},
 };
-use russh::{
-    keys::{HashAlg, PublicKey},
-    server::{self, Auth, Handle, Session},
-    MethodKind, MethodSet,
+use rfssh::{
+    forwarding::{Endpoint, ForwardRequest, ForwardTable},
+    Connection, Incoming, Server, ServerAuth,
 };
 use serde_json::{json, Value};
 use std::{
@@ -29,22 +28,23 @@ use std::{
 };
 use tokio::{
     net::{TcpListener, TcpStream},
-    sync::{mpsc, oneshot, Semaphore},
+    sync::Semaphore,
     task::JoinSet,
-    time::{timeout, timeout_at, Instant},
+    time::timeout,
 };
 use tokio_stream::StreamMap;
 
 const MAX_CONNECTIONS: usize = 64;
-const MAX_CHANNELS: usize = 128;
+const MAX_ACTIVE: usize = 1024;
 const DEADLINE: Duration = Duration::from_secs(10);
 
-type Users = Arc<HashMap<String, PublicKey>>;
+type Users = Arc<HashMap<String, String>>;
 
 pub(crate) struct Gateway {
     config_file: PathBuf,
     listen: SocketAddr,
-    server: Arc<server::Config>,
+    server: Server,
+    host: Value,
     users: Users,
 }
 
@@ -68,7 +68,8 @@ impl Gateway {
             )
         })?;
         let mut users = HashMap::new();
-        let mut fingerprints = HashSet::from([host.public_key().fingerprint(HashAlg::Sha256)]);
+        let mut auth = ServerAuth::default();
+        let mut fingerprints = HashSet::from([host.fingerprint()]);
         for (index, grant) in settings.users.iter().enumerate() {
             let key_field = || location(&format!("ssh.users[{index}].public_key_file"));
             let key = keys::single_key(&grant.public_key_file).with_context(|| {
@@ -79,25 +80,31 @@ impl Gateway {
                 )
             })?;
             ensure!(
-                fingerprints.insert(key.fingerprint(HashAlg::Sha256)),
+                fingerprints.insert(key.fingerprint()),
                 "{} duplicates a user or host key. Assign a separate key to each SSH identity",
                 key_field()
             );
-            users.insert(grant.name.clone(), key);
+            users.insert(grant.name.clone(), key.algorithm());
+            auth = auth.authorize(&grant.name, key);
         }
-        let mut methods = MethodSet::empty();
-        methods.push(MethodKind::PublicKey);
         Ok(Some(Self {
             config_file: path.to_owned(),
             listen: settings.listen,
-            server: transport(host, methods),
+            host: keys::public_identity(&host.public_identity()),
+            server: transport(
+                &host,
+                auth,
+                rfssh::Capacity::new(MAX_CONNECTIONS, MAX_CONNECTIONS, MAX_ACTIVE)?,
+                DEADLINE,
+            )
+            .build()?,
             users: Arc::new(users),
         }))
     }
 
     pub(crate) fn describe(&self, info: &mut Value) {
         info["ssh"] = json!({"listen":self.listen,"users":self.users.len(),"auth":"publickey"});
-        info["sshHostKey"] = keys::public_identity(self.server.keys[0].public_key());
+        info["sshHostKey"] = self.host.clone();
     }
 
     pub(crate) async fn bind(self) -> Result<Listener> {
@@ -126,7 +133,7 @@ pub(crate) async fn serve(
     };
     let mut sessions = JoinSet::<Result<()>>::new();
     let capacity = Arc::new(Semaphore::new(MAX_CONNECTIONS));
-    let flows = Arc::new(Semaphore::new(1024));
+    let flows = Arc::new(Semaphore::new(MAX_ACTIVE));
     loop {
         tokio::select! {
             Some(done)=sessions.join_next(), if !sessions.is_empty()=>{
@@ -162,132 +169,8 @@ pub(crate) async fn serve(
     }
 }
 
-struct Login {
-    name: String,
-    key: Value,
-}
-
-enum Request {
-    Bind {
-        host: String,
-        port: u16,
-        response: oneshot::Sender<Option<u16>>,
-    },
-    Cancel {
-        host: String,
-        port: u16,
-        response: oneshot::Sender<bool>,
-    },
-}
-
-struct Handler {
-    users: Users,
-    verified: Option<Login>,
-    login: Option<oneshot::Sender<Login>>,
-    requests: mpsc::Sender<Request>,
-}
-
-impl Handler {
-    fn authorized(&self, name: &str, key: &PublicKey, algorithm: &str) -> bool {
-        !matches!(algorithm, "ssh-rsa" | "ssh-dss")
-            && self
-                .users
-                .get(name)
-                .is_some_and(|user| user.key_data() == key.key_data())
-    }
-}
-
-impl server::Handler for Handler {
-    type Error = anyhow::Error;
-
-    async fn auth_publickey_offered(
-        &mut self,
-        name: &str,
-        offer: server::PublicKeyOffer<'_>,
-    ) -> Result<Auth> {
-        Ok(
-            if self.authorized(name, offer.public_key, offer.algorithm.as_str()) {
-                Auth::Accept
-            } else {
-                Auth::reject()
-            },
-        )
-    }
-
-    async fn auth_publickey(
-        &mut self,
-        name: &str,
-        key: server::VerifiedPublicKey<'_>,
-    ) -> Result<Auth> {
-        if !self.authorized(name, key.public_key, key.algorithm.as_str()) {
-            return Ok(Auth::reject());
-        }
-        let mut identity = keys::public_identity(key.public_key);
-        identity["signature"] = key.algorithm.as_str().into();
-        self.verified = Some(Login {
-            name: name.into(),
-            key: identity,
-        });
-        Ok(Auth::Accept)
-    }
-
-    async fn auth_succeeded(&mut self, _: &mut Session) -> Result<()> {
-        let login = self.verified.take().context("SSH public key required")?;
-        self.login
-            .take()
-            .context("duplicate SSH login")?
-            .send(login)
-            .map_err(|_| anyhow::anyhow!("SSH login expired"))
-    }
-
-    async fn tcpip_forward(&mut self, host: &str, port: &mut u32, _: &mut Session) -> Result<bool> {
-        let Ok(requested) = u16::try_from(*port) else {
-            return Ok(false);
-        };
-        if host.len() > 64 {
-            return Ok(false);
-        }
-        let (response, accepted) = oneshot::channel();
-        self.requests
-            .send(Request::Bind {
-                host: host.into(),
-                port: requested,
-                response,
-            })
-            .await?;
-        let Some(bound) = accepted.await? else {
-            return Ok(false);
-        };
-        *port = u32::from(bound);
-        Ok(true)
-    }
-
-    async fn cancel_tcpip_forward(
-        &mut self,
-        host: &str,
-        port: u32,
-        _: &mut Session,
-    ) -> Result<bool> {
-        let Ok(port) = u16::try_from(port) else {
-            return Ok(false);
-        };
-        if host.len() > 64 {
-            return Ok(false);
-        }
-        let (response, accepted) = oneshot::channel();
-        self.requests
-            .send(Request::Cancel {
-                host: host.into(),
-                port,
-                response,
-            })
-            .await?;
-        Ok(accepted.await?)
-    }
-}
-
 struct Mapping {
-    host: String,
+    lease: Arc<Lease>,
     binding: SshBinding,
     _guard: admin::Guard,
 }
@@ -310,20 +193,28 @@ struct Owner {
 }
 
 impl Owner {
-    async fn bind(&self, listeners: &mut Listeners, host: String, requested: u16) -> Option<u16> {
-        if requested != 0 && listeners.contains_key(&requested) {
+    async fn bind(
+        &self,
+        listeners: &mut Listeners,
+        table: &mut ForwardTable,
+        request: ForwardRequest,
+    ) -> Option<u16> {
+        let Endpoint::Tcp { host, port } = request.endpoint() else {
+            return None;
+        };
+        let requested = *port;
+        if host.len() > 64 || (requested != 0 && listeners.contains_key(port)) {
             return None;
         }
-        let mut binding = self
-            .routes
-            .bind(&self.client, &host, requested)
-            .await
-            .ok()?;
+        let mut binding = self.routes.bind(&self.client, host, requested).await.ok()?;
         let selector = if requested == 0 {
             binding.port()?
         } else {
             requested
         };
+        // Approve only after reserving the socket or named route. A denied
+        // request drops the reservation without publishing a mapping.
+        let lease = Arc::new(table.approve(request, selector, ()).ok()?);
         let guard = self
             .state
             .ssh_mapping(&self.run, &self.client, &binding, selector);
@@ -331,7 +222,7 @@ impl Owner {
         listeners.insert(
             selector,
             Mapping {
-                host,
+                lease,
                 binding,
                 _guard: guard,
             },
@@ -339,33 +230,29 @@ impl Owner {
         Some(selector)
     }
 
-    async fn serve(
-        &self,
-        handle: Handle,
-
-        mut requests: mpsc::Receiver<Request>,
-        flows: Arc<Semaphore>,
-    ) -> Result<()> {
+    async fn serve(&self, mut conn: Connection, flows: Arc<Semaphore>) -> Result<()> {
+        let mut table = ForwardTable::new(&conn)?;
         let mut listeners = Listeners::new();
         let mut active = FuturesUnordered::new();
         loop {
             tokio::select! {
-                request=requests.recv()=>match request {
-                    None=>return Ok(()),
-                    Some(Request::Bind{host,port,response})=>{
-                        let assigned=self.bind(&mut listeners,host,port).await;
-                        if assigned.is_none() {
-                            self.state.native_log().warn("ssh_forward_rejected",Fields{
-                                port:Some(port),client_id:Some(&self.client),code:Some("policy_or_bind"),
+                input = conn.incoming() => match input {
+                    None => return Ok(()),
+                    Some(Incoming::Channel(open)) => open.reject()?,
+                    Some(Incoming::Global(global)) => {
+                        // Dropping an unsupported request sends a negative reply.
+                        let Ok(request) = ForwardRequest::parse(global) else { continue };
+                        let Some(port) = request.endpoint().port() else { continue };
+                        if request.is_cancel() {
+                            if table.cancel(request).is_ok() {
+                                listeners.remove(&port);
+                            }
+                        } else if self.bind(&mut listeners, &mut table, request).await.is_none() {
+                            self.state.native_log().warn("ssh_forward_rejected", Fields {
+                                port: Some(port), client_id: Some(&self.client), code: Some("policy_or_bind"),
                                 ..Fields::session(&self.run)
                             });
                         }
-                        let _=response.send(assigned);
-                    }
-                    Some(Request::Cancel{host,port,response})=>{
-                        let matched=listeners.iter().any(|(p,b)|*p==port && b.host==host);
-                        if matched { listeners.remove(&port); }
-                        let _=response.send(matched);
                     }
                 },
                 Some((port,accepted))=listeners.next(), if !listeners.is_empty()=>{
@@ -374,25 +261,20 @@ impl Owner {
                         Err(err) if err.kind()==std::io::ErrorKind::ConnectionAborted=>continue,
                         Err(err)=>return Err(err.into()),
                     };
-                    if active.len()>=MAX_CHANNELS {continue;}
+                    if active.len()>=MAX_FLOWS {continue;}
                     let Ok(slot)=flows.clone().try_acquire_owned() else {continue};
                     let Some((_,mapping))=listeners.iter().find(|(p,_)|*p==port) else {continue};
                     let progress=Arc::new(RelayProgress::default());
                     let guard=(!request.probe() && !request.refused()).then(||
                         self.state.ssh_flow(&self.run,&self.client,&mapping.binding,&request,progress.clone()));
-                    let host=mapping.host.clone();
-                    let handle=handle.clone();
+                    let lease = mapping.lease.clone();
                     active.push(async move {
                         let (_slot,_guard)=(slot,guard);
                         // Keep private visitor addresses in gateway diagnostics only.
                         let peer=if request.visitor().is_some() || request.probe() {
                             SocketAddr::from(([127,0,0,1],0))
                         } else { request.peer() };
-                        let open=async move {
-                            let channel=timeout(DEADLINE,handle.channel_open_forwarded_tcpip(
-                                host,u32::from(port),peer.ip().to_string(),u32::from(peer.port()))).await??;
-                            Ok(channel.into_stream())
-                        };
+                        let open = async move { Ok(timeout(DEADLINE, lease.open(peer)).await??) };
                         request.relay(open,&progress).await
                     });
                 }
@@ -409,38 +291,29 @@ impl Owner {
 async fn connection(
     socket: TcpStream,
     peer: SocketAddr,
-    server: Arc<server::Config>,
+    server: Server,
     users: Users,
     flows: Arc<Semaphore>,
     state: admin::State,
     routes: SshRoutes,
 ) -> Result<()> {
     socket.set_nodelay(true)?;
-    let (login, authenticated) = oneshot::channel();
-    let (tx, requests) = mpsc::channel(1);
-    let handler = Handler {
-        users: users.clone(),
-        verified: None,
-        login: Some(login),
-        requests: tx,
-    };
-    let deadline = Instant::now() + DEADLINE;
-    let (handle, driver) =
-        timeout_at(deadline, server::start_stream(server, socket, handler)).await??;
-    tokio::pin!(driver);
-    let login = tokio::select! {
-        result=&mut driver=>return result,
-        login=timeout_at(deadline,authenticated)=>login??,
-    };
+    let conn = server.accept(socket).await?;
+    let login = conn.principal().context("missing SSH login")?;
+    let fingerprint = login
+        .fingerprint
+        .as_deref()
+        .context("SSH public key required")?;
+    let algorithm = users.get(&login.username).context("unknown SSH user")?;
 
     let run = format!("{:032x}", rand::random::<u128>());
-    let client: Arc<str> = format!("ssh:{}", login.name).into();
+    let client: Arc<str> = format!("ssh:{}", login.username).into();
     let session = state.ssh_session(
         &run,
         &client,
-        &json!({"user":login.name}),
+        &json!({"user":login.username}),
         peer,
-        Some(login.key),
+        Some(keys::client_identity(algorithm, fingerprint)),
     );
     let owner = Owner {
         routes,
@@ -449,21 +322,5 @@ async fn connection(
         client,
         _session: session,
     };
-    // Keep polling the protocol while one busy forwarding loop handles all
-    // channels. Dropping the parent must also cancel its listeners and flows.
-    let mut forwarding = JoinSet::new();
-    forwarding.spawn(async move { owner.serve(handle, requests, flows).await });
-    tokio::select! {
-        result = &mut driver => {
-            forwarding.abort_all();
-            let child = forwarding.join_next().await;
-            result?;
-            match child {
-                Some(Err(err)) if err.is_cancelled() => Ok(()),
-                Some(done) => done?,
-                None => Ok(()),
-            }
-        }
-        done = forwarding.join_next() => done.expect("one forwarding task")?,
-    }
+    owner.serve(conn, flows).await
 }

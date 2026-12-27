@@ -219,6 +219,7 @@ Of the **58 features** compared with frp v0.72.0, **51 are supported and 7 are p
 | `A09` | XTCP hole punching over IPv6 | Direct candidates are IPv4-only; configure STCP fallback on IPv6 networks. |
 | `A10` | VirtualNet on Windows | TUN virtual networking is available on Unix targets only. |
 | `A11` | SSH `authorized_keys` option prefixes | Use dedicated option-free public key lines for `sshTunnelGateway`. |
+| `A11` | SSH proxy commands with `-t` or `--token` (source builds after v0.3.1) | [Use a public key or enter the token at the SSH password prompt](frp-examples.md#ssh-gateway). Configuring authorized keys disables password login. |
 | `A17` | SOCKS5 `BIND` and `UDP ASSOCIATE` | Both implementations offer TCP `CONNECT` only. Use `udp` or `sudp` for UDP. |
 | `D06` | Go-specific `pprof` endpoints (`heap`, `goroutine`, `trace`) | Returns `404` / `501` in the Rust runtime. |
 | `D08` | Web, monitoring, Store and SSH gateway in frp-mode SDKs | Use the standalone binaries for these features in frp mode. Native SDKs offer client Store operations and an optional SSH listener on the gateway. |

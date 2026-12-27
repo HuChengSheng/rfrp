@@ -571,6 +571,8 @@ Linux 客户端（需 `/dev/net/tun` 与 `NET_ADMIN` 权限）可通过 `type = 
 ssh -NT -i ./studio -p 2222 -o ExitOnForwardFailure=yes -R 6000:127.0.0.1:8080 studio@203.0.113.10
 ```
 
+首次连接时，用网关上 `rfrps ssh` 显示的主机指纹核对 OpenSSH 提示。v0.3.1 之后的源码版本中，`-R 0:127.0.0.1:8080` 会从 `ports` 中按顺序选择第一个可用且不低于 1024 的端口。低端口需明确指定并具备绑定权限。RSA 登录的签名显示为 `rsa-sha2`，不区分 SHA-256 和 SHA-512。
+
 ### SSH 共享入口与私有访问
 
 在 `[ssh.users.services]` 中把名称绑定到虚拟编号（如 `site = 10080`，编号本身不对外开端口），即可让 `ssh -R 10080:127.0.0.1:8080` 接入网关的 `[[routes]]`（HTTP/HTTPS/TCPMUX 域名路由）或 `[[private_services]]`（`provider = "ssh:studio"`，纯中转模式）。

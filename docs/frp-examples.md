@@ -222,7 +222,9 @@ ops = ["NewProxy"]
 
 ## SSH gateway
 
-Allow machines without `frpc` to publish proxies via standard `ssh -R`. Add to `frps.toml`:
+Enable the SSH gateway on `rfrps --mode frp` to publish mappings with OpenSSH. Use `v0` as the SSH username. Ordinary `frpc` token login and [native SSH public-key forwarding](configuration.md#ssh-reverse-forwarding) are unchanged.
+
+**Public key.** Reuse your gateway host key or create one on the gateway with `ssh-keygen -t ed25519 -N '' -f ssh_host`. On the private host, run `ssh-keygen -t ed25519 -C team -f guide_id` and copy only `guide_id.pub` to the gateway. Add these top-level settings to `frps.toml`, grant port `6000` in `allowPorts` and start or restart the gateway.
 
 ```toml
 sshTunnelGateway.bindPort = 6022
@@ -230,11 +232,19 @@ sshTunnelGateway.privateKeyFile = "ssh_host"
 sshTunnelGateway.authorizedKeysFile = "guide_id.pub"   # Standard option-free public key lines
 ```
 
-Publish a TCP mapping from the private host:
+With `authorizedKeysFile` set, SSH accepts only authorized keys and never falls back to a password. Use one key per line. A nonempty key comment sets the mapping owner. Before accepting a new host key, compare its fingerprint with `rfrps ssh` on the gateway through a trusted channel. Replace the example address with your gateway.
 
 ```sh
-ssh -T -i guide_id -p 6022 -R :80:127.0.0.1:8080 v0@203.0.113.10 tcp --proxy_name via-ssh --remote_port 6000
+ssh -T -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes -i guide_id -p 6022 -R :80:127.0.0.1:8080 v0@203.0.113.10 tcp --proxy_name via-ssh --remote_port 6000
 ```
+
+**Token (source builds after v0.3.1).** Omit `sshTunnelGateway.authorizedKeysFile`, configure a [nonempty frp token](frp-settings.md#token) and restart the gateway. Verify the host fingerprint, then enter the token at the SSH password prompt. The SSH password limit is 4,096 bytes. Remove `-t` or `--token` from the proxy declaration in older scripts. Prefer public keys for unattended jobs. This login method does not apply to official `frps` or the published rfrp v0.3.1.
+
+```sh
+ssh -T -o PreferredAuthentications=password -o ExitOnForwardFailure=yes -p 6022 -R :80:127.0.0.1:8080 v0@203.0.113.10 tcp --proxy_name via-ssh --remote_port 6000
+```
+
+Choose one method. The `80` in `-R` identifies the SSH forward. The gateway listens on the port specified by `--remote_port 6000`. Wait for `RemoteAddress` before connecting.
 
 ## VirtualNet
 

@@ -216,6 +216,7 @@ impl Config {
 
     pub(crate) async fn load_startup_token(&mut self) -> Result<()> {
         self.auth.load_startup_token().await?;
+        self.ssh_tunnel_gateway.validate(&self.auth)?;
         if self.auth.method() != "oidc" && self.auth.token.is_empty() {
             ensure!(self.vhost_tls.is_none(), "rfrpVhostTLS requires a nonempty token or OIDC");
             ensure!(!self.rfrp_accept_backend_reports, "rfrpAcceptBackendReports requires a nonempty token or OIDC");
